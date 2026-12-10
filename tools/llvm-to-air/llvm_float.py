@@ -138,6 +138,9 @@ class FloatLowering:
                 sign = 31 if ty == "float" else 63
                 return self.emit("xor", value(ops[0]), self.imm(1 << sign))
             if op in {"fadd", "fsub", "fmul", "fdiv"}:
+                if ty == "float":
+                    a,b=(self.emit("bitcast_i2f",value(o),ty="f32") for o in ops)
+                    return self.emit("bitcast_f2i",self.emit(op,a,b,ty="f32"))
                 args = [self.imm(("fadd", "fsub", "fmul", "fdiv").index(op)),
                         as_arg(ops[0]), as_arg(ops[1])]
                 name = f"c2air_{FLOAT_TYPES[ty]}_bin"

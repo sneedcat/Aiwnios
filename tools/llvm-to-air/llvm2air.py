@@ -280,6 +280,8 @@ class Lower:
             if op in {"ashr","sdiv","srem"}: x=self.signed(x,n)
             if op in {"sdiv","srem"}:y=self.signed(y,n)
             op={"lshr":"shr","ashr":"sar","urem":"umod","srem":"smod"}.get(op,op)
+            if n in (8,16,32):
+                return self.emit(op,x,y,ty=f"u{n}")
             return self.norm(self.emit(op,x,y),n)
         if op in {"trunc","zext","sext","ptrtoint","inttoptr","freeze","bitcast"}:
             x=v(o[0]); n=w(i)

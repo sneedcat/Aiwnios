@@ -459,6 +459,36 @@ class Lower:
                 self.block(hit); self.transfer(b,dest)
         else:fail("LLVM terminator "+i.opcode)
 
+    def vector_memory_group(self,group):
+        """Fuse contiguous single-use LLVM vector loads, a bitop, and a store."""
+        left,right,compute,store=group
+        modes={"and":0,"or":1,"xor":2}
+        if right.opcode!="load" or compute.opcode not in modes or store.opcode!="store":
+            return False
+        ty=str(left.type)
+        if ty not in {"<16 x i8>","<8 x i16>","<4 x i32>","<2 x i64>"} or str(right.type)!=ty:
+            return False
+        if any(re.search(r"\b(?:load|store)\s+(?:atomic|volatile)\b",str(i))
+               for i in (left,right,store)):
+            return False
+        lop=list(left.operands)[0]
+        rop=list(right.operands)[0]
+        val,dst=list(store.operands)
+        if set(compute.operands)!={left,right} or val!=compute or any(
+                str(p.type)!="ptr" for p in (lop,rop,dst)):
+            return False
+        if not hasattr(self,"vector_uses"):
+            self.vector_uses={}
+            for inst in self.where:
+                for o in inst.operands:
+                    if o.value_kind.name=="instruction":
+                        self.vector_uses[o]=self.vector_uses.get(o,0)+1
+        if any(self.vector_uses.get(i)!=1 for i in (left,right,compute)):
+            return False
+        self.emit("v128_bin_mem",self.value(dst),self.value(lop),self.value(rop),
+                  aux=modes[compute.opcode])
+        return True
+
     def finish(self):
         # Only export SSA values actually referenced from another AIR block.
         # Extra split blocks for switch cases read the selector via a slot.
@@ -483,8 +513,17 @@ class Lower:
         for b in self.blocks:
             self.block(self.keys[b])
             instructions=list(b.instructions)
-            for i in instructions[:-1]:
+            skip=0
+            limit=len(instructions)-1
+            for j in range(limit):
+                if skip:
+                    skip-=1
+                    continue
+                i=instructions[j]
                 if i.opcode=="phi":self.reserve_slots(i);continue
+                if i.opcode=="load" and j+3<limit and self.vector_memory_group(instructions[j:j+4]):
+                    skip=3
+                    continue
                 idx=self.instruction(i)
                 if idx is not None:
                     self.local[i]=idx

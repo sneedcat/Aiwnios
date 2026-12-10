@@ -20,6 +20,14 @@ python3 float_tests/air_smoke.py /tmp/aiwn-air/airc
 
 See [float_tests](float_tests/README.md) for runtime shim flags and coverage.
 
+## Vector bitwise memory operations
+
+A contiguous pair of nonvolatile 128-bit vector loads, a single-use
+`and`/`or`/`xor`, and a store lowers to the shared `v128_bin_mem` opcode.
+Both reads are retained before the write, including for overlapping buffers.
+Other vector data flow and vector parameters are still unsupported. This
+recognizes vector IR already emitted by Clang; it does not vectorize loops.
+
 ## Whole TinyCC
 
 Point `TINYCC_SOURCE` to an unmodified TinyCC Git checkout at the pinned revision.

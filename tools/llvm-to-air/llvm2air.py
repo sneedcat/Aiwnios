@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""Experimental LLVM IR -> AIR bridge for a stock whole-TinyCC build.
+
+Uses Clang only up to LLVM IR. No unsupported LLVM function is silently
+compiled by LLVM's native backend. --inventory can report partial coverage.
+"""
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import re
+import subprocess as sp
+import tempfile
+from llvmlite import binding as llvm
+from llvm_float import FLOAT_TYPES, SIZES, UNHANDLED, FloatLowering, constant as float_constant, is_f80, is_float
+
+def normalize(s):
+    # LLVM 23's printer can be read by llvmlite/LLVM 22 after these spelling
+    # changes. The optimizer has already consumed memory() annotations.
+    s=re.sub(r', target_mem: (?:none|read|write|readwrite)','',s)
+    s=re.sub(r'\bf0x([0-9A-Fa-f]{20})\b',r'0xK\1',s)
+    s=re.sub(r'(?m)^([ \t]*%[^\n]*?= [^\n]*?\bx86_fp80\b[^\n]*?)0\.000000e\+00',
+             r'\g<1>0xK00000000000000000000',s)
+    s=re.sub(r'(?m)^([ \t]*%[^\n]*?= fcmp [^\n]*?\bdouble\b[^\n]*?)\+inf',
+             r'\g<1>0x7FF0000000000000',s)
+    return s
+
+def module(path):
+    m=llvm.parse_assembly(normalize(Path(path).read_text()))
+    m.verify()
+    return m
+
+def fail(reason): raise NotImplementedError(reason)
+def width(t):
+    s=str(t)
+    if s in {"ptr","double"}: return 64
+    if s=="float": return 32
+    if s in {"i1","i8","i16","i32","i64"}: return int(s[1:])
+    fail("LLVM value type "+s)
+
+class Lower:
+    def __init__(self,m,fn):
+        self.m=m; self.fn=fn
+        self.td=llvm.create_target_data(m.data_layout)
+        self.types={x.name:x for x in m.struct_types}
+        self.blocks=list(fn.blocks)
+        self.where={i:b for b in self.blocks for i in b.instructions}
+        self.block_refs={b:b for b in self.blocks}
+        self.ir=[]; self.now=None
+        self.v=0
+        self.frame=0
+        self.slots={}
+        self.local={}
+        self.wide={}
+        self.fp=FloatLowering(self)
+        self.args=[]
+        self.ids={}
+        self.cx=[]
+        self.callargs=[]
+        self.calls=[]
+        self.asm=[]
+        self.nedge=0
+        self.keys={b:f"llvm{k}" for k,b in enumerate(self.blocks)}
+        self.ret=fn.global_value_type.get_function_return()
+        if str(self.ret) in FLOAT_TYPES or any(map(is_float, fn.arguments)):
+            fail("unmodeled FP function-entry ABI")
+        if str(self.ret)!="void": width(self.ret)
+        if fn.global_value_type.is_function_vararg:
+            # Most variadic definitions will hit llvm.va_start; the ordinary
+            # x86 AIR entry convention doesn't save the SysV register area.
+            fail("variadic callee register-save area")
+        if " sret(" in str(fn).splitlines()[0] or " byval(" in str(fn).splitlines()[0]:
+            fail("aggregate ABI attributes")
+
+    def block(self,label):
+        if self.now is not None and self.now[2] is None: fail("unterminated block")
+        self.now=[label,[],None]
+        self.ir.append(self.now)
+        self.local={}
+        self.wide={}
+    def term(self,op,v=None,label=None):
+        self.now[2]=(op,v,label)
+    def emit(self,op,a=0,b=0,c=0,aux=0,imm=0):
+        k=self.v;self.v+=1
+        self.now[1].append(f"{k} = {op} u64 {a} {b} {c} {aux} {imm}")
+        return k
+    def imm(self,n):
+        return self.emit("imm",imm=n & ((1<<64)-1))
+    def slot(self,key):
+        if key not in self.slots:self.slots[key]=len(self.slots)
+        return self.slots[key]
+    def f80_slots(self,x):
+        return self.slot((x,0)),self.slot((x,1))
+    def reserve_slots(self,x):
+        return self.f80_slots(x) if is_f80(x) else (self.slot(x),)
+    def f80_value(self,x):
+        if x in self.local:return self.local[x]
+        k=x.value_kind.name
+        if k=="constant_fp":return tuple(map(self.imm,float_constant(x)))
+        if k in {"undef_value","poison_value"}:return self.imm(0),self.imm(0)
+        if k!="instruction":fail("unsupported extended operand "+k)
+        return tuple(self.emit("vget",imm=s) for s in self.f80_slots(x))
+    def norm(self,v,n):
+        if n==64:return v
+        if n==1:return self.emit("and",v,self.imm(1))
+        return self.emit("zext",v,aux=n//8)
+    def signed(self,v,n):
+        if n==64:return v
+        if n==1:return self.emit("neg",v)
+        return self.emit("sext",v,aux=n//8)
+    def symbol(self,name):
+        if not re.fullmatch(r"[a-zA-Z0-9_.$]+",name):fail("unencodable symbol name")
+        if name not in self.ids:self.ids[name]=len(self.ids)
+        return self.emit("data_addr",aux=self.ids[name])
+    def value(self,x):
+        if x in self.local:return self.local[x]
+        k=x.value_kind.name
+        n=width(x.type)
+        if k=="constant_int":return self.imm(int(x.get_constant_value()))
+        if k=="constant_fp":return self.imm(float_constant(x))
+        if k in {"constant_pointer_null","undef_value","poison_value"}:return self.imm(0)
+        if k in {"function","global_variable"}:
+            if k=="global_variable" and "thread_local" in str(x).split("global",1)[0]:
+                fail("thread-local global address")
+            return self.symbol(x.name)
+        if k=="constant_expr":fail("LLVM constant-expression operand: "+str(x).split(" (",1)[0][:100])
+        if k not in {"argument","instruction"}:fail("LLVM operand "+k)
+        return self.emit("vget",imm=self.slot(x))
+    def wide_value(self,x):
+        if x in self.wide:return self.wide[x]
+        if x.value_kind.name=="constant_int":
+            p=int(x.get_constant_value())
+            return self.imm(p),self.imm(p>>64)
+        fail("i128 value escapes its block or needs unsupported ops")
+
+    def key(self,t):
+        x=str(t).strip()
+        if x.startswith("%"):
+            x=x.split(" = type ",1)[0][1:].strip('"')
+            if x not in self.types:fail("unknown LLVM struct "+x)
+            return self.types[x]
+        return x
+    def arr(self,t):
+        if isinstance(t,str):
+            m=re.fullmatch(r"\[(\d+) x (.+)\]",t)
+            if m:return int(m[1]),self.key(m[2])
+        return None
+    def size(self,t):
+        ar=self.arr(t)
+        if ar:return ar[0]*self.size(ar[1])
+        if not isinstance(t,str):return self.td.get_abi_size(t)
+        if t=="ptr":return 8
+        if t in SIZES:return SIZES[t]
+        if re.fullmatch(r"i(?:1|8|16|32|64)",t):
+            return max(1,int(t[1:])//8)
+        fail("layout type "+t)
+    def addr(self,base,elem,ix):
+        t=self.key(elem)
+        for j,o in enumerate(ix):
+            if j:
+                ar=self.arr(t)
+                if ar: t=ar[1]
+                elif not isinstance(t,str) and t.is_struct and o.value_kind.name=="constant_int":
+                    field=int(o.get_constant_value())
+                    base=self.emit("add",base,self.imm(self.td.get_element_offset(t,field)))
+                    t=self.key(list(t.elements)[field])
+                    continue
+                else: fail("aggregate GEP "+str(t)[:80])
+            scale=self.size(t)
+            v=self.signed(self.value(o),width(o.type))
+            if scale!=1:v=self.emit("mul",v,self.imm(scale))
+            base=self.emit("add",base,v)
+        return base
+    def instruction(self,i):
+        op=i.opcode; o=list(i.operands)
+        v=self.value
+        w=lambda x:width(x.type)
+        text=str(i)
+        fp=self.fp.instruction(i,v,self.f80_value)
+        if fp is not UNHANDLED:return fp
+        if op in {"add","sub","mul","and","or","xor","shl","lshr","ashr","udiv","sdiv","urem","srem"}:
+            x,y=v(o[0]),v(o[1]); n=w(i)
+            if op in {"ashr","sdiv","srem"}: x=self.signed(x,n)
+            if op in {"sdiv","srem"}:y=self.signed(y,n)
+            op={"lshr":"shr","ashr":"sar","urem":"umod","srem":"smod"}.get(op,op)
+            return self.norm(self.emit(op,x,y),n)
+        if op in {"trunc","zext","sext","ptrtoint","inttoptr","freeze","bitcast"}:
+            x=v(o[0]); n=w(i)
+            if op=="sext":x=self.signed(x,w(o[0]))
+            return self.norm(x,n)
+        if op=="icmp":
+            cc=re.search(r"\bicmp(?:\s+samesign)?\s+(\w+)",text)[1]
+            k={"eq":0,"ne":1,"slt":2,"sle":3,"sgt":4,"sge":5,"ult":6,"ule":7,"ugt":8,"uge":9}[cc]
+            if str(o[0].type)=="i128":
+                if k not in (0,1):fail("ordered i128 comparison")
+                al,ah=self.wide_value(o[0]); bl,bh=self.wide_value(o[1])
+                lo=self.emit("icmp",al,bl,aux=k)
+                hi=self.emit("icmp",ah,bh,aux=k)
+                return self.emit("and" if k==0 else "or",lo,hi)
+            x,y=v(o[0]),v(o[1])
+            if 2<=k<=5:x,y=self.signed(x,w(o[0])),self.signed(y,w(o[1]))
+            return self.emit("icmp",x,y,aux=k)
+        if op=="select":
+            w(i);return self.emit("select",v(o[0]),v(o[1]),v(o[2]))
+        if op=="getelementptr":
+            m=re.search(r"getelementptr\s+(?:(?:inbounds|nuw|nusw)\s+)*(.+?), ptr\s",text)
+            if not m:fail("unhandled GEP syntax")
+            return self.addr(v(o[0]),m[1],o[1:])
+        if op=="alloca":
+            m=re.search(r"\balloca\s+(.*?)(?:,\s+i[0-9]+\s+\d+)?(?:,\s+align\s+(\d+))?\s*$",text.split(", !",1)[0])
+            if not m or o[0].value_kind.name!="constant_int":fail("dynamic alloca")
+            align=int(m[2] or 1)
+            if align>16:fail("overaligned stack storage")
+            self.frame=(self.frame+self.size(self.key(m[1]))*int(o[0].get_constant_value())+align-1)&-align
+            return self.emit("frame_addr",imm=-self.frame)
+        if op in {"load","store"}:
+            if re.search(r"\b(?:load|store) atomic\b",text):fail("atomic LLVM memory instruction")
+            x=i if op=="load" else o[0]
+            if str(x.type)=="i128":
+                if "volatile" in text:fail("volatile i128 load/store")
+                addr=v(o[0] if op=="load" else o[1]); hi=self.emit("add",addr,self.imm(8))
+                if op=="load":
+                    self.wide[i]=(self.emit("load",addr,aux=8),self.emit("load",hi,aux=8))
+                else:
+                    l,h=self.wide_value(o[0]);self.emit("store",addr,l,aux=8);self.emit("store",hi,h,aux=8)
+                return None
+            n=w(x); size=max(1,n//8)
+            if op=="load":return self.norm(self.emit("load",v(o[0]),aux=size),n) if n==1 else self.emit("load",v(o[0]),aux=size)
+            self.emit("store",v(o[1]),v(o[0]),aux=size);return None
+        if op=="call":
+            dest=o[-1]; name=dest.name
+            if dest.value_kind.name=="inline_asm":fail("inline assembly constraints")
+            if name in {"setjmp","_setjmp","sigsetjmp","__sigsetjmp"} or "returns_twice" in text:
+                fail("returns-twice ABI")
+            argv=o[:-1]
+            if name.startswith(("llvm.lifetime.","llvm.dbg.")):return None
+            if name.startswith(("llvm.memcpy.","llvm.memmove.","llvm.memset.")):
+                if argv[-1].value_kind.name!="constant_int" or int(argv[-1].get_constant_value()):
+                    fail("volatile LLVM memory intrinsic")
+                callee=self.symbol(name.split(".")[1]); argv=argv[:3]
+            elif name.startswith("llvm."):fail("LLVM intrinsic "+name)
+            else:callee=v(dest)
+            if re.search(r"\b(?:sret|byval|inalloca|preallocated|musttail)\b",text):
+                fail("call aggregate or musttail ABI")
+            first=len(self.callargs)
+            for x in argv:self.callargs.append(v(x))
+            vararg=int(bool(re.search(r"\(.*\.\.\.\).*[@%]",text.split(" call ",1)[-1])))
+            k=len(self.calls);self.calls.append((first,len(argv),vararg))
+            r=self.emit("call",callee,aux=k)
+            return None if str(i.type)=="void" else self.norm(r,w(i))
+        fail("LLVM opcode "+op)
+
+    def transfer(self,prev,dest):
+        dest=self.block_refs[dest]
+        # Phi operands are read in parallel on predecessor edges.
+        pairs=[]
+        for i in dest.instructions:
+            if i.opcode!="phi":break
+            pred=list(i.incoming_blocks).index(prev)
+            src=list(i.operands)[pred]
+            vals=self.f80_value(src) if is_f80(i) else (self.value(src),)
+            pairs.extend(zip(self.reserve_slots(i),vals))
+        for slot,v in pairs:self.emit("vset",v,imm=slot)
+        self.term("jmp",label=self.keys[dest])
+
+    def control(self,b,i):
+        o=list(i.operands)
+        if i.opcode=="ret":
+            self.term("ret",self.value(o[0]) if o else self.imm(0))
+        elif i.opcode=="unreachable": self.term("trap")
+        elif i.opcode=="br":
+            if len(o)==1:self.transfer(b,o[0])
+            else:
+                # ValueRef lists false target first, then true.
+                f,fl=o[1],f"edge{self.nedge}f"
+                t,tl=o[2],f"edge{self.nedge}t"
+                self.nedge+=1
+                self.term("jnz",self.value(o[0]),tl)
+                self.block(fl);self.transfer(b,f)
+                self.block(tl);self.transfer(b,t)
+        elif i.opcode=="switch":
+            # LLVM's operand iterator exposes case blocks but omits their
+            # constant keys (GetSwitchCases has a distinct representation).
+            keys=re.findall(r"(?m)^\s+i\d+ (-?\d+|true|false), label ",str(i))
+            if len(keys)!=len(o)-2: fail("unrecognized LLVM switch case spelling")
+            hits=[]
+            for key,dest in zip(keys,o[2:]):
+                number=1 if key=="true" else 0 if key=="false" else int(key)
+                number &= (1<<width(o[0].type))-1
+                equal=self.emit("icmp",self.value(o[0]),self.imm(number),aux=0)
+                hit=f"edge{self.nedge}t"; miss=f"edge{self.nedge}f"; self.nedge+=1
+                self.term("jnz",equal,hit)
+                hits.append((hit,dest))
+                self.block(miss)
+            self.transfer(b,o[1])
+            # AIR JNZ falls through to the next physical block when false.
+            # Keep the miss chain contiguous and put taken edges after it.
+            for hit,dest in hits:
+                self.block(hit); self.transfer(b,dest)
+        else:fail("LLVM terminator "+i.opcode)
+
+    def finish(self):
+        # Only export SSA values actually referenced from another AIR block.
+        # Extra split blocks for switch cases read the selector via a slot.
+        for b in self.blocks:
+            for i in b.instructions:
+                for o in i.operands:
+                    if o.value_kind.name=="instruction" and (self.where[o]!=b or i.opcode=="phi"):
+                        self.reserve_slots(o)
+                    if i.opcode=="switch" and o.value_kind.name=="instruction":self.reserve_slots(o)
+        self.block("args")
+        for a in self.fn.arguments:
+            n=width(a.type);self.args.append(a)
+            x=self.norm(self.emit("arg",imm=len(self.args)-1),n)
+            self.emit("vset",x,imm=self.slot(a))
+        self.term("next")
+        for b in self.blocks:
+            self.block(self.keys[b])
+            instructions=list(b.instructions)
+            for i in instructions[:-1]:
+                if i.opcode=="phi":self.reserve_slots(i);continue
+                idx=self.instruction(i)
+                if idx is not None:
+                    self.local[i]=idx
+                    if is_f80(i) and (i,0) in self.slots:
+                        for slot,half in zip(self.f80_slots(i),idx):
+                            self.emit("vset",half,imm=slot)
+                    elif i in self.slots:self.emit("vset",idx,imm=self.slots[i])
+            self.control(b,instructions[-1])
+        if len(self.slots)>64:fail(f"AIR text slot limit ({len(self.slots)}>64)")
+        if len(self.ir)>256:fail(f"AIR text block limit ({len(self.ir)}>256)")
+        blocks={name:k for k,(name,_,_) in enumerate(self.ir)}
+        lines=["air 3"," ".join(["fn","translated","u64",*["u64" for _ in self.args]]),
+               f"frame {self.frame} 0 0",*["slot u64" for _ in self.slots]]
+        lines.extend(f"callarg {i} 0" for i in self.callargs)
+        lines.extend(f"call {i} {n} 0 {va} 0 0 0 -1 0 0" for i,n,va in self.calls)
+        for k,(_,vs,(op,v,label)) in enumerate(self.ir):
+            lines.append(f"block {k}");lines.extend(vs)
+            lines.append(op+(f" {v}" if v is not None else "")+(f" {blocks[label]}" if label else ""))
+        return "\n".join(lines)+"\n",dict((i,s) for s,i in self.ids.items())
+
+def to_asm(name,linkage,raw,fixups,symbols):
+    lines=[".text",".p2align 4",
+           (".local " if linkage in {"internal","private"} else ".weak " if linkage=="weak_any" else ".globl ")+name,
+           f".type {name}, @function",f"{name}:"]
+    j=0
+    def chunk(data):
+        for i in range(0,len(data),16):
+            lines.append(".byte "+",".join(str(x) for x in data[i:i+16]))
+    for kind,site,num,offset,count in fixups:
+        if kind!="x64-data":fail("unexpected relocation "+kind)
+        site,num,offset=map(int,(site,num,offset))
+        chunk(raw[j:site])
+        lines.append(f".long {symbols[num]} + ({offset}) - . - 4")
+        j=site+4
+    chunk(raw[j:])
+    lines.append(f".size {name}, .-{name}")
+    return "\n".join(lines)+"\n"
+
+def main():
+    q=argparse.ArgumentParser(description=__doc__)
+    q.add_argument("input",type=Path);q.add_argument("output",nargs="?",type=Path)
+    q.add_argument("--inventory",action="store_true");q.add_argument("--function")
+    q.add_argument("--airc",default=os.getenv("AIRC","airc"))
+    a=q.parse_args()
+    m=module(a.input)
+    errors={}; results=[]
+    for f in m.functions:
+        if f.is_declaration or a.function and f.name!=a.function:continue
+        try:
+            air,symbols=Lower(m,f).finish()
+            with tempfile.TemporaryDirectory() as td:
+                p=Path(td); src=p/"in.air";bin=p/"out.bin";rel=p/"out.rel"
+                src.write_text(air)
+                c=sp.run([a.airc,"emit-reloc","x64-sysv",src,bin,rel],capture_output=True,text=True)
+                if c.returncode: fail("AIR rejected: "+c.stderr.strip().split(": ")[-1])
+                asm=to_asm(f.name,f.linkage.name,bin.read_bytes(),
+                           [l.split() for l in rel.read_text().splitlines()[1:]],symbols)
+            results.append((f.name,asm))
+        except (NotImplementedError,ValueError,KeyError,IndexError,AttributeError) as e:
+            errors[f.name]=str(e)
+    print(json.dumps({"input":str(a.input),"emitted":[x[0] for x in results],"unsupported":errors},indent=2))
+    if a.inventory:return
+    if errors or not results or not a.output: raise SystemExit(1)
+    if any(not g.is_declaration for g in m.global_variables) and not a.function:
+        with tempfile.TemporaryDirectory() as td:
+            out=Path(td)/"const.S"
+            sp.run(["python3",Path(__file__).with_name("whole_data.py"),a.input,"-o",out],check=True)
+            data=out.read_text()
+    else:
+        data=""
+    asm=data+"\n"+"".join(s for _,s in results)
+    if ".note.GNU-stack" not in data:
+        asm+='.section .note.GNU-stack,"",@progbits\n'
+    if a.output.suffix==".S":a.output.write_text(asm)
+    else:
+        sp.run(["as","-o",a.output,"-"],input=asm.encode(),check=True)
+if __name__=="__main__":main()

@@ -44,6 +44,7 @@ class Lower:
         self.m=m; self.fn=fn
         self.td=llvm.create_target_data(m.data_layout)
         self.types={x.name:x for x in m.struct_types}
+        self.global_refs={x.name:x for x in m.global_variables}
         self.blocks=list(fn.blocks)
         self.where={i:b for b in self.blocks for i in b.instructions}
         self.block_refs={b:b for b in self.blocks}
@@ -66,11 +67,16 @@ class Lower:
         if str(self.ret) in FLOAT_TYPES or any(map(is_float, fn.arguments)):
             fail("unmodeled FP function-entry ABI")
         if str(self.ret)!="void": width(self.ret)
-        if fn.global_value_type.is_function_vararg:
-            # Most variadic definitions will hit llvm.va_start; the ordinary
-            # x86 AIR entry convention doesn't save the SysV register area.
-            fail("variadic callee register-save area")
-        if " sret(" in str(fn).splitlines()[0] or " byval(" in str(fn).splitlines()[0]:
+        decl=str(fn).splitlines()[0]
+        self.variadic=fn.global_value_type.is_function_vararg
+        self.va_input=object()
+        if self.variadic and (
+            not re.fullmatch(r"x86_64-[^-]+-linux-(?:gnu|musl)",m.triple)
+            or len(list(fn.arguments))>5
+            or re.search(r"\b(?:fastcc|coldcc|swiftcc|tailcc|preserve_\w+cc|win64cc|cc \d+)\b",decl)
+        ):
+            fail("unsupported variadic callee ABI")
+        if re.search(r"\b(?:sret|byval|inalloca|preallocated|nest|swiftself|swifterror)(?:\(|\s)",decl):
             fail("aggregate ABI attributes")
 
     def block(self,label):
@@ -124,7 +130,7 @@ class Lower:
             if k=="global_variable" and "thread_local" in str(x).split("global",1)[0]:
                 fail("thread-local global address")
             return self.symbol(x.name)
-        if k=="constant_expr":fail("LLVM constant-expression operand: "+str(x).split(" (",1)[0][:100])
+        if k=="constant_expr":return self.constant_address(str(x).strip(),n)
         if k not in {"argument","instruction"}:fail("LLVM operand "+k)
         return self.emit("vget",imm=self.slot(x))
     def wide_value(self,x):
@@ -155,6 +161,39 @@ class Lower:
         if re.fullmatch(r"i(?:1|8|16|32|64)",t):
             return max(1,int(t[1:])//8)
         fail("layout type "+t)
+    def constant_address(self,text,n):
+        convert=re.fullmatch(r"i(1|8|16|32|64) ptrtoint \((ptr .+) to i\1\)",text)
+        if convert:
+            return self.norm(self.constant_address(convert[2],64),n)
+        direct=re.fullmatch(r"ptr @([a-zA-Z0-9_.$]+)",text)
+        gep=re.fullmatch(r"ptr getelementptr(?: (?:inbounds|nuw|nusw))* "
+                         r"\((.+?), ptr @([a-zA-Z0-9_.$]+)((?:, i(?:1|8|16|32|64) -?\d+)+)\)",text)
+        if not (direct or gep):
+            fail("unsupported LLVM constant expression: "+text[:120])
+        name=direct[1] if direct else gep[2]
+        if name not in self.global_refs:fail("unsupported constant GEP base")
+        glob=self.global_refs[name]
+        if re.search(r"\bthread_local\b",str(glob).split("global",1)[0]):
+            fail("thread-local constant address")
+        if direct:return self.symbol(name)
+        t=self.key(gep[1])
+        offset=0
+        for j,(bits,index) in enumerate(re.findall(r", i(\d+) (-?\d+)",gep[3])):
+            bits,index=int(bits),int(index)
+            index=(index+(1<<(bits-1)))%(1<<bits)-(1<<(bits-1))
+            if j:
+                ar=self.arr(t)
+                if ar:t=ar[1]
+                elif not isinstance(t,str) and t.is_struct:
+                    fields=list(t.elements)
+                    if not 0<=index<len(fields):fail("constant GEP field out of range")
+                    offset+=self.td.get_element_offset(t,index)
+                    t=self.key(fields[index])
+                    continue
+                else:fail("unsupported constant GEP aggregate")
+            offset+=self.size(t)*index
+        base=self.symbol(name)
+        return self.emit("add",base,self.imm(offset)) if offset else base
     def addr(self,base,elem,ix):
         t=self.key(elem)
         for j,o in enumerate(ix):
@@ -235,6 +274,37 @@ class Lower:
                 fail("returns-twice ABI")
             argv=o[:-1]
             if name.startswith(("llvm.lifetime.","llvm.dbg.")):return None
+            if name in {"llvm.va_start","llvm.va_start.p0","llvm.va_copy","llvm.va_copy.p0",
+                        "llvm.va_end","llvm.va_end.p0"}:
+                opname=name.split(".")[1]
+                if not re.fullmatch(r"x86_64-[^-]+-linux-(?:gnu|musl)",self.m.triple):
+                    fail("va_list requires x86-64 Linux SysV")
+                if opname=="va_end":return None
+                dst=v(argv[0])
+                if opname=="va_start":
+                    if not self.variadic:fail("va_start outside variadic function")
+                    src=self.emit("vget",imm=self.slot(self.va_input))
+                else:src=v(argv[1])
+                # Read the complete va_list first, before touching the destination.
+                words=[]
+                for off in (0,8,16):
+                    base=self.emit("add",src,self.imm(off)) if off else src
+                    words.append(self.emit("load",base,aux=8))
+                for off,word in zip((0,8,16),words):
+                    base=self.emit("add",dst,self.imm(off)) if off else dst
+                    self.emit("store",base,word,aux=8)
+                return None
+            minmax=re.fullmatch(r"llvm\.([su])(min|max)\.i(1|8|16|32|64)",name)
+            if minmax:
+                sign,kind,bits=minmax.groups()
+                n=int(bits)
+                if len(argv)!=2 or w(i)!=n or any(w(arg)!=n for arg in argv):
+                    fail("malformed LLVM integer min/max")
+                a,b=(self.norm(v(arg),n) for arg in argv)
+                x,y=(self.signed(a,n),self.signed(b,n)) if sign=="s" else (a,b)
+                cc={("s","min"):2,("s","max"):4,("u","min"):6,("u","max"):8}
+                cmp=self.emit("icmp",x,y,aux=cc[(sign,kind)])
+                return self.emit("select",cmp,a,b)
             if name.startswith(("llvm.memcpy.","llvm.memmove.","llvm.memset.")):
                 if argv[-1].value_kind.name!="constant_int" or int(argv[-1].get_constant_value()):
                     fail("volatile LLVM memory intrinsic")
@@ -314,6 +384,10 @@ class Lower:
             n=width(a.type);self.args.append(a)
             x=self.norm(self.emit("arg",imm=len(self.args)-1),n)
             self.emit("vset",x,imm=self.slot(a))
+        if self.variadic:
+            x=self.emit("arg",imm=len(self.args))
+            self.args.append(self.va_input)
+            self.emit("vset",x,imm=self.slot(self.va_input))
         self.term("next")
         for b in self.blocks:
             self.block(self.keys[b])
@@ -340,10 +414,26 @@ class Lower:
             lines.append(op+(f" {v}" if v is not None else "")+(f" {blocks[label]}" if label else ""))
         return "\n".join(lines)+"\n",dict((i,s) for s,i in self.ids.items())
 
-def to_asm(name,linkage,raw,fixups,symbols):
+def variadic_entry(name,nargs):
+    """SysV GP/XMM register save area and initial va_list for an AIR body."""
+    regs=("%rdi","%rsi","%rdx","%rcx","%r8","%r9")
+    # 176 register-save bytes + 24 va_list bytes + padding for call alignment.
+    lines=["subq $216, %rsp"]
+    lines.extend(f"movq {reg}, {8*j}(%rsp)" for j,reg in enumerate(regs))
+    lines.extend(f"movups %xmm{j}, {48+16*j}(%rsp)" for j in range(8))
+    lines.extend([f"movl ${8*nargs}, 176(%rsp)", "movl $48, 180(%rsp)",
+                  "leaq 224(%rsp), %rax", "movq %rax, 184(%rsp)",
+                  "movq %rsp, 192(%rsp)", f"leaq 176(%rsp), {regs[nargs]}",
+                  f"call .Lair_va_body_{name}", "addq $216, %rsp", "ret",
+                  f".Lair_va_body_{name}:"])
+    return lines
+
+def to_asm(name,linkage,raw,fixups,symbols,variadic_nargs=None):
     lines=[".text",".p2align 4",
            (".local " if linkage in {"internal","private"} else ".weak " if linkage=="weak_any" else ".globl ")+name,
            f".type {name}, @function",f"{name}:"]
+    if variadic_nargs is not None:
+        lines.extend(variadic_entry(name,variadic_nargs))
     j=0
     def chunk(data):
         for i in range(0,len(data),16):
@@ -375,8 +465,9 @@ def main():
                 src.write_text(air)
                 c=sp.run([a.airc,"emit-reloc","x64-sysv",src,bin,rel],capture_output=True,text=True)
                 if c.returncode: fail("AIR rejected: "+c.stderr.strip().split(": ")[-1])
+                va=len(list(f.arguments)) if f.global_value_type.is_function_vararg else None
                 asm=to_asm(f.name,f.linkage.name,bin.read_bytes(),
-                           [l.split() for l in rel.read_text().splitlines()[1:]],symbols)
+                           [l.split() for l in rel.read_text().splitlines()[1:]],symbols,va)
             results.append((f.name,asm))
         except (NotImplementedError,ValueError,KeyError,IndexError,AttributeError) as e:
             errors[f.name]=str(e)

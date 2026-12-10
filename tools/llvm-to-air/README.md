@@ -12,7 +12,7 @@ Use Python with `requirements.txt`, matching LLVM tools (`llvm-extract`,
 cmake -S vendor/air -B /tmp/aiwn-air
 cmake --build /tmp/aiwn-air
 cd tools/llvm-to-air
-AIRC=/tmp/aiwn-air/airc python3 -m unittest -v test_llvm_switch test_llvm_switch_fuzz
+AIRC=/tmp/aiwn-air/airc python3 -m unittest -v test_llvm_switch test_llvm_switch_fuzz test_llvm_lowering
 python3 float_tests/air_smoke.py /tmp/aiwn-air/airc
 ```
 

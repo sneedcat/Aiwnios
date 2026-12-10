@@ -30,6 +30,10 @@ def is_float(value):
 
 def constant(operand):
     """Parse printed LLVM constants without converting f80 through host f64."""
+    if hasattr(operand,"float_bits"):
+        bits=operand.float_bits
+        if is_f80(operand):return bits & ((1<<64)-1),bits>>64
+        return bits
     ty, raw = str(operand).split()
     if ty == "x86_fp80":
         if not re.fullmatch(r"0xK[\da-fA-F]{20}", raw):

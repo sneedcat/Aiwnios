@@ -26,7 +26,10 @@ def normalize(s):
              r'\g<1>0x7FF0000000000000',s)
     return s
 
-def module(path):
+def module(path, native=None):
+    if native:
+        from llvm_snapshot import snapshot
+        return snapshot(native,path)
     m=llvm.parse_assembly(normalize(Path(path).read_text()))
     m.verify()
     return m
@@ -44,7 +47,7 @@ def width(t):
 class Lower:
     def __init__(self,m,fn,spill_slots=False):
         self.m=m; self.fn=fn
-        self.td=llvm.create_target_data(m.data_layout)
+        self.td=m.target_layout if hasattr(m,"target_layout") else llvm.create_target_data(m.data_layout)
         self.types={x.name:x for x in m.struct_types}
         self.global_refs={x.name:x for x in m.global_variables}
         self.blocks=list(fn.blocks)
@@ -553,8 +556,9 @@ def main():
     q.add_argument("input",type=Path);q.add_argument("output",nargs="?",type=Path)
     q.add_argument("--inventory",action="store_true");q.add_argument("--function")
     q.add_argument("--airc",default=os.getenv("AIRC","airc"))
+    q.add_argument("--llvm-snapshot",default=os.getenv("LLVM_SNAPSHOT"))
     a=q.parse_args()
-    m=module(a.input)
+    m=module(a.input,a.llvm_snapshot)
     local_symbols={x.name for x in (*m.functions,*m.global_variables)
                    if x.linkage.name in {"internal","private"}}
     errors={}; results=[]

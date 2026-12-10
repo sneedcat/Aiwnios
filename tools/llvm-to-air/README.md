@@ -43,3 +43,21 @@ make -j4 test LDFLAGS="$PWD/../air-float-runtime.o"
 
 The test flag supplies the same separate shim to native programs that link
 `libtcc.a`. It does not replace compiler functions in the archive.
+
+## Optional C++ LLVM reader
+
+The native reader verifies and walks the module once, then hands immutable
+metadata to the existing Python lowering. It does not change AIR codegen or
+replace the rest of the Python bridge. Build it with LLVM 23 development
+headers and libraries:
+
+```sh
+c++ $(llvm-config --cxxflags) -O2 llvm_snapshot.cc \
+  $(llvm-config --ldflags --libs core irreader --system-libs) \
+  -o /tmp/llvm-snapshot
+export LLVM_SNAPSHOT=/tmp/llvm-snapshot
+python3 -m unittest -v test_llvm_snapshot test_llvm_switch test_llvm_switch_fuzz test_llvm_lowering
+```
+
+The whole-build command above uses the C++ reader when this environment
+variable is set, and the original llvmlite reader otherwise.

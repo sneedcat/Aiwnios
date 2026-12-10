@@ -52,6 +52,26 @@ int main(void) {
 }
 """
 
+JUMP = """
+#include <setjmp.h>
+extern void bounce(void *);
+long bounce_test(long seed) {
+    jmp_buf env;
+    volatile long live = seed;
+    int captured = setjmp(env);
+    if (captured) return live + captured;
+    live += 100;
+    bounce(env);
+    return -1;
+}
+"""
+JUMP_CALLER = """
+#include <setjmp.h>
+void bounce(void *env) { longjmp(*(jmp_buf *)env, 7); }
+long bounce_test(long);
+int main(void) { return bounce_test(11) != 118 || bounce_test(-45) != 62; }
+"""
+
 
 class LoweringTests(unittest.TestCase):
     def setUp(self):
@@ -118,6 +138,97 @@ define {t} @{op}{w}({t} %a, {t} %b) {{
                         str(self.d / "air.o"), str(runtime), "-lm", "-o", str(self.d / "run")],
                        check=True)
         subprocess.run([str(self.d / "run")],check=True)
+
+    def test_many_cross_block_values_and_bit_intrinsics(self):
+        ir = ['target triple = "x86_64-unknown-linux-gnu"',
+              'declare i64 @llvm.ctpop.i64(i64)', 'declare i64 @llvm.bswap.i64(i64)',
+              'declare i64 @llvm.abs.i64(i64, i1 immarg)',
+              'declare i64 @llvm.fshl.i64(i64, i64, i64)',
+              'declare i64 @llvm.fshr.i64(i64, i64, i64)',
+              'define i64 @many(ptr %src) {', 'entry:']
+        for i in range(96):
+            ir += [f'  %p{i} = getelementptr i64, ptr %src, i64 {i}',
+                   f'  %v{i} = load i64, ptr %p{i}']
+        ir += ['  br label %sum','sum:']
+        last='0'
+        for i in range(96):
+            ir += [f'  %s{i} = add i64 {last}, %v{i}']
+            last=f'%s{i}'
+        ir += [f'  ret i64 {last}', '}']
+        for op in ('ctpop','bswap','abs','fshl','fshr'):
+            args={'abs':', i1 false','fshl':', i64 %y, i64 %k',
+                  'fshr':', i64 %y, i64 %k'}.get(op,'')
+            ir += [f'define i64 @{op}(i64 %x, i64 %y, i64 %k) {{',
+                   f'  %v = call i64 @llvm.{op}.i64(i64 %x{args})','  ret i64 %v','}']
+        p=self.d/'in.ll'
+        p.write_text('\n'.join(ir))
+        self.convert(p)
+        lib=self.d/'air.so'
+        subprocess.run(["cc","-shared",str(self.d/"air.o"),"-o",str(lib)],check=True)
+        so=ctypes.CDLL(str(lib))
+        U=ctypes.c_uint64
+        so.many.argtypes=[ctypes.POINTER(U)]
+        so.many.restype=U
+        vec=(U*96)(*range(200,296))
+        self.assertEqual(so.many(vec),sum(vec))
+        rng=random.Random(827)
+        mask=(1<<64)-1
+        for op in ('ctpop','bswap','abs','fshl','fshr'):
+            fn=getattr(so,op)
+            fn.argtypes=[U,U,U]
+            fn.restype=U
+            for k in range(129):
+                x,y=rng.getrandbits(64),rng.getrandbits(64)
+                s=k%64
+                expected={'ctpop':x.bit_count(),
+                          'bswap':int.from_bytes(x.to_bytes(8,'little'),'big'),
+                          'abs':abs(ctypes.c_int64(x).value),
+                          'fshl':(x<<s)|(y>>(64-s)),
+                          'fshr':(x<<(64-s))|(y>>s)}[op]&mask
+                self.assertEqual(fn(x,y,k),expected,(op,x,y,k))
+
+    def test_setjmp_resumes_air_body(self):
+        cc=shutil.which("clang")
+        if not cc:self.skipTest("clang required to produce LLVM IR")
+        src, ir, caller = (self.d/n for n in ("callee.c","in.ll","caller.c"))
+        src.write_text(JUMP)
+        caller.write_text(JUMP_CALLER)
+        subprocess.run([cc,"-O1","-S","-emit-llvm",str(src),"-o",str(ir)],check=True)
+        self.convert(ir)
+        subprocess.run(["cc","-pie",str(caller),str(self.d/"air.o"),"-o",str(self.d/"run")],
+                       check=True)
+        subprocess.run([str(self.d/"run")],check=True)
+
+    def test_relative_load_and_mixed_argument_classes(self):
+        p=self.d/'in.ll'
+        p.write_text("""
+target triple = "x86_64-unknown-linux-gnu"
+declare ptr @llvm.load.relative.i64(ptr, i64)
+define i64 @relative(ptr %base, i64 %offs){
+  %v = call ptr @llvm.load.relative.i64(ptr %base, i64 %offs)
+  %r = ptrtoint ptr %v to i64
+  ret i64 %r
+}
+define i64 @mixed(i64 %left, double %d, i64 %right){
+  %bits = bitcast double %d to i64
+  %x = xor i64 %left, %right
+  %r = xor i64 %bits, %x
+  ret i64 %r
+}
+""")
+        self.convert(p)
+        lib=self.d/'air.so'
+        subprocess.run(["cc","-shared",str(self.d/"air.o"),"-o",str(lib)],check=True)
+        so=ctypes.CDLL(str(lib))
+        so.mixed.argtypes=[ctypes.c_uint64,ctypes.c_double,ctypes.c_uint64]
+        so.mixed.restype=ctypes.c_uint64
+        self.assertEqual(so.mixed(0x75,-0.0,0x151),0x8000000000000000^0x75^0x151)
+        so.relative.argtypes=[ctypes.c_void_p,ctypes.c_int64]
+        so.relative.restype=ctypes.c_uint64
+        buf=(ctypes.c_int32*3)(-4,9,-7)
+        base=ctypes.addressof(buf)+4
+        for offset,expected in ((-4,-4),(0,9),(4,-7)):
+            self.assertEqual(so.relative(base,offset),base+expected)
 
 
 if __name__ == "__main__":

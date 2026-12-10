@@ -32,15 +32,17 @@ def module(path):
     return m
 
 def fail(reason): raise NotImplementedError(reason)
+class SlotLimit(NotImplementedError):
+    pass
 def width(t):
     s=str(t)
     if s in {"ptr","double"}: return 64
     if s=="float": return 32
-    if s in {"i1","i8","i16","i32","i64"}: return int(s[1:])
+    if re.fullmatch(r"i[0-9]+",s) and 1<=int(s[1:])<=64:return int(s[1:])
     fail("LLVM value type "+s)
 
 class Lower:
-    def __init__(self,m,fn):
+    def __init__(self,m,fn,spill_slots=False):
         self.m=m; self.fn=fn
         self.td=llvm.create_target_data(m.data_layout)
         self.types={x.name:x for x in m.struct_types}
@@ -52,6 +54,7 @@ class Lower:
         self.v=0
         self.frame=0
         self.slots={}
+        self.spill_slots=spill_slots
         self.local={}
         self.wide={}
         self.fp=FloatLowering(self)
@@ -64,7 +67,8 @@ class Lower:
         self.nedge=0
         self.keys={b:f"llvm{k}" for k,b in enumerate(self.blocks)}
         self.ret=fn.global_value_type.get_function_return()
-        if str(self.ret) in FLOAT_TYPES or any(map(is_float, fn.arguments)):
+        if str(self.ret) in FLOAT_TYPES or any(is_float(a) and str(a.type)!="double"
+                                               for a in fn.arguments):
             fail("unmodeled FP function-entry ABI")
         if str(self.ret)!="void": width(self.ret)
         decl=str(fn).splitlines()[0]
@@ -72,7 +76,7 @@ class Lower:
         self.va_input=object()
         if self.variadic and (
             not re.fullmatch(r"x86_64-[^-]+-linux-(?:gnu|musl)",m.triple)
-            or len(list(fn.arguments))>5
+            or len(list(fn.arguments))>5 or any(map(is_float,fn.arguments))
             or re.search(r"\b(?:fastcc|coldcc|swiftcc|tailcc|preserve_\w+cc|win64cc|cc \d+)\b",decl)
         ):
             fail("unsupported variadic callee ABI")
@@ -87,15 +91,25 @@ class Lower:
         self.wide={}
     def term(self,op,v=None,label=None):
         self.now[2]=(op,v,label)
-    def emit(self,op,a=0,b=0,c=0,aux=0,imm=0):
+    def emit(self,op,a=0,b=0,c=0,aux=0,imm=0,ty="u64"):
         k=self.v;self.v+=1
-        self.now[1].append(f"{k} = {op} u64 {a} {b} {c} {aux} {imm}")
+        self.now[1].append(f"{k} = {op} {ty} {a} {b} {c} {aux} {imm}")
         return k
     def imm(self,n):
         return self.emit("imm",imm=n & ((1<<64)-1))
     def slot(self,key):
-        if key not in self.slots:self.slots[key]=len(self.slots)
+        if key not in self.slots:
+            if self.spill_slots:
+                self.frame=(self.frame+15)&-8
+                self.slots[key]=-self.frame
+            else:self.slots[key]=len(self.slots)
         return self.slots[key]
+    def slot_get(self,slot):
+        if not self.spill_slots:return self.emit("vget",imm=slot)
+        return self.emit("load",self.emit("frame_addr",imm=slot),aux=8)
+    def slot_put(self,slot,value):
+        if not self.spill_slots:return self.emit("vset",value,imm=slot)
+        return self.emit("store",self.emit("frame_addr",imm=slot),value,aux=8)
     def f80_slots(self,x):
         return self.slot((x,0)),self.slot((x,1))
     def reserve_slots(self,x):
@@ -106,14 +120,17 @@ class Lower:
         if k=="constant_fp":return tuple(map(self.imm,float_constant(x)))
         if k in {"undef_value","poison_value"}:return self.imm(0),self.imm(0)
         if k!="instruction":fail("unsupported extended operand "+k)
-        return tuple(self.emit("vget",imm=s) for s in self.f80_slots(x))
+        return tuple(self.slot_get(s) for s in self.f80_slots(x))
     def norm(self,v,n):
         if n==64:return v
-        if n==1:return self.emit("and",v,self.imm(1))
+        if n not in (8,16,32):return self.emit("and",v,self.imm((1<<n)-1))
         return self.emit("zext",v,aux=n//8)
     def signed(self,v,n):
         if n==64:return v
         if n==1:return self.emit("neg",v)
+        if n not in (8,16,32):
+            shift=self.imm(64-n)
+            return self.emit("sar",self.emit("shl",v,shift),shift)
         return self.emit("sext",v,aux=n//8)
     def symbol(self,name):
         if not re.fullmatch(r"[a-zA-Z0-9_.$]+",name):fail("unencodable symbol name")
@@ -132,7 +149,7 @@ class Lower:
             return self.symbol(x.name)
         if k=="constant_expr":return self.constant_address(str(x).strip(),n)
         if k not in {"argument","instruction"}:fail("LLVM operand "+k)
-        return self.emit("vget",imm=self.slot(x))
+        return self.slot_get(self.slot(x))
     def wide_value(self,x):
         if x in self.wide:return self.wide[x]
         if x.value_kind.name=="constant_int":
@@ -211,6 +228,43 @@ class Lower:
             if scale!=1:v=self.emit("mul",v,self.imm(scale))
             base=self.emit("add",base,v)
         return base
+    def integer_intrinsic(self,i,name,argv):
+        match=re.fullmatch(r"llvm\.(ctpop|cttz|bswap|abs|fshl|fshr)\.i(8|16|32|64)",name)
+        if not match:return None
+        op,n=match[1],int(match[2])
+        argc={"ctpop":1,"cttz":2,"bswap":1,"abs":2,"fshl":3,"fshr":3}[op]
+        if len(argv)!=argc or width(i.type)!=n:
+            fail("malformed LLVM integer intrinsic")
+        x=self.norm(self.value(argv[0]),n)
+        em,c=self.emit,self.imm
+        if op=="cttz":
+            x=self.norm(em("sub",em("and",x,em("neg",x)),c(1)),n)
+        if op in ("ctpop","cttz"):
+            x=em("sub",x,em("and",em("shr",x,c(1)),c(0x5555555555555555)))
+            x=em("add",em("and",x,c(0x3333333333333333)),
+                   em("and",em("shr",x,c(2)),c(0x3333333333333333)))
+            x=em("and",em("add",x,em("shr",x,c(4))),c(0x0F0F0F0F0F0F0F0F))
+            return em("shr",em("mul",x,c(0x0101010101010101)),c(56))
+        if op=="bswap":
+            if n==8:fail("invalid bswap width")
+            r=c(0)
+            for byte in range(n//8):
+                b=em("and",em("shr",x,c(8*byte)),c(255))
+                r=em("or",r,em("shl",b,c(n-8*(byte+1))))
+            return r
+        if op=="abs":
+            negative=em("icmp",self.signed(x,n),c(0),aux=2)
+            return self.norm(em("select",negative,em("neg",x),x),n)
+        y=self.norm(self.value(argv[1]),n)
+        k=em("and",self.value(argv[2]),c(n-1))
+        inv=em("and",em("neg",k),c(n-1))
+        if op=="fshl":
+            mixed=em("or",em("shl",x,k),em("shr",y,inv))
+            full=x
+        else:
+            mixed=em("or",em("shl",x,inv),em("shr",y,k))
+            full=y
+        return self.norm(em("select",k,mixed,full),n)
     def instruction(self,i):
         op=i.opcode; o=list(i.operands)
         v=self.value
@@ -264,16 +318,46 @@ class Lower:
                 else:
                     l,h=self.wide_value(o[0]);self.emit("store",addr,l,aux=8);self.emit("store",hi,h,aux=8)
                 return None
-            n=w(x); size=max(1,n//8)
+            n=w(x)
+            if n not in (1,8,16,32,64):fail("nonstandard integer memory width")
+            size=max(1,n//8)
             if op=="load":return self.norm(self.emit("load",v(o[0]),aux=size),n) if n==1 else self.emit("load",v(o[0]),aux=size)
             self.emit("store",v(o[1]),v(o[0]),aux=size);return None
         if op=="call":
             dest=o[-1]; name=dest.name
             if dest.value_kind.name=="inline_asm":fail("inline assembly constraints")
-            if name in {"setjmp","_setjmp","sigsetjmp","__sigsetjmp"} or "returns_twice" in text:
-                fail("returns-twice ABI")
             argv=o[:-1]
+            if name in {"setjmp","_setjmp","sigsetjmp","__sigsetjmp"}:
+                # AIR emits a genuine non-tail machine call. Its x64 allocator
+                # spills values live across calls; libc owns the jump buffer.
+                named=2 if name in {"sigsetjmp","__sigsetjmp"} else 1
+                if (not re.fullmatch(r"x86_64-[^-]+-linux-(?:gnu|musl)",self.m.triple)
+                    or str(i.type)!="i32" or len(argv)!=named
+                    or [str(a.type) for a in argv]!=["ptr"]+(["i32"] if named==2 else [])):
+                    fail("unsupported setjmp ABI")
+            elif "returns_twice" in text:
+                fail("unknown returns-twice ABI")
             if name.startswith(("llvm.lifetime.","llvm.dbg.")):return None
+            if name=="llvm.assume":return None
+            if re.fullmatch(r"llvm\.load\.relative\.i(?:8|16|32|64)",name):
+                base=v(argv[0])
+                addr=self.emit("add",base,self.signed(v(argv[1]),w(argv[1])))
+                rel=self.emit("load",addr,aux=4)
+                return self.emit("add",base,self.signed(rel,32))
+            compare=re.fullmatch(r"llvm\.([us])cmp\.i\d+\.i\d+",name)
+            if compare:
+                prepare=self.signed if compare[1]=="s" else self.norm
+                a,b=(prepare(v(arg),w(arg)) for arg in argv)
+                lo=self.emit("icmp",a,b,aux=2 if compare[1]=="s" else 6)
+                hi=self.emit("icmp",a,b,aux=4 if compare[1]=="s" else 8)
+                return self.norm(self.emit("sub",hi,lo),w(i))
+            if re.fullmatch(r"llvm\.usub\.sat\.i(?:8|16|32|64)",name):
+                n=w(i)
+                a,b=(self.norm(v(arg),n) for arg in argv)
+                less=self.emit("icmp",a,b,aux=6)
+                return self.norm(self.emit("select",less,self.imm(0),self.emit("sub",a,b)),n)
+            integer=self.integer_intrinsic(i,name,argv)
+            if integer is not None:return integer
             if name in {"llvm.va_start","llvm.va_start.p0","llvm.va_copy","llvm.va_copy.p0",
                         "llvm.va_end","llvm.va_end.p0"}:
                 opname=name.split(".")[1]
@@ -283,7 +367,7 @@ class Lower:
                 dst=v(argv[0])
                 if opname=="va_start":
                     if not self.variadic:fail("va_start outside variadic function")
-                    src=self.emit("vget",imm=self.slot(self.va_input))
+                    src=self.slot_get(self.slot(self.va_input))
                 else:src=v(argv[1])
                 # Read the complete va_list first, before touching the destination.
                 words=[]
@@ -331,7 +415,7 @@ class Lower:
             src=list(i.operands)[pred]
             vals=self.f80_value(src) if is_f80(i) else (self.value(src),)
             pairs.extend(zip(self.reserve_slots(i),vals))
-        for slot,v in pairs:self.emit("vset",v,imm=slot)
+        for slot,v in pairs:self.slot_put(slot,v)
         self.term("jmp",label=self.keys[dest])
 
     def control(self,b,i):
@@ -382,12 +466,14 @@ class Lower:
         self.block("args")
         for a in self.fn.arguments:
             n=width(a.type);self.args.append(a)
-            x=self.norm(self.emit("arg",imm=len(self.args)-1),n)
-            self.emit("vset",x,imm=self.slot(a))
+            if str(a.type)=="double":
+                x=self.emit("bitcast_f2i",self.emit("arg",imm=len(self.args)-1,ty="f64"))
+            else:x=self.norm(self.emit("arg",imm=len(self.args)-1),n)
+            self.slot_put(self.slot(a),x)
         if self.variadic:
             x=self.emit("arg",imm=len(self.args))
             self.args.append(self.va_input)
-            self.emit("vset",x,imm=self.slot(self.va_input))
+            self.slot_put(self.slot(self.va_input),x)
         self.term("next")
         for b in self.blocks:
             self.block(self.keys[b])
@@ -399,14 +485,18 @@ class Lower:
                     self.local[i]=idx
                     if is_f80(i) and (i,0) in self.slots:
                         for slot,half in zip(self.f80_slots(i),idx):
-                            self.emit("vset",half,imm=slot)
-                    elif i in self.slots:self.emit("vset",idx,imm=self.slots[i])
+                            self.slot_put(slot,half)
+                    elif i in self.slots:self.slot_put(self.slots[i],idx)
             self.control(b,instructions[-1])
-        if len(self.slots)>64:fail(f"AIR text slot limit ({len(self.slots)}>64)")
-        if len(self.ir)>256:fail(f"AIR text block limit ({len(self.ir)}>256)")
+        if not self.spill_slots and len(self.slots)>64:
+            raise SlotLimit(f"AIR text slot limit ({len(self.slots)}>64)")
+        if len(self.ir)>4096:fail(f"AIR text block limit ({len(self.ir)}>4096)")
         blocks={name:k for k,(name,_,_) in enumerate(self.ir)}
-        lines=["air 3"," ".join(["fn","translated","u64",*["u64" for _ in self.args]]),
-               f"frame {self.frame} 0 0",*["slot u64" for _ in self.slots]]
+        sig=["f64" if str(a.type)=="double" else "u64" for a in self.fn.arguments]
+        if self.variadic:sig.append("u64")
+        lines=["air 3"," ".join(["fn","translated","u64",*sig]),
+               f"frame {self.frame} 0 0",
+               *["slot u64" for _ in self.slots if not self.spill_slots]]
         lines.extend(f"callarg {i} 0" for i in self.callargs)
         lines.extend(f"call {i} {n} 0 {va} 0 0 0 -1 0 0" for i,n,va in self.calls)
         for k,(_,vs,(op,v,label)) in enumerate(self.ir):
@@ -428,7 +518,7 @@ def variadic_entry(name,nargs):
                   f".Lair_va_body_{name}:"])
     return lines
 
-def to_asm(name,linkage,raw,fixups,symbols,variadic_nargs=None):
+def to_asm(name,linkage,raw,fixups,symbols,local_symbols,variadic_nargs=None):
     lines=[".text",".p2align 4",
            (".local " if linkage in {"internal","private"} else ".weak " if linkage=="weak_any" else ".globl ")+name,
            f".type {name}, @function",f"{name}:"]
@@ -441,8 +531,18 @@ def to_asm(name,linkage,raw,fixups,symbols,variadic_nargs=None):
     for kind,site,num,offset,count in fixups:
         if kind!="x64-data":fail("unexpected relocation "+kind)
         site,num,offset=map(int,(site,num,offset))
-        chunk(raw[j:site])
-        lines.append(f".long {symbols[num]} + ({offset}) - . - 4")
+        symbol=symbols[num]
+        if symbol in local_symbols:
+            chunk(raw[j:site])
+            lines.append(f".long {symbol} + ({offset}) - . - 4")
+        else:
+            # AIR emits lea disp32(%rip), reg. External addresses need a GOT
+            # lookup in ELF PIC/PIE, so keep the register encoding and use mov.
+            if (offset or site<j+3 or raw[site-2]!=0x8d
+                or raw[site-3]&0xf8!=0x48 or raw[site-1]&0xc7!=0x05):
+                fail("unsupported external address relocation encoding")
+            chunk(raw[j:site-2]+b'\x8b'+raw[site-1:site])
+            lines.append(f".long {symbol}@GOTPCREL - 4")
         j=site+4
     chunk(raw[j:])
     lines.append(f".size {name}, .-{name}")
@@ -455,11 +555,14 @@ def main():
     q.add_argument("--airc",default=os.getenv("AIRC","airc"))
     a=q.parse_args()
     m=module(a.input)
+    local_symbols={x.name for x in (*m.functions,*m.global_variables)
+                   if x.linkage.name in {"internal","private"}}
     errors={}; results=[]
     for f in m.functions:
         if f.is_declaration or a.function and f.name!=a.function:continue
         try:
-            air,symbols=Lower(m,f).finish()
+            try:air,symbols=Lower(m,f).finish()
+            except SlotLimit:air,symbols=Lower(m,f,spill_slots=True).finish()
             with tempfile.TemporaryDirectory() as td:
                 p=Path(td); src=p/"in.air";bin=p/"out.bin";rel=p/"out.rel"
                 src.write_text(air)
@@ -467,7 +570,8 @@ def main():
                 if c.returncode: fail("AIR rejected: "+c.stderr.strip().split(": ")[-1])
                 va=len(list(f.arguments)) if f.global_value_type.is_function_vararg else None
                 asm=to_asm(f.name,f.linkage.name,bin.read_bytes(),
-                           [l.split() for l in rel.read_text().splitlines()[1:]],symbols,va)
+                           [l.split() for l in rel.read_text().splitlines()[1:]],
+                           symbols,local_symbols,va)
             results.append((f.name,asm))
         except (NotImplementedError,ValueError,KeyError,IndexError,AttributeError) as e:
             errors[f.name]=str(e)

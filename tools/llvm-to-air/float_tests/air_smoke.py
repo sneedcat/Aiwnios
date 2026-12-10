@@ -111,7 +111,7 @@ def main():
                    check=True)
             output.append(to_asm(fn.name, fn.linkage.name, raw.read_bytes(),
                                  [r.split() for r in rel.read_text().splitlines()[1:]],
-                                 symbols))
+                                 symbols, frozenset()))
         stack_note = '.section .note.GNU-stack,"",@progbits'
         joined = "\n".join(line for asm in output for line in asm.splitlines() if line != stack_note)
         (path / "probe.s").write_text(joined + "\n" + stack_note + "\n")

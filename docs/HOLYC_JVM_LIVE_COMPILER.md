@@ -1,7 +1,7 @@
 # Compile fresh HolyC in a running JVM
 
 This trusted-source profile accepts a source file containing signed-word
-HolyC functions with up to 16 `I64` parameters per function. It runs the
+HolyC functions with up to 16 word or single-level `I64 *` / `U8 *` parameters per function. It runs the
 original HolyC declarator, variable, statement, and expression parsers;
 maintains and validates the real CIR arena; lowers supported CIR into AIR;
 and lets AIR emit a class, which the JVM then verifies and defines.
@@ -34,6 +34,16 @@ Java callers can use `LoopHost.compile(sourceBytes)`; the resulting module
 exposes named exports and their arities, JVM class bytes, and exact
 invocation by name. No guest compilation heap stays open during calls.
 
+[ArrayTools.HC](../examples/holyc-jvm/live/ArrayTools.HC) compiles directly
+from fresh source, too. It mutates an indexed word, sums a caller-owned array
+and updates a byte. Pointer arithmetic/element scaling comes from the original
+HolyC frontend. To invoke pointer-taking functions, enter the caller's
+`DataHeap` scope and pass a live allocated payload address or interior
+pointer. Each generated memory access checks its full width; null,
+out-of-allocation, and overrun addresses are rejected. The compiler does not
+reinterpret a Java number as arbitrary process memory. Scalar-only functions
+still need no heap during execution.
+
 ## Managed late linking
 
 Publication happens after code emission and successful JVM class definition: the JVM resolves the generated Java methods, registers them
@@ -50,8 +60,7 @@ executable guest addresses.
 ## Limits
 
 This is not the full `Cmp`/prompt entry point of a booted HCRT. The bounded
-profile doesn't yet cover general types, floats, pointers or aggregate
-memory, external imports, prototypes or forward calls, preprocessing,
+profile doesn't yet cover general types, floats, pointer-to-pointer, local arrays or class/union layout, external imports, prototypes or forward calls, preprocessing,
 exceptions, switch, chained relational comparisons, or complete compiler
 semantics. The native C `air_lower_full` is not executed in the JVM;
 the signed-word adapter matches a tested subset. Original HolyC sources

@@ -133,3 +133,8 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 - JVM virtual boot disk: the AIR-emitted host I/O oracle exercises real guest drive records and mounted directories through `BlkDevsInitAll`, `DskChg`, `HomeSet` and `Cd`. Full `KMain` and shell verification remain separate.
 
 - [x] Compile and invoke a fresh single command through original guest ExeCmdLine on the JVM; see [HOLYC_JVM_PROMPT.md](HOLYC_JVM_PROMPT.md).
+
+
+* Live JVM compiler: indexed `I64 *` / `U8 *` reads and writes to a caller's
+  scoped guest data heap are covered by native differential tests; local array
+  declarations and source class/union definitions remain open.

@@ -1,0 +1,30 @@
+package aiwnios.runtime;
+
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
+/** Checked bindings for memory operations issued by live-compiled code.
+ * Only payloads in the calling guest's current heap context are eligible. */
+public final class LiveDataMemory {
+    private LiveDataMemory() {}
+    private static MemorySegment range(long addr,int width) {
+        var tail=DataHeap.currentOwner().allocationTail(addr);
+        if(tail==null || tail.byteSize()<width)
+            throw new IndexOutOfBoundsException("Live HolyC access is outside a guest allocation");
+        return tail;
+    }
+    public static long load(long addr,int width) {
+        return switch(width) {
+        case 1 -> Byte.toUnsignedLong(range(addr,1).get(ValueLayout.JAVA_BYTE,0));
+        case 8 -> range(addr,8).get(ValueLayout.JAVA_LONG_UNALIGNED,0);
+        default -> throw new IllegalArgumentException("Unsupported HolyC load width");
+        };
+    }
+    public static void store(long addr,long bits,int width) {
+        switch(width) {
+        case 1 -> range(addr,1).set(ValueLayout.JAVA_BYTE,0,(byte)bits);
+        case 8 -> range(addr,8).set(ValueLayout.JAVA_LONG_UNALIGNED,0,bits);
+        default -> throw new IllegalArgumentException("Unsupported HolyC store width");
+        }
+    }
+}

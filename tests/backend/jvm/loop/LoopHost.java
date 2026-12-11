@@ -16,7 +16,7 @@ import java.nio.file.Path;
 
 import static aiwnios.runtime.HolyCLexHost.method;
 
-/** Compile and load trusted signed-word HolyC modules. */
+/** Compile and load trusted HolyC integer and pointer modules. */
 public final class LoopHost {
     private static DataHeap heap;
     private static long tokens, argcTable, scratchFree, asmName, staticCount;
@@ -81,8 +81,8 @@ public final class LoopHost {
 
     public record Export(String name,int arity) {}
 
-    /** A loaded class and its method signatures; no bootstrap or guest heap is
-     * needed to invoke the generated signed-word functions. */
+    /** A loaded class and its method signatures; scalar-only calls need no guest heap;
+     * pointer accesses require a live caller DataHeap scope. */
     public static final class CompiledModule {
         private final Class<?> type;
         private final byte[] bytes;
@@ -219,7 +219,7 @@ public final class LoopHost {
         } finally {
             clearCompiler();
         }
-        byte[] bytes=AirWordClass.emitModule("LiveHolyC"+NEXT_CLASS.getAndIncrement(),functions);
+        byte[] bytes=AirWordClass.emitModule("LiveHolyC"+NEXT_CLASS.getAndIncrement(),functions,LiveDataMemory.class.describeConstable().orElseThrow());
         Class<?> compiled=new ClassLoader() {
             Class<?> loadBytes() { return defineClass(null,bytes,0,bytes.length); }
         }.loadBytes();

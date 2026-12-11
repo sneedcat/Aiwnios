@@ -29,7 +29,7 @@ METHODS=(
     'PushOpers','PrsPush','PrsPush2','PrsPush3','PrsPop','PrsPop2','PrsPop3',
     'PrsExpression','ExpressionSize','ExpressionTypes','ExpressionEOF',
     'ExpressionCount','ExpressionNode','ExpressionOpcode',
-    'LoopBind','LoopOpcode','LoopData','COCInit','COCMiscNew','COCGoToLabelFind','QueInit','QueIns',
+    'PrsClassNew','LoopBind','LoopOpcode','LoopData','COCInit','COCMiscNew','COCGoToLabelFind','QueInit','QueIns',
     'HashStr','HashMix','HashIdx','HashFind','HashAdd','HashAddAfter','HashTableNew','CmpAddKw',
     'MemberFind','OptClassFwd','PrsKeyWord','PrsWhile','PrsIf','PrsFor','PrsStmtNext','PrsStmt','COCPush','COCPop','COCPopNoFree','COCAppend','PrsFunJoin','PrsFunNew','PrsType','PrsVarLst',
     'LexBackupLastChar','LexPush','LexPopRestore','LexPopNoRestore','MemberAdd','MemberLstNew',
@@ -110,9 +110,10 @@ def build(work,binary,boot,jdk,prompt=False):
     pt=replace_one(chunk(prs_var,b'CHashClass *PrsType(',b'U0 PrsDotDotDot('),
         b'PrsArrayDims(cc,mode,tmpad);',b'ManagedScalarDims(cc,mode,tmpad);')
     pt=replace_one(pt,b'ptr_stars_cnt=0;\n  while (cc->token',
-        b"if(cc->token=='*'||cc->token=='(') LexExcept(cc,\"Pointer declarators not bound in the scalar JVM profile\");"
+        b"if(cc->token=='(') LexExcept(cc,\"Function pointer declarators not bound in the scalar JVM profile\");"
         b'\n  ptr_stars_cnt=0;\n  while (cc->token')
     stack_prefix=stack[:stack.index(b'CHashFun *PrsFunNew(')]
+    stack_prefix=replace_one(stack_prefix,b'*(PTR_STARS_NUM+1),Fs)',b'*(PTR_STARS_NUM+1),NULL)')
     # Guard the original fixed 255-entry guest stacks. Each buffer counts from
     # one, with entry zero reserved; never write into the next guest field.
     for suffix in (b'',b'2',b'3'):
@@ -217,9 +218,9 @@ def build(work,binary,boot,jdk,prompt=False):
     run(sys.executable,ROOT/'tools/holyc-to-jvm.py','--module','--unsafe',*flags,
         binary,boot,guest,','.join(methods),work/'HolyCLoop.class')
     runtime=ROOT/'runtime/jvm/aiwnios/runtime'
-    run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,stub,HERE/'LoopHost.java',
+    run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,stub,HERE/'LoopHost.java',HERE/'LiveDataMemory.java',
         HERE/'CirLoopLowering.java',HERE.parent/'expression/CirWordLowering.java',
-        HERE/'LiveCompilerTaskOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
+        HERE/'LiveCompilerTaskOracle.java',HERE/'LiveArrayOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
         runtime/'ProgramLinker.java',
         AIR_ROOT/'runtime/java/air/runtime/TaskContext.java',
         AIR_ROOT/'runtime/java22/air/runtime/NativeCalls.java',
@@ -300,7 +301,7 @@ def compare(work,binary,boot,jdk):
     for source in [b'I64 Broken(I64 n) { while(n>8) n=n-2; }',
                    b'I64 Helper(I64 a,I64 b){return a+b;} I64 Broken(I64 n){return Helper(n);}',
                    b'I64 Broken(I64 n) {I64 k; while(n>8) {k=n; n=n-2;} return k;}',
-                   b'I64 Broken(I64 *n) {return 0;}',
+                   b'I64 Broken(I64 **n) {return 0;}',
                    b'I64 Broken(I64 n) {return &n;}',
                    b'I64 Broken(I64 n) {return n;}\0 trailing source']:
         invalid.write_bytes(source)
@@ -321,6 +322,31 @@ def compare(work,binary,boot,jdk):
             raise
         if jvm.returncode or b'invoked in its peer; Fs/Gs/heap restored.' not in task_result:
             raise ValueError(f'JVM managed task compiler failed: {task_result!r}')
+    array_src=(ROOT/'examples/holyc-jvm/live/ArrayTools.HC').read_bytes()
+    (native/'NativeArrays.HC').write_bytes(array_src+b"""
+I64 cells[4]={12,-7,63,-128};
+U8 octets[4];
+I64 i,n,sum,v;
+for(i=0;i<4;i++) {
+  n=BumpCell(cells,i,3*i-7);
+  sum=SumCells(cells,4);
+  v=WriteByte(octets,i,130+i*145);
+  "array %d %d %d %d\\n",i,n,sum,v;
+}
+ExitAiwnios(0);
+""")
+    ref_array=run(binary,'-F','-dc','NativeArrays.HC',cwd=native,env=env,stdin=subprocess.DEVNULL,
+                  stdout=subprocess.PIPE,stderr=subprocess.STDOUT).stdout
+    expected_arrays=[r for r in ref_array.splitlines() if r.startswith(b'array ')]
+    if len(expected_arrays)!=4:
+        raise ValueError(f'native compiler did not run array fixtures: {ref_array[-2000:]!r}')
+    array_file=separate/'ArrayTools.HC'
+    array_file.write_bytes(array_src)
+    got_array=run(*java[:-1],'aiwnios.runtime.LiveArrayOracle',array_file,cwd=separate,env=runtime_env,
+                  stdout=subprocess.PIPE).stdout.splitlines()
+    if got_array!=expected_arrays:
+        raise ValueError(f'Native/JVM array mismatch: {got_array!r} vs {expected_arrays!r}')
+    print('Live I64*/U8* indexed writes/reads and array sums matched native; invalid extents rejected.')
     print(task_result.decode(),end='')
     print(f'{len(units)} fresh .HC files / {len(functions)} functions compiled in a running JVM; '
           f'{len(got)} results matched native HCRT (locals, direct calls, recursion, if/while/for).')

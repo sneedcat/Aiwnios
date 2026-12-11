@@ -8,11 +8,17 @@ U0 ManagedScalarDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim) {
 
 U0 LoopBind(CCmpCtrl *cc) {
   CHashTable *h=HashTableNew(64);
-  CHashClass *i=cmp.internal_types[RT_I64-RT_I0];
+  CHashClass *i=PrsClassNew,*byte_type=PrsClassNew;
+  i->size=8; i->raw_type=RT_I64; i->type=HTT_INTERNAL_TYPE;
+  byte_type->size=1; byte_type->raw_type=RT_U8; byte_type->type=HTT_INTERNAL_TYPE;
+  cmp.internal_types[RT_PTR-RT_I0]=cmp.internal_types[RT_I64-RT_I0]=i;
+  cmp.internal_types[RT_U8-RT_I0]=byte_type;
   cc->htc.hash_table_lst=cc->htc.glbl_hash_table=cc->htc.local_hash_table=cc->htc.define_hash_table=h;
   cc->htc.hash_mask=HTG_TYPE_MASK-HTT_IMPORT_SYS_SYM;
   i->str=StrNew("I64");
   HashAdd(i,h);
+  byte_type->str=StrNew("U8");
+  HashAdd(byte_type,h);
   CmpAddKw(h,"while",KW_WHILE);
   CmpAddKw(h,"for",KW_FOR);
   CmpAddKw(h,"if",KW_IF);
@@ -43,7 +49,8 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index) {
   if(f->arg_cnt>16 || cc->token!='{')
     LexExcept(cc,"Expected a function body with at most sixteen word parameters");
   for(m=f->member_lst_and_root;m;m=m->next)
-    if(m->member_class!=type || m->fun_ptr || !m->cir_local_id ||
+    if((m->member_class!=type && m->member_class!=type+1 &&
+       m->member_class!=cmp.internal_types[RT_U8-RT_I0]+1) || m->fun_ptr || !m->cir_local_id ||
        m->flags&(MLF_DFT_AVAILABLE|MLF_DOT_DOT_DOT|MLF_LASTCLASS))
       LexExcept(cc,"Only plain word parameters in the JVM profile");
 
@@ -62,7 +69,8 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index) {
   if(!(cc->flags&CCF_HAS_RETURN))
     LexExcept(cc,"Expected explicit return");
   for(m=f->member_lst_and_root;m;m=m->next)
-    if(m->member_class!=type || !m->cir_local_id)
+    if((m->member_class!=type && m->member_class!=type+1 &&
+       m->member_class!=cmp.internal_types[RT_U8-RT_I0]+1) || !m->cir_local_id)
       LexExcept(cc,"Only typed plain word locals in the JVM profile");
   return f->str;
 }
@@ -74,6 +82,7 @@ I64 LoopVariable(CCmpCtrl *cc,I64 i) {
   CMemberLst *m=cc->htc.fun->member_lst_and_root;
   while(i-- && m) m=m->next;
   if(!m || !m->cir_local_id) return 0;
+  if(m->member_class->ptr_stars_cnt) return -((m->cir_local_id<<4)|RT_PTR);
   return -((m->cir_local_id<<4)|RT_I64);
 }
 I64 LoopOpcode(I64 n) {
@@ -103,9 +112,14 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
   case 1: return node->arg1;
   case 2: return node->arg2;
   case 3: return node->local_id;
-  case 4: return node->raw==RT_I64;
+  case 4: return node->raw==RT_I64 || node->raw==RT_PTR;
   case 5: return node->ic_class;
   case 6: return node->length;
+  case 7:
+    if(!node->arg1 || !CirArg1Cls(cc,node) || !CirArg1Cls(cc,node)->ptr_stars_cnt) return 0;
+    if(node->ic_class==cmp.internal_types[RT_U8-RT_I0]) return 1;
+    if(node->ic_class==cmp.internal_types[RT_I64-RT_I0]) return 8;
+    return 0;
   }
   return 0;
 }

@@ -15,7 +15,9 @@ final class CirLoopLowering {
         IMM,NEG,BNOT,ZERO,ADD,SUB,MUL,SDIV,SMOD,AND,OR,XOR,SHL,SAR,EQ,NE,SLT,SLE,SGT,SGE
     };
     private record Pending(List<AirWordClass.Value> code, AirWordClass.Exit exit, int value, long label) {}
-    private record Operand(int value,int var,int symbol) {}
+    private record Operand(int value,int var,int symbol,int memory) {
+        Operand(int value,int var,int symbol) {this(value,var,symbol,0);}
+    }
     private static int add(ArrayList<AirWordClass.Value> out, AirWordClass.Op op,int a,int b,long imm) {
         int i=out.size();
         out.add(new AirWordClass.Value(op,a,b,imm));
@@ -23,6 +25,7 @@ final class CirLoopLowering {
     }
     private static int load(ArrayList<AirWordClass.Value> out,Operand v) {
         if(v.symbol()>=0) throw new UnsupportedOperationException("Function value outside a direct call");
+        if(v.memory()!=0) return add(out,LOAD,v.value(),0,v.memory());
         return v.var()<0?v.value():add(out,VGET,0,0,v.var());
     }
     static AirWordClass.Function lower(String name,int argc,List<Long> variables,
@@ -34,7 +37,7 @@ final class CirLoopLowering {
         long label=(long)control.invokeExact(0L), jump=(long)control.invokeExact(1L),
              branch=(long)control.invokeExact(2L), ret=(long)control.invokeExact(3L),
              base=(long)control.invokeExact(4L), set=(long)control.invokeExact(5L),
-             call=(long)control.invokeExact(7L);
+             deref=(long)control.invokeExact(6L), call=(long)control.invokeExact(7L);
         var compound=new HashMap<Long,AirWordClass.Op>();
         compound.put((long)control.invokeExact(8L),ADD);
         compound.put((long)control.invokeExact(9L),SUB);
@@ -71,15 +74,20 @@ final class CirLoopLowering {
                 if(var<0 || (long)detail.invokeExact(cc,i,4L)==0)
                     throw new UnsupportedOperationException("Unsupported frame-backed CIR local");
                 expr.push(new Operand(-1,var,-1));
+            } else if(op==deref) {
+                int width=Math.toIntExact((long)detail.invokeExact(cc,i,7L));
+                if(width==0 || bits!=0) throw new UnsupportedOperationException("Unsupported CIR memory shape");
+                expr.push(new Operand(load(values,expr.pop()),-1,-1,width));
             } else if(op==set || compound.containsKey(op)) {
                 if(expr.size()!=2)
                     throw new UnsupportedOperationException("Only a complete assignment statement is bound");
                 int value=load(values,expr.pop());
                 var target=expr.pop();
                 int variable=target.var();
-                if(variable<0) throw new UnsupportedOperationException("CIR assignment needs a virtual variable");
+                if(variable<0 && target.memory()==0) throw new UnsupportedOperationException("CIR assignment needs a virtual variable");
                 if(op!=set) value=add(values,compound.get(op),load(values,target),value,0);
-                add(values,VSET,value,0,variable);
+                if(target.memory()!=0) add(values,STORE,target.value(),value,target.memory());
+                else add(values,VSET,value,0,variable);
             } else if(update.containsKey(op)) {
                 if(expr.size()!=1 || bits!=1)
                     throw new UnsupportedOperationException("Only a complete word increment/decrement is bound");

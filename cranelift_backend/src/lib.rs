@@ -252,6 +252,7 @@ unsafe extern "C" {
     fn CL_RelocMiscForName(cc: *mut CCmpCtrl, name: *const c_char) -> *mut CCodeMisc;
     fn CL_GlobalRelocMisc(cc: *mut CCmpCtrl, g: *mut CHashGlblVar) -> *mut CCodeMisc;
     fn CL_RelocName(m: *mut CCodeMisc) -> *const c_char;
+    fn CL_RelocJitTarget(m: *mut CCodeMisc) -> *mut c_void;
     fn CL_FunArityByName(name: *const c_char) -> i32;
     fn CL_FunVargsByName(name: *const c_char) -> i32;
     // declared signature by stable symbol name.  F64 parameters and
@@ -2963,26 +2964,15 @@ unsafe fn compile_impl(
                     // already defined gets its absolute address embedded
                     // directly; only undefined symbols (forward refs) use
                     // the patchable slot + CHashImport mechanism.
-                    let raw = cstr_bytes(CL_RelocName(nd.misc() as *mut CCodeMisc));
+                    let p = CL_RelocJitTarget(m);
                     if cl_debug() {
-                        let nm = cp437_to_utf8(raw);
-                        let p0 = if raw.is_empty() {
-                            None
-                        } else {
-                            let cs0 = std::ffi::CString::new(raw).unwrap();
-                            Some(unsafe { CL_SymValByName(cs0.as_ptr()) })
-                        };
-                        eprintln!("RELOC-JIT name={:?} symval={:?}", nm, p0);
+                        let nm = cp437_to_utf8(cstr_bytes(CL_RelocName(m)));
+                        eprintln!("RELOC-JIT name={:?} symval={:p}", nm, p);
                     }
-                    if !raw.is_empty() {
-                        let cs = std::ffi::CString::new(raw).unwrap();
-                        let p = unsafe { CL_SymValByName(cs.as_ptr()) };
-                        if !p.is_null() {
-                            let v = b.ins().iconst(types::I64, p as i64);
-                            let val = Val::rvalue(v, nd.raw, node);
-                            stack.push(val);
-                            continue;
-                        }
+                    if !p.is_null() {
+                        let v = b.ins().iconst(types::I64, p as i64);
+                        stack.push(Val::rvalue(v, nd.raw, node));
+                        continue;
                     }
                 }
                 let name = be.reloc_symbol(m)?;
@@ -5211,6 +5201,8 @@ mod tests {
         pub unsafe extern "C" fn CL_RelocMiscForName(_cc: *mut CCmpCtrl, _name: *const c_char) -> *mut CCodeMisc { ptr::null_mut() }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_GlobalRelocMisc(_cc: *mut CCmpCtrl, _g: *mut CHashGlblVar) -> *mut CCodeMisc { ptr::null_mut() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_RelocJitTarget(_m: *mut CCodeMisc) -> *mut c_void { ptr::null_mut() }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_RelocName(_m: *mut CCodeMisc) -> *const c_char { c"".as_ptr() }
         #[unsafe(no_mangle)]

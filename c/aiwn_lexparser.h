@@ -169,6 +169,7 @@ typedef struct CCodeMisc {
 #define CMT_STATIC_DATA                                                        \
   7 // integer is the offset(in the statics data) str/str_len is the data
 #define CMT_SHORT_ADDR 8
+#define CMF_STATIC      0x80 // Placeholder for the HolyC function-local statics base
 #define CMF_SWITCH_RANGES 0x200 // jmp_tab owns a CSwitchRangeTable
 #define CMF_DEFINED    1 // Used with Labels to tell if already defined
 #define CMF_JMP_TABLE_TAINTED                                                  \

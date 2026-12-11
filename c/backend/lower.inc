@@ -400,9 +400,8 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
     }
     case IC_RELOC: {
       CCodeMisc *m = (CCodeMisc *)CL_NODE_MISC(nd);
-      const char *nm = CL_RelocName(m);
-      if (!b->is_aot && nm && *nm) {
-        void *p = CL_SymValByName(nm);
+      if (!b->is_aot) {
+        void *p = CL_RelocJitTarget(m);
         if (p) {
           MIR_reg_t v = new_i64(b);
           movi(b, v, (int64_t)(uintptr_t)p);

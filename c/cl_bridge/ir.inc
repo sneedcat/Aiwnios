@@ -220,6 +220,14 @@ CCodeMisc *CL_GlobalRelocMisc(CCmpCtrl *cc, CHashGlblVar *g) {
 const char *CL_RelocName(CCodeMisc *m) {
   return m && m->str ? m->str : "";
 }
+void *CL_RelocJitTarget(CCodeMisc *m) {
+  // .STATIC_N is scoped to the creating compile/module. Its generated load
+  // must use the slot the frontend patches, even if the loaded HCRT has a
+  // globally visible symbol with the same spelling.
+  if (!m || (m->flags & CMF_STATIC) || !m->str || !*m->str)
+    return NULL;
+  return CL_SymValByName(m->str);
+}
 /* HolyC-only tail of class CCodeMisc (KernelA.HH:1807): the self-hosted
    compiler's array-element initializers store the element byte offset in
    ->offset (PrsVar.HC: cm->offset=dst-*_base).  HolyC packs class fields to

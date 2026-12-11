@@ -120,6 +120,7 @@ extern struct CCodeMisc *CL_RelocMiscForName(struct CCmpCtrl *cc, const char *na
 extern struct CCodeMisc *CL_GlobalRelocMisc(struct CCmpCtrl *cc, struct CHashGlblVar *g);
 
 extern const char *CL_RelocName(struct CCodeMisc *m);
+extern void *CL_RelocJitTarget(struct CCodeMisc *m);
 
 extern int32_t CL_FunArityByName(const char *name);
 

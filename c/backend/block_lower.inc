@@ -1276,13 +1276,12 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 
     case IC_RELOC: {
       CCodeMisc *m = (CCodeMisc *)CL_NODE_MISC(nd);
-      const char *nm = CL_RelocName(m);
 #if AIWN_BLOCK_WASM
       /* Wasm symbol slots contain the base only, unlike native AOT. */
       int64_t addend = CL_RelocAddend(m);
 #endif
-      if (!al->is_aot && nm && *nm) {
-        void *p = CL_SymValByName(nm);
+      if (!al->is_aot) {
+        void *p = CL_RelocJitTarget(m);
         if (p) {
           uint64_t address = (uint64_t)(uintptr_t)p;
 #if AIWN_BLOCK_WASM

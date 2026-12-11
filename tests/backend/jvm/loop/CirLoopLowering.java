@@ -160,6 +160,7 @@ final class CirLoopLowering {
         compound.put((long)control.invokeExact(8L),ADD);
         compound.put((long)control.invokeExact(9L),SUB);
         compound.put((long)control.invokeExact(10L),MUL);
+        compound.put((long)control.invokeExact(23L),SDIV);
         var update=new HashMap<Long,AirWordClass.Op>();
         update.put((long)control.invokeExact(11L),ADD);
         update.put((long)control.invokeExact(12L),ADD);

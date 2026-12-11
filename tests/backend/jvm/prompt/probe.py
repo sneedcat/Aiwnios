@@ -140,6 +140,19 @@ def discarded_calls(binary,native,env,argv,options):
                      b'session 4 0 5\ndefinitions 5')
 
 
+def compound_division(binary,native,env,argv,options):
+    cases=[
+        ('I64 Signed(I64 n){n/=3;return n;}',None), ('Signed(-17);',-5),
+        ('I64 Mixed(I64 n){n/=2.5;return n;}',None), ('Mixed(-17);',-6),
+        ('I64 Unsigned(I64 n){U64 x=n;x/=3;return x;}',None),
+        ('Unsigned(-1);',6148914691236517205),
+        ('F64 DivideFloat(I64 n){F64 x=n;x/=4;return x;}',None), ('DivideFloat(17);',4.25),
+        ('I64 Slots[2];',None), ('Slots[1]=-13;',-13), ('Slots[1]/=4;',-3), ('Slots[1];',-3),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-compound-division',cases,
+                     b'session 7 0 -3\ndefinitions 5')
+
+
 def short_circuit(binary,native,env,argv,options):
     cases=[
         ('I64 Hits;',None),
@@ -431,6 +444,7 @@ def run(binary,boot,jdk,air,out):
     primitive_views(binary,native,env,argv,options)
     discarded_calls(binary,native,env,argv,options)
     short_circuit(binary,native,env,argv,options)
+    compound_division(binary,native,env,argv,options)
     includes(binary,native,env,argv,options)
     large_includes(binary,native,env,argv,options)
 

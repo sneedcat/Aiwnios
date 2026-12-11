@@ -1,7 +1,7 @@
 # Compile fresh HolyC in a running JVM
 
 This trusted-source profile accepts a source file containing signed-word
-HolyC functions with up to 16 parameters: signed words, single-level data
+HolyC functions with up to 16 parameters: signed words, F64, single-level data
 pointers or pointers to a source-defined record. It runs the
 original HolyC declarator, variable, statement, and expression parsers;
 maintains and validates the real CIR arena; lowers supported CIR into AIR;
@@ -79,7 +79,7 @@ long result = caller.invoke("Score", 7);
 ```
 
 All declared imports must be bound, and the JVM signature must match
-exactly (word parameters and word result). An import is not re-exported.
+exactly (I64 maps to Java long, F64 to double). An import is not re-exported.
 Bindings belong to the generated hidden class, so two compilations of an
 identical caller can use different providers. To support provider unloading
 and later replacement, bind `publication.wordImport("Weight")` instead.
@@ -87,10 +87,27 @@ In this form each invocation checks the live namespace; an unbound slot fails
 rather than calling stale code. Neither binding strategy resolves native
 symbols. The standalone CLI supplies no imports.
 
+### Typed floating point
+
+[FloatTools.HC](../examples/holyc-jvm/live/FloatTools.HC) uses original
+HolyC F64 declarations, floating-point literals, arithmetic, conversions
+and comparisons. The JVM descriptor of `WeightedAverage(I64 n,F64 f,I64 bias)`
+is `(JDJ)D`; arguments, locals, results, and calls stay typed as Java
+`double`. Use `module.exportHandle("WeightedAverage")` for exact
+`MethodHandle.invokeExact`, or `module.invokeTyped("WeightedAverage", 7L, 0.25, 4L)`.
+The CLI parses arguments using the exported signature.
+
+The native AIR differential covers unordered NaN comparisons, zero/nonzero
+branches, signed zero, direct mixed-type calls, an exact typed imported call,
+and F64-to-I64 conversion for NaN, infinities and finite values. Tested
+conversions truncate toward zero, saturate on overflow, and yield zero for
+NaN. Floating memory, casts that reinterpret raw bits, modulo, advanced
+operators and full source semantics are not yet in this profile.
+
 ## Limits
 
 This is not the full `Cmp`/prompt entry point of a booted HCRT. The bounded
-profile doesn't yet cover general types, floats, pointer-to-pointer, local arrays, by-value aggregates, array members,
+profile doesn't yet cover general types, pointer-to-pointer, local arrays, by-value aggregates, array members,
 data/FFI imports, undeclared forward calls, preprocessing,
 exceptions, switch, chained relational comparisons, or complete compiler
 semantics. The native C `air_lower_full` is not executed in the JVM;

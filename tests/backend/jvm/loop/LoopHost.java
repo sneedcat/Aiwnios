@@ -1,6 +1,8 @@
 package aiwnios.runtime;
 
 import air.runtime.AirWordClass;
+import air.runtime.AirWordClass.Type;
+import static air.runtime.AirWordClass.Type.*;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.lang.foreign.ValueLayout;
@@ -19,7 +21,7 @@ import java.nio.file.Path;
 
 import static aiwnios.runtime.HolyCLexHost.method;
 
-/** Compile and load trusted HolyC integer and pointer modules. */
+/** Compile and load trusted HolyC integer, floating-point, and pointer modules. */
 public final class LoopHost {
     private static DataHeap heap;
     private static long tokens, argcTable, scratchFree, asmName, staticCount;
@@ -83,7 +85,16 @@ public final class LoopHost {
         throw new IllegalArgumentException("Unterminated source string");
     }
 
-    public record Export(String name,int arity) {}
+    private static Class<?> javaType(Type t) { return t==F64? double.class : long.class; }
+    private static MethodType methodType(Type result,List<Type> parameters) {
+        return MethodType.methodType(javaType(result),parameters.stream().map(LoopHost::javaType).toList());
+    }
+
+    public record Export(String name,List<Type> parameters,Type result) {
+        public Export { parameters=List.copyOf(parameters); }
+        public int arity() {return parameters.size();}
+        public MethodType methodType() {return LoopHost.methodType(result,parameters);}
+    }
 
     /** A loaded class and its method signatures; scalar-only calls need no guest heap;
      * pointer accesses require a live caller DataHeap scope. */
@@ -106,8 +117,11 @@ public final class LoopHost {
                 throws ReflectiveOperationException {
             var definitions=new LinkedHashMap<String,ProgramLinker.Export>();
             for(var export:exports) {
-                var handle=method(type,export.name(),long.class,export.arity());
-                definitions.put(export.name(),new ProgramLinker.Code(handle,"J".repeat(export.arity())+":J"));
+                var handle=MethodHandles.publicLookup().findStatic(type,export.name(),export.methodType());
+                var descriptor=export.methodType().descriptorString();
+                int sep=descriptor.indexOf(')');
+                definitions.put(export.name(),new ProgramLinker.Code(handle,
+                    descriptor.substring(1,sep)+":"+descriptor.substring(sep+1)));
             }
             return program.publish(new ProgramLinker.Definition(module,definitions,Map.of()));
         }
@@ -123,21 +137,30 @@ public final class LoopHost {
             } finally { if(!success) namespace.close(); }
         }
 
-        public MethodHandle exportHandle(String name) throws ReflectiveOperationException {
-            Export export=exports.stream().filter(e->e.name().equals(name)).findFirst()
+        public Export export(String name) {
+            return exports.stream().filter(e->e.name().equals(name)).findFirst()
                 .orElseThrow(()->new IllegalArgumentException("Function not found: "+name));
-            return method(type,name,long.class,export.arity());
+        }
+
+        public MethodHandle exportHandle(String name) throws ReflectiveOperationException {
+            return MethodHandles.publicLookup().findStatic(type,name,export(name).methodType());
+        }
+
+        public Object invokeTyped(String name,Object... values) throws Throwable {
+            Export e=export(name);
+            if(values.length!=e.arity()) throw new IllegalArgumentException(name+" expects "+e.arity()+" arguments");
+            for(int i=0;i<values.length;i++) {
+                boolean exact=e.parameters().get(i)==F64 ? values[i] instanceof Double : values[i] instanceof Long;
+                if(!exact) throw new IllegalArgumentException("Incorrect argument type "+i+" for "+name);
+            }
+            return exportHandle(name).invokeWithArguments(values);
         }
 
         public long invoke(String name,long... values) throws Throwable {
-            Export export=exports.stream().filter(e->e.name().equals(name)).findFirst()
-                .orElseThrow(()->new IllegalArgumentException("Function not found: "+name));
-            if(values.length!=export.arity())
-                throw new IllegalArgumentException(name+" expects "+export.arity()+" arguments");
-            MethodHandle handle=method(type,name,long.class,values.length);
-            var arguments=new ArrayList<Long>(values.length);
-            for(long value:values) arguments.add(value);
-            return (long)handle.invokeWithArguments(arguments);
+            Export e=export(name);
+            if(e.result()!=I64 || e.parameters().stream().anyMatch(t->t!=I64))
+                throw new IllegalArgumentException("Use invokeTyped for mixed HolyC signatures");
+            return (long)invokeTyped(name,java.util.Arrays.stream(values).boxed().toArray());
         }
     }
 
@@ -195,7 +218,7 @@ public final class LoopHost {
     }
 
     /** Bind only explicitly declared HolyC externs to supplied Java or guest
-     * MethodHandles. Handles must have the exact word ABI; no adaptation or
+     * MethodHandles. Handles must have the exact typed ABI; no adaptation or
      * fallback to native lookup. The generated hidden class owns the bindings. */
     public static synchronized CompiledModule compile(byte[] source,Map<String,MethodHandle> imports) throws Throwable {
         imports=Map.copyOf(imports);
@@ -229,26 +252,33 @@ public final class LoopHost {
                 if(slot>=24) throw new IllegalArgumentException("Too many module functions");
                 String symbol=data.allocation(name).getString(0);
                 int nargs=Math.toIntExact((long)signature.invokeExact(cc,0L));
-                if(data.allocation(flag).get(ValueLayout.JAVA_LONG,0)!=0) {
-                    var handle=imports.get(symbol);
-                    Class<?>[] params=new Class<?>[nargs];
-                    java.util.Arrays.fill(params,long.class);
-                    if(handle==null || !handle.type().equals(MethodType.methodType(long.class,params)))
-                        throw new IllegalArgumentException("Unbound or incompatible HolyC extern: "+symbol);
-                    bindings.add(handle);
-                    importSlots.add(Math.toIntExact(slot));
-                    functions.add(new AirWordClass.Function(symbol,nargs,0,List.of(),List.of()));
-                    continue;
-                }
-                exports.add(new Export(symbol,nargs));
-                long nodes=(long)count.invokeExact(cc);
-                if((long)valid.invokeExact(cc,nodes)==0)
-                    throw new AssertionError("CIR list and execution order disagree");
+                Type result=(long)signature.invokeExact(cc,2L)!=0 ? F64 : I64;
+                long floatTag=(long)signature.invokeExact(cc,3L);
                 long nvars=(long)signature.invokeExact(cc,1L);
                 if(nvars<nargs || nvars>64) throw new IllegalArgumentException("Bad source locals");
                 var locals=new ArrayList<Long>();
-                for(long i=0;i<nvars;i++) locals.add((long)variable.invokeExact(cc,i));
-                functions.add(CirLoopLowering.lower(symbol,nargs,locals,cc,nodes,opCode,node,opcode,inspect));
+                var types=new ArrayList<Type>();
+                for(long i=0;i<nvars;i++) {
+                    long id=(long)variable.invokeExact(cc,i);
+                    locals.add(id);
+                    types.add((-id & 15)==floatTag?F64:I64);
+                }
+                List<Type> arguments=types.subList(0,nargs);
+                if(data.allocation(flag).get(ValueLayout.JAVA_LONG,0)!=0) {
+                    var handle=imports.get(symbol);
+                    if(handle==null || !handle.type().equals(methodType(result,arguments)))
+                        throw new IllegalArgumentException("Unbound or incompatible HolyC extern: "+symbol);
+                    bindings.add(handle);
+                    importSlots.add(Math.toIntExact(slot));
+                    functions.add(new AirWordClass.Function(symbol,nargs,0,List.of(),List.of(),
+                                                           result,arguments,List.of()));
+                    continue;
+                }
+                exports.add(new Export(symbol,arguments,result));
+                long nodes=(long)count.invokeExact(cc);
+                if((long)valid.invokeExact(cc,nodes)==0)
+                    throw new AssertionError("CIR list and execution order disagree");
+                functions.add(CirLoopLowering.lower(symbol,nargs,locals,types,result,cc,nodes,opCode,node,opcode,inspect));
             }
         } finally {
             clearCompiler();
@@ -288,9 +318,12 @@ public final class LoopHost {
             CompiledModule module=compile(source);
             for(var export:module.exports()) {
                 for(long n:new long[]{-5,0,6,7,8,10,12,100,999}) {
-                    long[] actual=new long[export.arity()];
-                    for(int j=0;j<actual.length;j++) actual[j]=n+j*2L;
-                    System.out.println("loop "+export.name()+" "+n+" "+module.invoke(export.name(),actual));
+                    Object[] actual=new Object[export.arity()];
+                    for(int j=0;j<actual.length;j++) {
+                        long v=n+j*2L;
+                        actual[j]=export.parameters().get(j)==F64?(Object)(double)v:(Object)v;
+                    }
+                    System.out.println("loop "+export.name()+" "+n+" "+module.invokeTyped(export.name(),actual));
                 }
             }
         }

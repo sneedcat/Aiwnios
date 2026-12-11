@@ -29,13 +29,15 @@ I64 Weighted(I64 x,I64 y) {
     return sum;
 }
 I64 Entry(I64 a,I64 b,I64 c) {return Weighted(a,b)+Weighted(b,c);}
+F64 Mixed(I64 a,F64 b) {return (a+b)/2.0;}
 ''')
         args=[jdk/'bin/java','-Xverify:all','--illegal-native-access=deny','-jar',jar]
         isolation={'cwd':tmp,'env':{'PATH':'','LC_ALL':'C'},'capture_output':True,'text':True,'timeout':30}
         for cmd,expected in [
-            (['--list',source],'Weighted/2\nEntry/3\n'),
+            (['--list',source],'Weighted/2\nEntry/3\nMixed/2\n'),
             (['--run',source,'Entry','7','5','3'],'50\n'),
             (['--run',source,'Weighted','-9','7'],'-63\n'),
+            (['--run',source,'Mixed','7','2.5'],'4.75\n'),
         ]:
             result=subprocess.run([*args,*cmd],check=True,**isolation)
             if result.stdout!=expected:

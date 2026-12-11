@@ -100,6 +100,15 @@ def build(work,binary,boot,jdk,prompt=False):
             &tmpm->fun_ptr,NULL,&tmpm->dim,0);
       tmpc1=scratch->klass; mode=scratch->mode;
       Free(scratch);''')
+    # In this target AIR virtual slots carry the actual JVM value type;
+    # claiming a typed F64 slot does not imply a native integer register.
+    scalar=(b'tmpm->member_class->size==8 && '
+            b'RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64')
+    if var.count(scalar)!=2:
+        raise ValueError('HolyC local/argument slot classification changed')
+    var=var.replace(scalar,b'tmpm->member_class->size==8 && '
+        b'(RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64 || '
+        b'OptClassFwd(tmpm->member_class)->raw_type==RT_F64)')
     a=var.index(b'machine_code=LexExpression2Bin(cc,&type);')
     b=var.index(b'cc->flags|=old_flags2&CCF_HAS_MISC_DATA;',a)
     var=var[:a]+b'LexExcept(cc,"Source default arguments not bound in the scalar JVM profile");\n'+var[b:]
@@ -222,7 +231,7 @@ def build(work,binary,boot,jdk,prompt=False):
     runtime=ROOT/'runtime/jvm/aiwnios/runtime'
     run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,stub,HERE/'LoopHost.java',HERE/'LiveDataMemory.java',
         HERE/'CirLoopLowering.java',HERE.parent/'expression/CirWordLowering.java',
-        HERE/'LiveCompilerTaskOracle.java',HERE/'LiveArrayOracle.java',HERE/'LiveRecordOracle.java',HERE/'LiveImportsOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
+        HERE/'LiveCompilerTaskOracle.java',HERE/'LiveArrayOracle.java',HERE/'LiveRecordOracle.java',HERE/'LiveImportsOracle.java',HERE/'LiveFloatOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
         runtime/'ProgramLinker.java',
         AIR_ROOT/'runtime/java/air/runtime/TaskContext.java',
         AIR_ROOT/'runtime/java22/air/runtime/NativeCalls.java',
@@ -401,6 +410,41 @@ I64 DifferentWeight(I64 x,I64 y) {return x-y;}
                    env=runtime_env,stdout=subprocess.PIPE).stdout.splitlines()
     if got_import!=expected_imports:
         raise ValueError(f'Native/JVM extern mismatch: {got_import!r} vs {expected_imports!r}')
+    float_src=(ROOT/'examples/holyc-jvm/live/FloatTools.HC').read_bytes()
+    (native/'NativeFloats.HC').write_bytes(float_src+b"""
+F64 z=0.0, sub=0.5;
+F64 a=z/z, lom=-sub/z, him=sub/z;
+"f64 %016x\\n",WeightedAverage(7,0.25,4)(I64);
+"f64 %016x\\n",WeightedAverage(0,-0.5,-11)(I64);
+"f64 %016x\\n",ThroughWeight(4.5,-7)(I64);
+"f64 %016x\\n",ThroughWeight(-0.25,53)(I64);
+"f64 %016x\\n",FloatToWord(a);
+"f64 %016x\\n",FloatToWord(him);
+"f64 %016x\\n",FloatToWord(lom);
+"f64 %016x\\n",FloatToWord(-3.9);
+"f64 %016x\\n",FloatToWord(3.9);
+"f64 %016x\\n",WordToFloat(9007199254740993)(I64);
+"f64 %016x\\n",FloatFlags(a,0.0);
+"f64 %016x\\n",FloatFlags(0.0,a);
+"f64 %016x\\n",FloatFlags(-0.0,0.0);
+"f64 %016x\\n",FloatFlags(-1.0,0.0);
+"f64 %016x\\n",FloatFlags(1.0,0.0);
+"f64 %016x\\n",NegatedZero()(I64);
+"f64 %016x\\n",WeightedAverage(2,1.25,7)(I64);
+ExitAiwnios(0);
+""")
+    ref_float=run(binary,'-F','-dc','NativeFloats.HC',cwd=native,env=env,stdin=subprocess.DEVNULL,
+                  stdout=subprocess.PIPE,stderr=subprocess.STDOUT).stdout
+    expected_floats=[r for r in ref_float.splitlines() if r.startswith(b'f64 ')]
+    if len(expected_floats)!=17:
+        raise ValueError(f'native compiler did not run F64 fixtures: {ref_float[-2000:]!r}')
+    float_file=separate/'FloatTools.HC'
+    float_file.write_bytes(float_src)
+    got_float=run(*java[:-1],'aiwnios.runtime.LiveFloatOracle',float_file,cwd=separate,
+                  env=runtime_env,stdout=subprocess.PIPE).stdout.splitlines()
+    if got_float!=expected_floats:
+        raise ValueError(f'Native/JVM F64 mismatch: {got_float!r} vs {expected_floats!r}')
+    print(f'{len(expected_floats)} typed I64/F64 results matched native, including NaN and signed zero.')
     print(f'{len(expected_imports)} cross-module extern results matched native; unload, rebind and ABI checks passed.')
     print('Packed and fixed-array fields, struct indexing and union overlay matched native.')
     print('Live I64*/U8* indexed writes/reads and array sums matched native; invalid extents rejected.')

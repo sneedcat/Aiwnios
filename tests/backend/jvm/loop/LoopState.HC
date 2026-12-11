@@ -33,6 +33,8 @@ U0 LoopBind(CCmpCtrl *cc) {
   HashAdd(i,h);
   byte_type->str=StrNew("U8");
   HashAdd(byte_type,h);
+  cmp.internal_types[RT_F64-RT_I0]->str=StrNew("F64");
+  HashAdd(cmp.internal_types[RT_F64-RT_I0],h);
   CmpAddKw(h,"extern",KW_EXTERN);
   CmpAddKw(h,"class",KW_CLASS);
   CmpAddKw(h,"union",KW_UNION);
@@ -47,7 +49,7 @@ U0 LoopBind(CCmpCtrl *cc) {
 // Value slots are signed words or single pointers. Class layout/member
 // offsets are assigned by the normal PrsClass/PrsVarLst frontend.
 Bool LoopDataType(CHashClass *t) {
-  if(t==cmp.internal_types[RT_I64-RT_I0]) return TRUE;
+  if(t==cmp.internal_types[RT_I64-RT_I0] || t==cmp.internal_types[RT_F64-RT_I0]) return TRUE;
   return t && t->ptr_stars_cnt==1 && t->type&HTT_CLASS;
 }
 U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
@@ -75,9 +77,9 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
   Lex(cc);
   type=PrsType(cc,&decl->klass,&decl->mode,NULL,&decl->name,
        &decl->fun_ptr,&decl->symbol,&decl->dim,0);
-  if(type!=cmp.internal_types[RT_I64-RT_I0] || !decl->name || decl->fun_ptr ||
+  if((type!=cmp.internal_types[RT_I64-RT_I0] && type!=cmp.internal_types[RT_F64-RT_I0]) || !decl->name || decl->fun_ptr ||
      decl->symbol || cc->token!='(')
-    LexExcept(cc,"Expected a new signed word function");
+    LexExcept(cc,"Expected an I64 or F64 function");
   f=PrsFunJoin(cc,type,decl->name,0);
   Free(decl);
   if(f->arg_cnt>16 || (!*is_import && cc->token!='{') || (*is_import && cc->token!=';'))
@@ -114,15 +116,17 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
   return f->str;
 }
 I64 LoopSignature(CCmpCtrl *cc,I64 field) {
+  if(field==3) return RT_F64;
   if(!field) return cc->htc.fun->arg_cnt;
-  return cc->htc.fun->member_cnt;
+  if(field==1) return cc->htc.fun->member_cnt;
+  return cc->htc.fun->return_class==cmp.internal_types[RT_F64-RT_I0];
 }
 I64 LoopVariable(CCmpCtrl *cc,I64 i) {
   CMemberLst *m=cc->htc.fun->member_lst_and_root;
   while(i-- && m) m=m->next;
   if(!m || !m->cir_local_id) return 0;
   if(m->member_class->ptr_stars_cnt) return -((m->cir_local_id<<4)|RT_PTR);
-  return -((m->cir_local_id<<4)|RT_I64);
+  return -((m->cir_local_id<<4)|m->member_class->raw_type);
 }
 I64 LoopOpcode(I64 n) {
   switch(n) {
@@ -141,6 +145,9 @@ I64 LoopOpcode(I64 n) {
   case 12: return HC_C_POST_INC;
   case 13: return HC_C_PRE_DEC;
   case 14: return HC_C_POST_DEC;
+  case 15: return IC_IMM_F64;
+  case 16: return IC_TO_F64;
+  case 17: return IC_TO_I64;
   }
   return -1;
 }
@@ -151,7 +158,7 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
   case 1: return node->arg1;
   case 2: return node->arg2;
   case 3: return node->local_id;
-  case 4: return node->raw==RT_I64 || node->raw==RT_PTR;
+  case 4: return node->raw==RT_I64 || node->raw==RT_PTR || node->raw==RT_F64;
   case 5: return node->ic_class;
   case 6: return node->length;
   case 7:
@@ -166,6 +173,7 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
     if(node->ic_class==cmp.internal_types[RT_U8-RT_I0]) return 1;
     if(node->ic_class==cmp.internal_types[RT_I64-RT_I0]) return 8;
     return 0;
+  case 8: return node->ic_class==cmp.internal_types[RT_F64-RT_I0];
   }
   return 0;
 }

@@ -1,6 +1,7 @@
 package aiwnios.runtime;
 
 import air.runtime.AirWordClass;
+import air.runtime.AirWordClass.Type;
 import java.lang.invoke.MethodHandle;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -9,14 +10,16 @@ import java.util.HashMap;
 import java.util.List;
 
 import static air.runtime.AirWordClass.Op.*;
+import static air.runtime.AirWordClass.Type.*;
 
 final class CirLoopLowering {
     private static final AirWordClass.Op[] OPS={
         IMM,NEG,BNOT,ZERO,ADD,SUB,MUL,SDIV,SMOD,AND,OR,XOR,SHL,SAR,EQ,NE,SLT,SLE,SGT,SGE
     };
     private record Pending(List<AirWordClass.Value> code, AirWordClass.Exit exit, int value, long label) {}
-    private record Operand(int value,int var,int symbol,int memory) {
-        Operand(int value,int var,int symbol) {this(value,var,symbol,0);}
+    private record Operand(int value,int var,int symbol,int memory,Type type) {
+        Operand(int value,int var,int symbol) {this(value,var,symbol,0,I64);}
+        Operand(int value,Type type) {this(value,-1,-1,0,type);}
     }
     private static int add(ArrayList<AirWordClass.Value> out, AirWordClass.Op op,int a,int b,long imm) {
         int i=out.size();
@@ -28,12 +31,35 @@ final class CirLoopLowering {
         if(v.memory()!=0) return add(out,LOAD,v.value(),0,v.memory());
         return v.var()<0?v.value():add(out,VGET,0,0,v.var());
     }
+    private static int convert(ArrayList<AirWordClass.Value> out, int v, Type from, Type to) {
+        return from==to ? v : add(out,to==F64?I2F:F2I,v,0,0);
+    }
+    private static AirWordClass.Op floatOp(AirWordClass.Op op) {
+        return switch(op) {
+        case ADD -> FADD; case SUB -> FSUB; case MUL -> FMUL; case SDIV -> FDIV;
+        case EQ -> FEQ; case NE -> FNE; case SLT -> FLT; case SLE -> FLE;
+        case SGT -> FGT; case SGE -> FGE;
+        default -> throw new UnsupportedOperationException("Unsupported F64 CIR operator: "+op);
+        };
+    }
+
     static AirWordClass.Function lower(String name,int argc,List<Long> variables,
+                                       long cc,long count,MethodHandle opCode,MethodHandle node,
+                                       MethodHandle control,MethodHandle detail)
+            throws Throwable {
+        return lower(name,argc,variables,java.util.Collections.nCopies(variables.size(),I64),
+                     I64,cc,count,opCode,node,control,detail);
+    }
+
+    static AirWordClass.Function lower(String name,int argc,List<Long> variables,List<Type> types,Type returnType,
                                        long cc,long count,MethodHandle opCode,MethodHandle node,
                                        MethodHandle control,MethodHandle detail)
             throws Throwable {
         var ops=new HashMap<Long,AirWordClass.Op>();
         for(int i=0;i<OPS.length;i++) ops.put((long)opCode.invokeExact((long)i),OPS[i]);
+        ops.put((long)control.invokeExact(15L),FIMM);
+        ops.put((long)control.invokeExact(16L),I2F);
+        ops.put((long)control.invokeExact(17L),F2I);
         long label=(long)control.invokeExact(0L), jump=(long)control.invokeExact(1L),
              branch=(long)control.invokeExact(2L), ret=(long)control.invokeExact(3L),
              base=(long)control.invokeExact(4L), set=(long)control.invokeExact(5L),
@@ -63,7 +89,14 @@ final class CirLoopLowering {
                 values=new ArrayList<>();
                 expr.clear();
             } else if(op==jump || op==branch || op==ret) {
-                int value=op==jump?0:load(values,expr.pop());
+                int value=0;
+                if(op!=jump) {
+                    var item=expr.pop();
+                    value=load(values,item);
+                    if(op==branch && item.type()==F64)
+                        value=add(values,FNE,value,add(values,FIMM,0,0,0),0);
+                    if(op==ret) value=convert(values,value,item.type(),returnType);
+                }
                 var exit=op==jump?AirWordClass.Exit.JUMP:op==branch?AirWordClass.Exit.JNZ:AirWordClass.Exit.RET;
                 pending.add(new Pending(values,exit,value,bits));
                 values=new ArrayList<>();
@@ -73,19 +106,34 @@ final class CirLoopLowering {
                 int var=variables.indexOf(local);
                 if(var<0 || (long)detail.invokeExact(cc,i,4L)==0)
                     throw new UnsupportedOperationException("Unsupported frame-backed CIR local");
-                expr.push(new Operand(-1,var,-1));
+                expr.push(new Operand(-1,var,-1,0,types.get(var)));
             } else if(op==deref) {
                 int width=Math.toIntExact((long)detail.invokeExact(cc,i,7L));
                 if(width==0) throw new UnsupportedOperationException("Unsupported CIR memory shape");
-                expr.push(new Operand(load(values,expr.pop()),-1,-1,width));
+                var address=expr.pop();
+                if(address.type()!=I64) throw new UnsupportedOperationException("Non-integer pointer");
+                expr.push(new Operand(load(values,address),-1,-1,width,I64));
             } else if(op==set || compound.containsKey(op)) {
                 if(expr.size()!=2)
                     throw new UnsupportedOperationException("Only a complete assignment statement is bound");
-                int value=load(values,expr.pop());
+                var source=expr.pop();
+                int value=load(values,source);
                 var target=expr.pop();
                 int variable=target.var();
                 if(variable<0 && target.memory()==0) throw new UnsupportedOperationException("CIR assignment needs a virtual variable");
-                if(op!=set) value=add(values,compound.get(op),load(values,target),value,0);
+                Type valueType=source.type();
+                if(op!=set) {
+                    var mathOp=compound.get(op);
+                    int old=load(values,target);
+                    if(target.type()==F64 || valueType==F64) {
+                        mathOp=floatOp(mathOp);
+                        old=convert(values,old,target.type(),F64);
+                        value=convert(values,value,valueType,F64);
+                        valueType=F64;
+                    }
+                    value=add(values,mathOp,old,value,0);
+                }
+                value=convert(values,value,valueType,target.type());
                 if(target.memory()!=0) add(values,STORE,target.value(),value,target.memory());
                 else add(values,VSET,value,0,variable);
             } else if(update.containsKey(op)) {
@@ -93,8 +141,11 @@ final class CirLoopLowering {
                     throw new UnsupportedOperationException("Only a complete word increment/decrement is bound");
                 var target=expr.pop();
                 if(target.var()<0) throw new UnsupportedOperationException("CIR update needs a virtual variable");
-                int old=load(values,target), one=add(values,IMM,0,0,1);
-                add(values,VSET,add(values,update.get(op),old,one,0),0,target.var());
+                int old=load(values,target);
+                var mathOp=update.get(op);
+                int one=target.type()==F64 ? add(values,FIMM,0,0,Double.doubleToRawLongBits(1.0))
+                                           : add(values,IMM,0,0,1);
+                add(values,VSET,add(values,target.type()==F64?floatOp(mathOp):mathOp,old,one,0),0,target.var());
             } else if(op==call) {
                 int n=Math.toIntExact((long)detail.invokeExact(cc,i,6L));
                 if(n<0 || n>16 || expr.size()<n+1)
@@ -105,12 +156,14 @@ final class CirLoopLowering {
                 if(target<0) throw new UnsupportedOperationException("Only a bound direct call is supported");
                 var inputs=new ArrayList<Integer>();
                 for(Operand arg:args) inputs.add(load(values,arg));
-                expr.push(new Operand(add(values,CALL,0,0,calls.size()),-1,-1));
+                var resultType=(long)detail.invokeExact(cc,i,8L)!=0 ? F64 : I64;
+                expr.push(new Operand(add(values,CALL,0,0,calls.size()),resultType));
                 calls.add(new AirWordClass.Call(target,inputs));
             } else {
                 AirWordClass.Op air=ops.get(op);
                 if(air==null) throw new UnsupportedOperationException("Unsupported word CIR opcode: "+op);
                 int a=0,b=0;
+                Type resultType=I64;
                 switch(air) {
                 case IMM -> {
                     long meta=(long)detail.invokeExact(cc,i,6L);
@@ -120,15 +173,36 @@ final class CirLoopLowering {
                         continue;
                     }
                 }
-                case NEG,BNOT,ZERO -> a=load(values,expr.pop());
+                case FIMM -> resultType=F64;
+                case I2F,F2I -> {
+                    var v=expr.pop();
+                    expr.push(new Operand(convert(values,load(values,v),v.type(),air==I2F?F64:I64),
+                                          air==I2F?F64:I64));
+                    continue;
+                }
+                case NEG,BNOT,ZERO -> {
+                    var v=expr.pop();
+                    a=load(values,v);
+                    if(v.type()==F64) {
+                        if(air==NEG) {air=FNEG; resultType=F64;}
+                        else if(air==ZERO) {air=FEQ; b=add(values,FIMM,0,0,0);}
+                        else throw new UnsupportedOperationException("Unsupported F64 unary operator");
+                    }
+                }
                 default -> {
                     var r=expr.pop(); var l=expr.pop();
                     a=load(values,l); b=load(values,r);
-                    if(CirWordLowering.relational(air) && CirWordLowering.relational(values.get(a).op()))
+                    if(CirWordLowering.relational(air) && relational(values.get(a).op()))
                         throw new UnsupportedOperationException("Chained HolyC comparisons need CIR chain lowering");
+                    if(l.type()==F64 || r.type()==F64) {
+                        air=floatOp(air);
+                        a=convert(values,a,l.type(),F64);
+                        b=convert(values,b,r.type(),F64);
+                        if(air==FADD || air==FSUB || air==FMUL || air==FDIV) resultType=F64;
+                    }
                 }
                 }
-                expr.push(new Operand(add(values,air,a,b,bits),-1,-1));
+                expr.push(new Operand(add(values,air,a,b,bits),resultType));
             }
         }
         if(!values.isEmpty()) throw new UnsupportedOperationException("unterminated CIR block");
@@ -144,7 +218,12 @@ final class CirLoopLowering {
             blocks.add(new AirWordClass.Block(p.code(),p.exit(),p.value(),target,i+1));
         }
         verifyInitialized(blocks,variables.size());
-        return new AirWordClass.Function(name,argc,variables.size(),blocks,calls);
+        return new AirWordClass.Function(name,argc,variables.size(),blocks,calls,
+                                         returnType,types.subList(0,argc),types);
+    }
+
+    private static boolean relational(AirWordClass.Op op) {
+        return CirWordLowering.relational(op) || op==FLT || op==FLE || op==FGT || op==FGE;
     }
     /** A local must have been set along every reachable path before its read.
      * AIR variables start at zero but an uninitialized HolyC local doesn't. */

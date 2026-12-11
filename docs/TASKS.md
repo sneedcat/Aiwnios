@@ -144,4 +144,7 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 * Live JVM compiler: explicitly bound word-ABI extern functions can call
   separately compiled HolyC modules or embedder methods. Verified independent
   bindings of identical source, signature mismatch, unload and rebinding;
-  native symbol lookup/data imports and floating-point imports are not bound.
+  native symbol lookup/data imports are not bound.
+* Live JVM compiler: actual typed I64/F64 parameters, results, locals, branches,
+  direct calls and explicit imports, with 17 bit-exact native AIR comparisons
+  including NaN and signed zero. Floating-point pointers and fields remain open.

@@ -134,15 +134,14 @@ of live virtual locals model little-endian storage; widening into adjacent
 native-frame data is not supported. The native oracle compares 49 results
 including unaligned loads, overflow, partial writes, signed/unsigned
 comparison and shift, and F64-to-unsigned conversion. F64 bit reinterpretation
-and arbitrary class-member aliases in scalar locals remain unsupported.
+remains outside this module profile.
 
 ## Limits
 
 This is not the full `Cmp`/prompt entry point of a booted HCRT. The bounded
 profile doesn't yet cover general types, pointer-to-pointer, by-value aggregates,
 data/FFI imports, undeclared forward calls, preprocessing,
-exceptions, switch, chained relational comparisons, or complete compiler
-semantics. The native C `air_lower_full` is not executed in the JVM;
+exceptions, switch, or complete compiler semantics. The native C `air_lower_full` is not executed in the JVM;
 the signed-word adapter matches a tested subset. Original HolyC sources
 and the native compilation path are unchanged.
 
@@ -167,12 +166,12 @@ the JAR. The runtime package requires JDK 24+ and trusted HolyC source.
 The [Java runtime linker](JVM_PROGRAM_LINKER.md) is shared by the live compiler
 and the ordered HCRT SetFs relocation.
 
-Packed one-dimensional array fields written with literal extents are also
-supported. The HolyC frontend supplies field offsets, element types, and
-strides. The same native differential oracle covers indexed unaligned
-word stores, byte truncation and the trailing field offsets. Local arrays,
-unsized/multidimensional arrays, and nonliteral extents remain outside this
-profile.
+The frontend supplies the field offsets, element types and strides of
+packed records. The record oracle also checks indexed unaligned stores,
+byte truncation and trailing offsets. For fixed arrays the parser allows
+up to eight dimensions, 65,536 elements per axis and 2²⁴ elements total.
+Guest storage limits still apply. The [live terminal](HOLYC_JVM_PROMPT_DEFINITIONS.md)
+also tests address-taking, array layouts and persistent definitions.
 
 ## Inspect the boot image's HolyC exports
 
@@ -197,7 +196,11 @@ the prompt's successfully inserted functions to the bundled ABI. It separately
 lists same-named AIR methods, including ones **not** bound. The report checks
 method carriers and default positions; it does not prove behavior for every
 possible input. `--strict` fails if any non-private symbol is missing, including
-platform-only entries. The second command compares the original HolyC matrix,
-vector, allocation and scalar operations against native `ExePutS2`. `BOOT` is
+platform-only entries. The second command compares matrix, vector, allocation,
+scalar, memory, queue and bit operations against native `ExePutS2`. It checks
+overlap in both directions for `MemCpy`, signed byte differences for `MemCmp`,
+and the old bit as well as the modified storage for bit updates. The native
+prompt discards the result of a bare bit intrinsic, so those checks consume
+its result in an expression. `BOOT` is
 the matching native boot directory with `Src`, `Doc`, `God`, `HCRT2.BIN` and
 `HCRT2.DBG.Z`. Only the differential oracle needs this directory.

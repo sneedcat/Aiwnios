@@ -79,7 +79,12 @@ public final class GraphicsShellWindowOracle {
 
     private static BufferedImage await(JFrame frame, AtomicReference<Throwable> error,
                                        Predicate<BufferedImage> condition,String message) throws Exception {
-        long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(12);
+        return await(frame,error,condition,message,12);
+    }
+
+    private static BufferedImage await(JFrame frame, AtomicReference<Throwable> error,
+                                       Predicate<BufferedImage> condition,String message,int seconds) throws Exception {
+        long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(seconds);
         do {
             if(error.get()!=null) throw new AssertionError("Guest shell failed",error.get());
             BufferedImage image=paint(frame);
@@ -101,6 +106,73 @@ public final class GraphicsShellWindowOracle {
             if(r>100 && r>g*2 && r>b*2) {count++; signature=(signature^(y*640L+x))*0x100000001b3L;}
         }
         return new Red(count,signature);
+    }
+
+    private static void type(Robot keyboard,String input) {
+        for(char ch:input.toCharArray()) {
+            boolean shift=Character.isUpperCase(ch)||ch=='#'||ch=='"'||ch==':'||ch=='!'||ch=='*'||ch=='+';
+            int key=switch(ch) {
+                case '#'->KeyEvent.VK_3;
+                case '"'->KeyEvent.VK_QUOTE;
+                case ':'->KeyEvent.VK_SEMICOLON;
+                case '!'->KeyEvent.VK_1;
+                case '*'->KeyEvent.VK_8;
+                case '+'->KeyEvent.VK_EQUALS;
+                default->KeyEvent.getExtendedKeyCodeForChar(ch);
+            };
+            if(shift) keyboard.keyPress(KeyEvent.VK_SHIFT);
+            press(keyboard,key);
+            if(shift) keyboard.keyRelease(KeyEvent.VK_SHIFT);
+        }
+        press(keyboard,KeyEvent.VK_ENTER);
+    }
+
+    private record Scene(int sky,long signature) {}
+
+    private static Scene talonsScene(BufferedImage image) {
+        if(image.getWidth()!=640 || image.getHeight()!=480) return new Scene(0,0);
+        long signature=0xcbf29ce484222325L;
+        int sky=0;
+        for(int y=64;y<400;y++) for(int x=64;x<576;x++) {
+            int color=image.getRGB(x,y);
+            int r=color>>>16&255,g=color>>>8&255,b=color&255;
+            // Original DrawHorizon fills the sky with LTCYAN.
+            if(g>160 && b>160 && r*3<Math.min(g,b)*2) sky++;
+            signature=(signature^color)*0x100000001b3L;
+        }
+        return new Scene(sky,signature);
+    }
+
+    private static void playTalons(JFrame frame,AtomicReference<Throwable> failure,
+                                   Robot keyboard,BufferedImage first,PrintStream output,String screenshot)
+            throws Exception {
+        int initialSky=talonsScene(first).sky();
+        type(keyboard,"#include \"T:/Demo/Games/Talons.HC\";");
+        var frameA=await(frame,failure,img->talonsScene(img).sky()>initialSky+4000,
+            "The original Talons DrawHorizon never drew a sky",Integer.getInteger("hcrt.talonsStartTimeout",90));
+        Scene a=talonsScene(frameA);
+        var frameB=await(frame,failure,img->talonsScene(img).sky()>initialSky+4000 && talonsScene(img).signature()!=a.signature(),
+            "Original Talons never drew a second distinct flight frame");
+        Scene b=talonsScene(frameB);
+        if(screenshot!=null) {
+            ImageIO.write(frameA,"png",Path.of(screenshot+"-frame-a.png").toFile());
+            ImageIO.write(frameB,"png",Path.of(screenshot+"-frame-b.png").toFile());
+        }
+        output.printf("stock-talons sky pixels %d -> %d, frames %016x -> %016x%n",
+            a.sky(),b.sky(),a.signature(),b.signature());
+        // Talons initializes roll to zero. The cursor-right handler is the
+        // only code that can make it nonzero in this run.
+        press(keyboard,KeyEvent.VK_RIGHT);
+        Thread.sleep(400);
+        press(keyboard,KeyEvent.VK_ESCAPE);
+        await(frame,failure,img->talonsScene(img).sky()<=initialSky+200 && contains(img,PROMPT),
+            "Physical Escape did not return from Talons to the original prompt",30);
+        type(keyboard,"roll!=0;");
+        await(frame,failure,img->contains(img,EQ,ONE),"The physical Right key did not update Talons roll");
+        type(keyboard,"21*2+9;");
+        var finalFrame=await(frame,failure,img->contains(img,EQ,FIVE,ONE),
+            "Physical post-Talons command did not visibly return 51");
+        if(screenshot!=null) ImageIO.write(finalFrame,"png",Path.of(screenshot).toFile());
     }
 
     private static void playCollision(JFrame frame,AtomicReference<Throwable> failure,
@@ -148,7 +220,8 @@ public final class GraphicsShellWindowOracle {
 
     public static void main(String[] args) throws Exception {
         boolean collision=args.length>0 && args[0].equals("--collision");
-        boolean combined=collision || args.length>0 && args[0].equals("--combined");
+        boolean talons=args.length>0 && args[0].equals("--talons");
+        boolean combined=collision || talons || args.length>0 && args[0].equals("--combined");
         String screenshot=args.length>(combined?1:0)?args[combined?1:0]:null;
         System.setProperty("hcrt.graphicsShellVerify","true");
         var failure=new AtomicReference<Throwable>();
@@ -190,6 +263,7 @@ public final class GraphicsShellWindowOracle {
             keyboard.mousePress(InputEvent.BUTTON1_DOWN_MASK);
             keyboard.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);
             if(collision) playCollision(frame,failure,keyboard,first,output,screenshot);
+            else if(talons) playTalons(frame,failure,keyboard,first,output,screenshot);
             else {
                 press(keyboard,KeyEvent.VK_9,KeyEvent.VK_5,KeyEvent.VK_MINUS,KeyEvent.VK_1,KeyEvent.VK_0,
                     KeyEvent.VK_9,KeyEvent.VK_BACK_SPACE,KeyEvent.VK_SEMICOLON);
@@ -230,6 +304,10 @@ public final class GraphicsShellWindowOracle {
             if(transcript.contains("Compiler:") || !transcript.contains("=51"))
                 throw new AssertionError("Stock Collision did not cleanly return to its original shell: "+transcript);
         }
+        else if(talons) {
+            if(transcript.contains("Compiler:") || !transcript.contains("=1\n") || !transcript.contains("=51\n"))
+                throw new AssertionError("Stock Talons did not handle turn/exit and recover its shell: "+transcript);
+        }
         else if(!transcript.matches(">95-10;\\n[0-9.]+s ans=0x00000055=85\\n"
                 +">1 \\+ ;\\nCompiler: HolyC parser rejected source\\n"
                 +">99-27;\\n[0-9.]+s ans=0x00000048=72\\n>\\n"))
@@ -238,6 +316,7 @@ public final class GraphicsShellWindowOracle {
             throw new AssertionError("Original formatted document was not verified in the shell process");
         if(combined) output.println("guest-desktop-complete welcome pixels and shell answer in the same framebuffer");
         if(collision) output.println("stock-collision physical Escape restored the shell; answer 51");
+        else if(talons) output.println("stock-talons physical Right updated roll; Escape restored shell; answer 51");
         else output.println("guest-shell-window physical 95-10; -> original HolyC answer 85, diagnostic, then answer 72 in visible guest pixels");
     }
 }

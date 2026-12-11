@@ -641,3 +641,10 @@ kernel type image is present. The original HolyC `Circle` routine calls its
 managed `GrLinePlot` callback and retains the original clipping and pixel
 operations. The native/JVM oracle compares every palette byte of a 64×64
 offscreen raster with two arcs; circle brushes are explicitly unbound.
+
+
+The same prompt supports the packed subword views declared by the real
+`KernelA.HH` integer unions. A typed access such as `values[i].i32[1]`
+therefore uses the original union layout and the normal compiler memory
+operations. The native oracle compares signed/unsigned reads, cross-width
+updates to an addressable array element, and a frame-local array view.

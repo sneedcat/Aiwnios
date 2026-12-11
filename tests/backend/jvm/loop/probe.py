@@ -64,6 +64,32 @@ def replace_one(src, old, new):
     return src.replace(old,new)
 
 
+def add_primitive_views(state):
+    """Populate HolyC's packed integer union views from the original kernel declarations."""
+    header=(ROOT/'Src/KernelA.HH').read_bytes()
+    blocks=re.findall(rb'^([IU](?:16|32|64))i union \1\s*\{([^}]*)\};',header,re.M)
+    if {typ for typ,_ in blocks}!={b'I16',b'U16',b'I32',b'U32',b'I64',b'U64'}:
+        raise ValueError('Incomplete native integer union declarations')
+    code=[b'CMemberLst *view; CHashClass *view_owner;']
+    for owner,members in blocks:
+        code.append(b'view_owner=cmp.internal_types[RT_'+owner+b'-RT_I0];')
+        fields=re.findall(rb'^\s*([IU](?:8|16|32))i?\s+([iu](?:8|16|32))\[(\d+)\];',members,re.M)
+        if len(fields)!=len(members.strip().splitlines()):
+            raise ValueError(f'Unexpected integer view declarations for {owner!r}')
+        for target,name,extent in fields:
+            width,count=int(target[1:])//8,int(extent)
+            if width*count!=int(owner[1:])//8:
+                raise ValueError(f'Invalid integer union view width for {owner!r}.{name!r}')
+            code.append((b'view=MemberLstNew(REG_UNDEF); view->str=StrNew("%s");'
+                         b' view->member_class=cmp.internal_types[RT_%s-RT_I0];'
+                         b' view->offset=0; view->size=%d; view->dim.total_cnt=%d;'
+                         b' view->dim.next=CAlloc(sizeof(CArrayDim));'
+                         b' view->dim.next->cnt=%d; view->dim.next->total_cnt=1;'
+                         b' MemberAdd(cc,view,view_owner,PRS1B_NULL); view_owner->member_cnt++;')
+                         % (name,target,width*count,count,count))
+    return replace_one(state,b'  // JVM_PRIMITIVE_VIEWS',b'  '+b'\n  '.join(code))
+
+
 def build(work,binary,boot,jdk,prompt=False):
     extension=None
     if prompt:
@@ -227,7 +253,7 @@ def build(work,binary,boot,jdk,prompt=False):
         fun,chunk(stmt,b'CHashClass *PrsClass(',b'CHashFun *PrsFunJoin('),join, pt, var,
         chunk(lxl,b'U0 LexBackupLastChar(',b'I64 MemberMetaData('),
         chunk(lxl,b'CMemberLst *MemberClassBaseFind(',b'Bool  MemberLstCmp('),
-        (HERE/'LoopState.HC').read_bytes(),
+        add_primitive_views((HERE/'LoopState.HC').read_bytes()),
         extension.unit(ROOT,work,chunk,replace_one) if extension else b'',
     ]))
     init=(ROOT/'Src/CInit.HC').read_bytes()

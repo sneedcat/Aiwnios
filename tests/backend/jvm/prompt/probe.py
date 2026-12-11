@@ -104,6 +104,20 @@ def globals_cases(binary,native,env,argv,options):
     persistent_cases(binary,native,env,argv,options,'prompt-globals',cases,b'session 12 4 0\ndefinitions 7')
 
 
+def primitive_views(binary,native,env,argv,options):
+    cases=[
+        ('I64 Values[4];',None), ('Values[1]=0x8000000212345678;',-9223372027959421320),
+        ('Values[1].i32[1];',-2147483646), ('Values[1].u32[1];',2147483650),
+        ('Values[1].u8[0];',120), ('Values[1].i16[0]=-2;',-2),
+        ('Values[1].u16[0];',65534), ('Values[1].i32[0];',305463294),
+        ('Values[1].i32[1];',-2147483646),
+        ('I64 LocalPart(I64 n){I64 a[2];a[1]=n;return a[1].i32[1];}',None),
+        ('LocalPart(0x8000000212345678);',-2147483646),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-primitive-views',cases,
+                     b'session 9 0 -2147483646\ndefinitions 2')
+
+
 def platform_functions(binary,native,env,argv,options):
     cases=[
         ('SqrI64(-13);',169), ('Sqrt(144.0);',12.0),
@@ -359,6 +373,7 @@ def run(binary,boot,jdk,air,out):
     void_functions(binary,native,env,argv,options)
     pointer_parameters(binary,native,env,argv,options)
     platform_functions(binary,native,env,argv,options)
+    primitive_views(binary,native,env,argv,options)
     includes(binary,native,env,argv,options)
 
 

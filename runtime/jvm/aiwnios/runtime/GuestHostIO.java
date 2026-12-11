@@ -330,18 +330,29 @@ public final class GuestHostIO implements AutoCloseable {
 
     /** The same NUL-terminated guest-heap ownership contract as native CmdLineGetStr. */
     public static long cmdLineGetStr(long prompt) {
+        return readTerminalLine(prompt,false);
+    }
+
+    /** Continuous terminal input, where zero is EOF and an empty line is still a string. */
+    public static long readTerminalLine(long prompt) {
+        return readTerminalLine(prompt,true);
+    }
+
+    private static long readTerminalLine(long prompt, boolean distinctEof) {
         Task t=active();
         byte[] line;
         synchronized (t.host.terminal) {
             if(prompt!=0) putS(prompt);
             var buffer=new ByteArrayOutputStream();
             try {
-                for(int ch;(ch=t.host.terminal.read())>=0 && ch!='\n';) {
+                int ch;
+                while((ch=t.host.terminal.read())>=0 && ch!='\n') {
                     if(buffer.size()==CSTRING_LIMIT-1)
                         throw new IOException("HolyC terminal line exceeds size limit");
                     if(ch==0) throw new IOException("NUL in HolyC terminal input");
                     buffer.write(ch);
                 }
+                if(distinctEof && ch<0 && buffer.size()==0) return 0;
             } catch(IOException failure) { throw new UncheckedIOException(failure); }
             line=buffer.toByteArray();
         }

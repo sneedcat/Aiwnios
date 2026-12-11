@@ -3,12 +3,73 @@
 import argparse
 import importlib.util
 import os
+import re
 from pathlib import Path
 import select
 import subprocess
 import tempfile
+import time
 
 HERE=Path(__file__).resolve().parent
+
+
+def read_prompt(jvm):
+    seen=bytearray()
+    until=time.monotonic()+10
+    while not seen.endswith(b'>'):
+        if not select.select([jvm.stdout],[],[],max(0,until-time.monotonic()))[0]:
+            raise ValueError(f'Timed out waiting for the real HolyC prompt: {seen!r}')
+        ch=jvm.stdout.read(1)
+        if not ch:
+            raise ValueError(f'JVM stopped before the next HolyC prompt: {seen!r}')
+        seen+=ch
+    return bytes(seen)
+
+
+def continuous(argv,options,source,expected):
+    with subprocess.Popen([*argv,'--session'],bufsize=0,**options) as jvm:
+        try:
+            if read_prompt(jvm)!=b'>':
+                raise ValueError('The real UserTaskCont did not display its first prompt')
+            # Every new command arrives only after the prior guest command
+            # published its result (or recovered) and the next prompt flushed.
+            for command,want in [(source[0],expected[0]),('1 + ;',None),
+                                 (source[-1],expected[-1])]:
+                jvm.stdin.write((command+'\n').encode())
+                jvm.stdin.flush()
+                got=read_prompt(jvm)
+                if want is None:
+                    if got!=b'Compiler: HolyC parser rejected source\n>':
+                        raise ValueError(f'No guest compiler exception: {got!r}')
+                elif not got.endswith(b'='+want.split()[1]+b'\n>'):
+                    raise ValueError(f'Prompt returned the wrong answer: {got!r}, want {want!r}')
+            got,error=jvm.communicate(timeout=10)
+        except BaseException:
+            jvm.kill()
+            raise
+        if jvm.returncode or got.strip()!=b'session 2 1 '+expected[-1].split()[1]:
+            raise ValueError(f'JVM did not end its continuous session: {got!r}, {error!r}')
+
+    # CRLF, a genuinely blank input line, an unsupported word opcode, a
+    # native lexer diagnostic, and a final non-newline-terminated statement.
+    for source,counts,errors in (
+        (b'\n42;\r\n0.25;\n'+b'A'*300+b';\n9*11;',b'2 2 99',
+         [b'Unsupported word CIR opcode:',b'Ident limited to STR_LEN chars at']),
+        (b'',b'0 0 -',[]),
+        ((b'1 + ;\n7*8;\n8*9;\n')*256,b'512 256 72',
+         [b'HolyC parser rejected source']*256),
+    ):
+        result=subprocess.run([*argv,'--session'],input=source,timeout=30,**options_for_run(options))
+        if (result.returncode or not result.stdout.endswith(b'\nsession '+counts+b'\n') or
+            len(re.findall(rb'Compiler: [^\n]+',result.stdout))!=len(errors) or
+            any(not got.startswith(want) for got,want in zip(
+                re.findall(rb'Compiler: ([^\n]+)',result.stdout),errors,strict=True))):
+            raise ValueError(f'Continuous prompt regression: {result.stdout[-350:]!r}, {result.stderr[-2000:]!r}')
+    print('Original UserTaskCont recovered in one live JVM, exited cleanly on EOF, and survived 256 recovery cycles.')
+
+
+def options_for_run(options):
+    return {k:v for k,v in options.items() if k!='stdin'}
 
 
 def run(binary,boot,jdk,air,out):
@@ -58,6 +119,7 @@ def run(binary,boot,jdk,air,out):
         if result.returncode==0 or b'\nprompt ' in result.stdout:
             raise ValueError(f'Expected the bounded prompt to reject {bad!r}')
     print(f'{len(expected)} live JVM prompt submissions matched native ExePutS2 and updated Fs answer state.')
+    continuous(argv,options,source,expected)
 
 
 if __name__=='__main__':

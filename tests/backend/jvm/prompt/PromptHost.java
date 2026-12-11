@@ -7,20 +7,30 @@ import air.runtime.TaskContext;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static aiwnios.runtime.HolyCLexHost.method;
 
-/** Single-command entry to the original HolyC ExeCmdLine loop. */
+/** Terminal entry to the original HolyC ExeCmdLine loop. */
 public final class PromptHost {
     private static final long FS=0xf0;
+    private static final long COMPILER=0x72656c69706d6f43L; // HolyC 'Compiler', low byte first
     private static final AtomicLong NEXT=new AtomicLong();
     private static final ThreadLocal<Session> ACTIVE=new ThreadLocal<>();
     private static final ValueLayout.OfLong LONG=ValueLayout.JAVA_LONG_UNALIGNED;
 
     public record Result(long returned,long answer,long type,boolean newAnswer,double seconds) {}
+
+    public record SessionResult(int commands,int errors,Result last) {}
+
+    /** Only explicit source diagnostics take the guest compiler recovery path. */
+    private static final class SourceFailure extends IllegalArgumentException {
+        SourceFailure(String message) { super(message); }
+    }
 
     private static final class Session {
         final DataHeap heap;
@@ -30,12 +40,19 @@ public final class PromptHost {
         final long bitmap;
         final MethodHandle prompt,stop,node,opcode,control,detail,count,valid,answer;
         long cc,token;
-        int reads,compiled;
+        int reads,compiled,errors;
+        final boolean continuous;
+        boolean eof;
+        String diagnostic;
+        Result last;
+        DataHeap.Scope compilerScope;
+        long compilerHeap;
         ProgramLinker.Publication pending;
 
         Session(DataHeap heap,Class<?> guest,Class<?> lexer,ProgramLinker program,
-                ProgramLinker.Publication platform,long bitmap) throws ReflectiveOperationException {
+                ProgramLinker.Publication platform,long bitmap,boolean continuous) throws ReflectiveOperationException {
             this.heap=heap; this.guest=guest; this.lexer=lexer; this.program=program; this.platform=platform; this.bitmap=bitmap;
+            this.continuous=continuous;
             prompt=method(guest,"CmdLinePmt",long.class,0);
             stop=method(guest,"PromptStop",void.class,1);
             node=method(guest,"ExpressionNode",long.class,3);
@@ -45,6 +62,12 @@ public final class PromptHost {
             count=method(guest,"ExpressionCount",long.class,1);
             valid=method(guest,"FoldArenaOK",long.class,2);
             answer=method(guest,"PromptAnswer",long.class,1);
+        }
+
+        Result answer(long returned) throws Throwable {
+            return new Result(returned,(long)answer.invokeExact(1L),
+                (long)answer.invokeExact(2L),(long)answer.invokeExact(4L)!=0,
+                Double.longBitsToDouble((long)answer.invokeExact(3L)));
         }
 
         void release() {
@@ -65,29 +88,65 @@ public final class PromptHost {
     /** The input buffer and semicolon/lookahead convention are the original CmdLinePmt. */
     public static long nextPrompt() throws Throwable {
         Session s=current();
-        if(s.reads++==0) return (long)s.prompt.invokeExact();
+        if(s.reads++==0 || s.continuous) {
+            LoopHost.resetTokenBudget();
+            long input=(long)s.prompt.invokeExact();
+            if(!s.eof) return input;
+            DataHeap.free(input);
+        }
+        // The guest lexer needs an owned NUL buffer even when the host is at EOF.
         s.stop.invokeExact(s.cc);
-        return DataHeap.calloc(1,0); // One-shot probe: a bounded EOF, not another prompt.
+        return DataHeap.calloc(1,0);
     }
 
     public static long getStr(long message,long dft,long flags) {
-        return current().platform.invokeImport("input",message);
+        var s=current();
+        if(!s.continuous) return s.platform.invokeImport("input",message);
+        long line=GuestHostIO.readTerminalLine(message);
+        if(line!=0) return line;
+        s.eof=true;
+        return DataHeap.calloc(1,0); // Keep the original CmdLinePmt's NUL string contract.
     }
 
     /** Optional working-directory decoration is absent in this bounded frontend. */
     public static long noDirectory(long task,long memTask) { return 0; }
 
-    /** The first real prompt prints its original '>' string. */
+    /** Format only the actual CmdLinePmt result/status messages. */
     public static void print(long format,long[] args) {
         Session s=current();
-        if(args.length!=0) throw new UnsupportedOperationException("Prompt result formatter is not bound");
-        byte[] text=ModuleBlobs.readCString(s.guest,format);
-        if(text==null) throw new IllegalArgumentException("Unregistered prompt format");
+        String spec=text(s,format);
+        String rendered=switch(spec) {
+            case ">" -> { requireArgs(args,0); yield spec; }
+            case "%s" -> { requireArgs(args,1); yield text(s,args[0]); }
+            case "%8.6fs\n" -> {
+                requireArgs(args,1);
+                yield String.format(Locale.ROOT,spec,Double.longBitsToDouble(args[0]));
+            }
+            case "%8.6fs ans=0x%08X=%d\n" -> {
+                requireArgs(args,3);
+                yield String.format(Locale.ROOT,spec,Double.longBitsToDouble(args[0]),args[1],args[2]);
+            }
+            default -> throw new UnsupportedOperationException("Unbound HolyC prompt format: "+spec);
+        };
+        output(s,rendered);
+    }
+
+    private static void requireArgs(long[] args,int count) {
+        if(args.length!=count) throw new IllegalStateException("Unexpected HolyC prompt varargs");
+    }
+
+    private static void output(Session s,String rendered) {
+        byte[] text=(rendered+'\0').getBytes(StandardCharsets.UTF_8);
         long copy=DataHeap.calloc(text.length,0);
         try {
             MemorySegment.copy(MemorySegment.ofArray(text),0,s.heap.allocation(copy),0,text.length);
             s.platform.invokeImport("output",copy);
         } finally { DataHeap.free(copy); }
+    }
+
+    private static String text(Session s,long address) {
+        byte[] chars=cString(s,address);
+        return new String(chars,0,chars.length-1,StandardCharsets.UTF_8);
     }
 
     private static byte[] cString(Session s,long address) {
@@ -124,6 +183,100 @@ public final class PromptHost {
         return dst;
     }
 
+    public static void parserError(long cc,long message) {
+        Session s=current();
+        if(cc!=s.cc) throw new IllegalStateException("Compiler diagnostic from another task");
+        throw new SourceFailure(message==0 ? "HolyC parser rejected source" : text(s,message).strip());
+    }
+
+    public static void compilerThrow(long reason,long noLog) {
+        if(reason!=COMPILER) throw new IllegalStateException("Unbound HolyC exception "+reason);
+        throw new SourceFailure("HolyC parser rejected source");
+    }
+
+    /** UserTaskCont still owns the queue insertion/removal and repeat decision.
+     * The scalar compiler uses an independent guest heap for each context. */
+    public static long newContext(long buffer,long flags,long filename) throws Throwable {
+        Session s=current();
+        if(s.cc!=0 || s.compilerScope!=null || buffer!=0 || filename!=0)
+            throw new IllegalStateException("Unexpected prompt compiler context");
+        s.compilerHeap=s.heap.registerHeap();
+        try {
+            s.compilerScope=s.heap.enter(s.compilerHeap);
+            s.cc=LoopHost.initialize(s.lexer,s.guest,s.heap,new byte[0]);
+            // Bind private scalar tables before the original try body calls Lex.
+            method(s.guest,"LoopBind",void.class,1).invokeExact(s.cc);
+            method(s.guest,"PromptConfigure",void.class,2).invokeExact(s.cc,flags);
+            return s.cc;
+        } catch(Throwable failure) {
+            s.cc=0;
+            retireCompiler(s);
+            throw failure;
+        }
+    }
+
+    public static void deleteContext(long cc) {
+        Session s=current();
+        if(s.cc!=cc || s.compilerScope==null)
+            throw new IllegalStateException("Unexpected retired prompt compiler context");
+        s.cc=0;
+        retireCompiler(s);
+    }
+
+    private static void retireCompiler(Session s) {
+        s.release();
+        LoopHost.clearCompiler();
+        try {
+            if(s.compilerScope!=null) s.compilerScope.close();
+        } finally {
+            s.compilerScope=null;
+            s.heap.retireHeap(s.compilerHeap);
+            s.compilerHeap=0;
+        }
+    }
+
+    /** A JVM exception region, replacing native setjmp/longjmp for this
+     * UserTaskCont entry only. Nothing here parses, executes or reads commands. */
+    public static long tryIteration(long cc) throws Throwable {
+        Session s=current();
+        long label=(long)method(s.guest,"PromptTitle",long.class,0).invokeExact();
+        var title=s.heap.allocationTail(label);
+        byte[] saved=cString(s,label);
+        long titleSource=(long)method(s.guest,"PromptTitleSource",long.class,0).invokeExact();
+        try {
+            return (long)method(s.guest,"PromptTryBody",long.class,1).invokeExact(cc);
+        } catch(SourceFailure rejected) {
+            method(s.guest,"PromptCompilerExcept",void.class,1).invokeExact(cc);
+            s.diagnostic=rejected.getMessage();
+            s.errors++;
+            method(s.guest,"PromptCatch",void.class,0).invokeExact();
+            if((long)s.answer.invokeExact(8L)==0) throw rejected; // native EndCatch contract
+            return s.eof ? 0 : 1;
+        } finally {
+            // Recover abandoned compiler/context allocations on both a guest
+            // throw and any unexpected host failure, before leaving this task.
+            if(s.cc==cc) {
+                try {
+                    method(s.guest,"QueRem",void.class,1).invokeExact(cc);
+                    method(s.guest,"PromptRestoreTitle",void.class,1).invokeExact(titleSource);
+                    MemorySegment.copy(MemorySegment.ofArray(saved),0,title,0,saved.length);
+                } finally { deleteContext(cc); }
+            }
+        }
+    }
+
+    public static void putExcept(long catchIt) throws Throwable {
+        Session s=current();
+        if(s.diagnostic==null) throw new IllegalStateException("Unexpected prompt exception");
+        output(s,"Compiler: "+s.diagnostic+"\n");
+        s.diagnostic=null;
+        method(s.guest,"PromptCatchExcept",void.class,1).invokeExact(catchIt);
+    }
+
+    public static long rejectDocUnlock(long doc) {
+        throw new UnsupportedOperationException("DolDoc terminal recovery is not bound");
+    }
+
     public static void rejectStore(long cc,long b) {
         throw new UnsupportedOperationException("Native AOT not part of the prompt");
     }
@@ -133,14 +286,19 @@ public final class PromptHost {
      * No text wrapping, reparsing, native compilation or constant folding here. */
     public static long compileStatement(long cc,long type) throws Throwable {
         Session s=current();
-        if(s.cc!=cc || ++s.compiled!=1 || s.pending!=null)
+        if(s.cc!=cc || (!s.continuous && s.compiled!=0) || s.pending!=null)
             throw new IllegalArgumentException("Prompt supports exactly one executable statement");
         long count=(long)s.count.invokeExact(cc);
         if((long)s.valid.invokeExact(cc,count)==0)
             throw new IllegalArgumentException("Invalid prompt CIR context");
         long id=NEXT.getAndIncrement();
         String symbol="PromptEntry"+id;
-        var body=CirLoopLowering.lower(symbol,0,List.of(),cc,count,s.opcode,s.node,s.control,s.detail);
+        AirWordClass.Function body;
+        try {
+            body=CirLoopLowering.lower(symbol,0,List.of(),cc,count,s.opcode,s.node,s.control,s.detail);
+        } catch(UnsupportedOperationException rejected) {
+            throw new SourceFailure(rejected.getMessage());
+        }
         byte[] classBytes=AirWordClass.emitModule("LivePromptCommand"+id,List.of(body));
         Class<?> target=new ClassLoader(PromptHost.class.getClassLoader()) {
             Class<?> loadBytes() { return defineClass(null,classBytes,0,classBytes.length); }
@@ -154,14 +312,25 @@ public final class PromptHost {
         return s.token;
     }
 
-    public static void releaseStatement(long token) {
+    public static void releaseStatement(long token) throws Throwable {
         Session s=current();
         if(s.token!=token || s.pending==null) throw new IllegalArgumentException("Unregistered prompt command");
+        s.last=s.answer((long)s.answer.invokeExact(1L));
+        s.compiled++;
         s.release();
     }
 
     /** Requires a live Fs allocation and entered Java platform I/O scope. */
     public static Result runPrompt(GuestEnvironment environment) throws Throwable {
+        return run(environment,false).last();
+    }
+
+    /** Run the original HolyC UserTaskCont until terminal EOF. */
+    public static SessionResult runSession(GuestEnvironment environment) throws Throwable {
+        return run(environment,true);
+    }
+
+    private static SessionResult run(GuestEnvironment environment,boolean continuous) throws Throwable {
         synchronized(LoopHost.class) {
             var data=DataHeap.currentOwner();
             Class<?> lexer=Class.forName("HolyCLex"), guest=Class.forName("HolyCLoop");
@@ -184,21 +353,29 @@ public final class PromptHost {
                     if(bits.length!=64) throw new IllegalStateException("Invalid prompt whitespace bitmap");
                     MemorySegment.copy(MemorySegment.ofArray(bits),0,data.allocation(bitmap),0,bits.length);
                 }
-                var session=new Session(data,guest,lexer,program,platform,bitmap);
+                var session=new Session(data,guest,lexer,program,platform,bitmap,continuous);
                 if(ACTIVE.get()!=null) throw new IllegalStateException("Prompt context is already active");
                 ACTIVE.set(session);
                 try {
+                    if(continuous) {
+                        long initial=(long)session.answer.invokeExact(7L);
+                        if(initial==0) throw new IllegalStateException("UserTaskCont requires its initialized task compiler queue");
+                        method(guest,"UserTaskCont",void.class,0).invokeExact();
+                        if(!session.eof || session.cc!=0 || session.pending!=null ||
+                           initial!=(long)session.answer.invokeExact(7L))
+                            throw new IllegalStateException("UserTaskCont did not restore its runtime scopes");
+                        return new SessionResult(session.compiled,session.errors,session.last);
+                    }
                     session.cc=LoopHost.initialize(lexer,guest,data,new byte[0]);
                     method(guest,"PromptStart",void.class,1).invokeExact(session.cc);
                     method(guest,"LoopBind",void.class,1).invokeExact(session.cc);
                     long result=(long)method(guest,"ExeCmdLine",long.class,1).invokeExact(session.cc);
                     if(session.compiled!=1 || session.pending!=null || session.reads<2)
                         throw new IllegalStateException("Expected one compiled and retired prompt command");
-                    return new Result(result,(long)session.answer.invokeExact(1L),
-                        (long)session.answer.invokeExact(2L),(long)session.answer.invokeExact(4L)!=0,
-                        Double.longBitsToDouble((long)session.answer.invokeExact(3L)));
+                    return new SessionResult(1,0,session.answer(result));
                 } finally {
                     session.release();
+                    if(session.compilerScope!=null) retireCompiler(session);
                     ACTIVE.remove();
                     LoopHost.clearCompiler();
                 }

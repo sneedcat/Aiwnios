@@ -66,8 +66,8 @@ def build(work, binary, boot, jdk, bindings=None):
     stub=work/'LexUnavailable.java'
     stub.write_text('\n'.join(stubs)+'\n')
     if bindings:
-        if not bindings.keys() <= UNAVAILABLE.keys():
-            raise ValueError('only unavailable lexer services may be rebound')
+        if not bindings.keys() <= UNAVAILABLE.keys() | {'LexExcept'}:
+            raise ValueError('only unavailable lexer services and diagnostic hook may be rebound')
         imports.update(bindings)
     flags=[x for n,t in imports.items() for x in ('--import',f'{n}={t}')]
     for name in ('lex_zeros','cmp',*('char_bmp_'+n for n in TABLES)):

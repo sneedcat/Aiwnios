@@ -77,6 +77,7 @@ def build(work,binary,boot,jdk,prompt=False):
     lexer_bindings={'MemberFind':f'{HOST}.MemberFind:(JJ)J','HashFind':f'{HOST}.HashFind:(JJJJ)J'}
     if extension:
         lexer_bindings['CmdLinePmt']=f'{extension.HOST}.nextPrompt:()J'
+        lexer_bindings['LexExcept']=f'{extension.HOST}.parserError:(JJ)V'
         lexer_bindings['StrCmp']=f'{extension.HOST}.compare:(JJ)J'
     lexer.build(work,binary,boot,jdk,bindings=lexer_bindings)
     source=(ROOT/'Src/AIWNIOS_PrsExp.HC').read_bytes()
@@ -215,7 +216,7 @@ def build(work,binary,boot,jdk,prompt=False):
     if extension:
         flags+=['--data-import',f'char_bmp_white_space={extension.HOST}.bitmap:()J',
                 '--managed-indirect','ExeCmdLine']
-    methods=METHODS+extension.METHODS if extension else METHODS
+    methods=METHODS+('QueRem',)+extension.METHODS if extension else METHODS
     run(sys.executable,ROOT/'tools/holyc-to-jvm.py','--module','--unsafe',*flags,
         binary,boot,guest,','.join(methods),work/'HolyCLoop.class')
     runtime=ROOT/'runtime/jvm/aiwnios/runtime'

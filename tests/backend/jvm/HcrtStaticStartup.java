@@ -31,11 +31,10 @@ class HcrtStaticStartup {
 
     private static void runPrompt(GuestEnvironment environment) throws Exception {
         var host=Class.forName("aiwnios.runtime.PromptHost");
-        Object result=host.getMethod("runPrompt",GuestEnvironment.class).invoke(null,environment);
-        Class<?> type=result.getClass();
-        if (!(boolean)type.getMethod("newAnswer").invoke(result))
-            throw new IllegalStateException("HolyC command did not produce an answer");
-        System.out.printf("%nboot-prompt %d%n",(long)type.getMethod("answer").invoke(result));
+        Object session=host.getMethod("runSession",GuestEnvironment.class).invoke(null,environment);
+        Object result=session.getClass().getMethod("last").invoke(session);
+        if (result != null)
+            System.out.printf("%nboot-prompt %d%n",(long)result.getClass().getMethod("answer").invoke(result));
     }
 
     private static void setTask(StaticData data, long bootCell, String assign, String set,

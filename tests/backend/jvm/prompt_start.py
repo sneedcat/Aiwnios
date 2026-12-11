@@ -1,11 +1,20 @@
-"""Generate and package the optional single-command JVM prompt after KMain."""
+"""Generate and package the optional JVM terminal session after KMain."""
 
+import re
 import shutil
 from pathlib import Path
 from loop import probe as compiler
 
-SMOKE_COMMAND = "21*2+9;\n"
-SMOKE_PROOF = "boot-prompt 51"
+SMOKE_COMMAND = "21*2+9;\n1 + ;\n5*17;\n"
+SMOKE_PROOF = "boot-prompt 85"
+
+
+def verify_smoke(stdout):
+    proof = re.findall(r"^boot-prompt [^\r\n]+$", stdout, re.M)
+    states = re.findall(r"^>(?:[0-9.]+s ans=0x[0-9A-F]+=(-?[0-9]+)|(Compiler: .+))$", stdout, re.M)
+    if proof != [SMOKE_PROOF] or states != [("51",""),("","Compiler: HolyC parser rejected source"),("85","")]:
+        raise ValueError("The live JVM prompt did not recover and execute the next HolyC command")
+
 RESOURCES = ("expression-argc.bin", "prompt-bitmap.bin")
 CLASSES = {
     "HolyCLex", "HolyCLoop", "AirWordClass", "PromptHost", "LoopHost",

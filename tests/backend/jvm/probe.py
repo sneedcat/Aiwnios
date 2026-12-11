@@ -452,7 +452,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
             subprocess.run([javac, "-d", out, *sources], check=True, timeout=45)
             input_command = None
             if prompt:
-                from prompt_start import SMOKE_COMMAND, SMOKE_PROOF, prepare
+                from prompt_start import SMOKE_COMMAND, prepare, verify_smoke
                 prepare(binary, root, out, air, jdk)
                 input_command = SMOKE_COMMAND
                 boot_opts.append("-Dhcrt.prompt=true")
@@ -491,8 +491,8 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                         raise ValueError(f"Native/JVM KMain mismatch: {native_kernel!r} != {kernel!r}")
                 if terminal and re.findall(r"^boot-terminal [^\r\n]+$", started.stdout, re.M) != ["boot-terminal 8 51"]:
                     raise ValueError("The live focused terminal did not receive its physical keyboard command")
-                if prompt and not terminal and re.findall(r"^boot-prompt [^\r\n]+$", started.stdout, re.M) != [SMOKE_PROOF]:
-                    raise ValueError("The live JVM prompt did not execute the supplied HolyC command")
+                if prompt and not terminal:
+                    verify_smoke(started.stdout)
                 if second_task and sorted(jvm_task) != sorted(native_task):
                     raise ValueError(f"Native/JVM child task mismatch: {native_task!r} != {jvm_task!r}")
                 if live and not re.search(r"^live-child: ", started.stdout, re.M):
@@ -555,7 +555,7 @@ if __name__ == "__main__":
     parser.add_argument("--keyboard", action="store_true", help="bind the original KBCb guest callback and verify live guest FIFO input")
     parser.add_argument("--bundle", type=Path, help="write the verified JVM-only boot to a new executable .jar")
     parser.add_argument("--kmain", action="store_true", help="execute original KMain against Java platform services")
-    parser.add_argument("--prompt", action="store_true", help="run one live HolyC prompt command after --kmain")
+    parser.add_argument("--prompt", action="store_true", help="run the live HolyC terminal session after --kmain")
     parser.add_argument("--terminal", action="store_true", help="run a focused terminal task launched via the original guest key callback")
     args=parser.parse_args()
     if args.terminal and not args.prompt:

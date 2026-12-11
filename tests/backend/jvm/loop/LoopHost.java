@@ -29,6 +29,7 @@ public final class LoopHost {
     public static long prs_stk_free() {return scratchFree;}
     public static long aiwn_asm_sym_name() {return asmName;}
     public static long aiwn_static_cnt() {return staticCount;}
+    static void resetTokenBudget() { tokens=0; }
     public static long Lex(long cc) throws Throwable {
         // The original CPrsStk has three unchecked 255-entry stacks.
         // Bound total input tokens before entering any larger live parser depth.

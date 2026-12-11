@@ -16,14 +16,31 @@ public final class PromptOracle {
             env.io().mount('T',Path.of(".").toRealPath(),false);
             try(var tls=TaskContext.enter(0xf0,task,0xf8,1);
                 var io=env.enter(env.io().newTask(data,'T'))) {
-                var out=PromptHost.runPrompt(env);
-                if(out.returned()!=out.answer() || out.type()!=answerType || !out.newAnswer() ||
-                   !Double.isFinite(out.seconds()) || out.seconds()<0)
-                    throw new AssertionError("Original HolyC prompt did not publish its task answer: "+out);
+                if(args.length==1 && args[0].equals("--session")) {
+                    method(guest,"PromptTestQueue",void.class,0).invokeExact();
+                    long queue=(long)answer.invokeExact(7L);
+                    var session=PromptHost.runSession(env);
+                    if(queue==0 || queue!=(long)answer.invokeExact(7L))
+                        throw new AssertionError("Original HolyC compiler queue was not restored");
+                    if(session.errors()>0 && (long)answer.invokeExact(8L)==0)
+                        throw new AssertionError("Original HolyC exception catch state was not updated");
+                    if(session.last()!=null) verify(session.last(),answerType);
+                    System.out.printf("%nsession %d %d %s%n",session.commands(),session.errors(),
+                                      session.last()==null ? "-" : Long.toString(session.last().answer()));
+                } else {
+                    var out=PromptHost.runPrompt(env);
+                    verify(out,answerType);
+                    System.out.printf("%nprompt %d%n",out.answer());
+                }
                 if(TaskContext.load(0,0xf0)!=task || DataHeap.currentOwner()!=data)
                     throw new AssertionError("Prompt did not restore its runtime scopes");
-                System.out.printf("\nprompt %d%n",out.answer());
             }
         }
+    }
+
+    private static void verify(PromptHost.Result out,long answerType) {
+        if(out.returned()!=out.answer() || out.type()!=answerType || !out.newAnswer() ||
+           !Double.isFinite(out.seconds()) || out.seconds()<0)
+            throw new AssertionError("Original HolyC prompt did not publish its task answer: "+out);
     }
 }

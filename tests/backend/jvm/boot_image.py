@@ -22,7 +22,7 @@ def emit(java, output, classes, args, startup_flags, checked):
     terminal = properties.get("hcrt.terminal") == "headless"
     input_command = None
     if prompt:
-        from prompt_start import SMOKE_COMMAND, resources
+        from prompt_start import SMOKE_COMMAND, resources, verify_smoke
         if not terminal: input_command = SMOKE_COMMAND
     with tempfile.TemporaryDirectory(prefix=".aiwn-jvm-image-", dir=output.parent) as work:
         d = Path(work)
@@ -57,6 +57,8 @@ def emit(java, output, classes, args, startup_flags, checked):
             options.append("--prompt")
         run = subprocess.run(options,cwd=sandbox, env={"PATH": "", "LC_ALL": "C"},
                              check=True, timeout=60, text=True, capture_output=True, input=input_command)
+        if prompt and not terminal:
+            verify_smoke(run.stdout)
         proof = r"^(?:boot-(?:def|cmp|misc|key|keyboard|mouse|mouse-sdl|kmain|prompt|terminal)|task-(?:second|yield|spawn)|JVM HCRT initializers:) [^\r\n]+$"
         if re.findall(proof, run.stdout, re.M) != re.findall(proof, checked, re.M):
             raise ValueError("Standalone boot differs from the checked JVM transcript")

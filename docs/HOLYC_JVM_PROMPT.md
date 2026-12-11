@@ -1,40 +1,47 @@
-# Submit one command to the original HolyC prompt on the JVM
+# The HolyC terminal session on the JVM
 
-The bounded JVM prompt runs the original `CmdLinePmt`, `ExeCmdLine` and
-`LexStmt2Bin` guest routines. The ordinary HolyC lexer requests terminal
-input; `CmdLinePmt` prints its original `>` and pads the submitted line for
-lexer lookahead. `LexStmt2Bin` invokes the actual statement parser and
-appends the CIR return. At the native `COCCompile` boundary, the JVM host
-lowers that **live CIR** to AIR, defines a new class, and publishes one
-managed callable token. The guest `ExeCmdLine` invokes the token, updates
-`Fs->answer`, its type and timing, then retires the token. No Java source
-wrapper, second parser, precomputed input program or native compiler runs
-at prompt time.
+Run the optional terminal after the original HolyC `KMain`:
 
 ```sh
-python3 tests/backend/jvm/prompt/probe.py /path/to/aiwnios /path/to/boot \
-    --jdk "$JAVA_HOME" --output /tmp/holyc-prompt
-printf '21*2+9;\n' |
-    "$JAVA_HOME/bin/java" -Xverify:all --illegal-native-access=deny \
-    -cp /tmp/holyc-prompt aiwnios.runtime.PromptOracle
+python3 tests/backend/jvm/probe.py --run /path/to/offline/aiwnios \
+    --jdk "$JAVA_HOME" --heap --tables --strings --task-init \
+    --compiler-tables --compiler-init --keyboard --mouse --kmain --prompt \
+    --bundle /tmp/AiwniosJvmPrompt.jar
+"$JAVA_HOME/bin/java" -Xverify:all --illegal-native-access=deny \
+    -jar /tmp/AiwniosJvmPrompt.jar --prompt
 ```
 
-The JVM signals readiness by printing the real guest prompt **before** the
-test sends the command. Eleven fresh statements match a native offline
-`ExePutS2` oracle, and the JVM verifies the task answer fields. The
-verification JVM has an empty PATH, no HCRT image, no native access and
-no compiler executable. The native compiler is used only while preparing
-the existing HolyC bootstrap methods and running the offline oracle.
+At the prompt, enter `21*2+9;`, `1 + ;`, then `5*17;` on separate
+lines. One session prints `51`, reports the compiler error without
+exiting, then prints `85`. EOF closes the session; blank lines do not.
 
-The host API is `PromptHost.runPrompt(GuestEnvironment)`, called with
-a live `Fs` task in the current data heap and the environment's terminal I/O
-scope already entered. It binds `CmdLineGetStr`, `PutS` and the monotonic
-clock using the Java program linker. The returned record is an observation
-of the real guest task state, not the command evaluator.
+The generated `UserTaskCont` retains its HolyC loop, compiler queue,
+`Lex`, `ExeCmdLine` and catch block. The offline JVM profile lowers
+the native setjmp/longjmp *region* to a Java catch for typed compiler
+diagnostics and re-enters the original guest catch. The interrupted
+compiler context and any temporary callable are retired before the next
+iteration. Unexpected host failures are not swallowed as source errors.
 
-This is a bounded **single signed-word statement** session, not a fully
-ported HolyC shell. It stops on the next prompt boundary; the original
-`UserTaskCont` loop's exception handlers, recovery, general I/O formatting,
-working-directory decoration, command definitions, persistent prompt symbols
-and unsupported CIR operations are outside the profile. Bootstrap memory
-still uses the existing trusted Unsafe guest path.
+The original `CmdLinePmt` prints the answer and prompts for input. Its
+ordinary lexer pads the line for lookahead; `LexStmt2Bin` invokes the
+actual statement parser and appends the CIR return. At the native
+`COCCompile` boundary, the JVM host lowers that **live CIR** to AIR,
+defines a class, and publishes one managed callable token. The guest
+`ExeCmdLine` invokes the token, updates `Fs->answer` and retires it.
+The terminal is not a second parser or a Java command loop.
+
+The host API is `PromptHost.runSession(GuestEnvironment)`. It requires
+an entered terminal I/O scope and a live HolyC task with its initialized
+compiler queue. `runPrompt` remains the single-command oracle entry.
+The test submits each command after the running JVM has printed the
+actual guest prompt. It also checks 11 statements against a native
+`ExePutS2` oracle and stresses 256 recovery cycles in one JVM. Native
+Aiwnios is used only for the offline cross-export and comparison; the
+packaged session runs with no native compiler or Wasm runtime.
+
+This is still the signed-word compiler profile. It does not expose
+persistent interactive definitions, arbitrary HCRT calls, DolDoc
+editing/recovery, wider types or all CIR instructions. It uses isolated
+compiler tables and the existing trusted guest memory path, not a
+sandbox for untrusted HolyC. Full JVM lowering for arbitrary HolyC
+`try/catch` is separate from the scoped `UserTaskCont` adapter.

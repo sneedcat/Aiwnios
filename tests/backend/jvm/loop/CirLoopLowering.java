@@ -29,7 +29,10 @@ final class CirLoopLowering {
         return (raw>=2 && raw<=8 && (raw&1)==0) || raw==PTR;
     }
     private static int localRaw(long id) { return (int)(-id&15); }
-    private record Operand(int value,int var,int symbol,int memory,Type type,int raw,int baseRaw,int spill) {
+    private record Operand(int value,int var,int symbol,int memory,Type type,int raw,int baseRaw,int spill,long token) {
+        Operand(int value,int var,int symbol,int memory,Type type,int raw,int baseRaw,int spill) {
+            this(value,var,symbol,memory,type,raw,baseRaw,spill,0);
+        }
         Operand(int value,int var,int symbol,int memory,Type type,int raw,int baseRaw) {
             this(value,var,symbol,memory,type,raw,baseRaw,-1);
         }
@@ -61,7 +64,10 @@ final class CirLoopLowering {
         return v.spill()<0 ? v.value() : add(out,VGET,0,0,v.spill());
     }
     private static int load(ArrayList<AirWordClass.Value> out,Operand v) {
-        if(v.symbol()>=0) throw new UnsupportedOperationException("Function value outside a direct call");
+        if(v.symbol()>=0) {
+            if(v.token()==0) throw new UnsupportedOperationException("Function has no managed code capability");
+            return add(out,IMM,0,0,v.token());
+        }
         if(v.memory()!=0) return add(out,v.type()==F64?FLOAD:LOAD,bits(out,v),0,
             v.memory() | (v.type()==I64 && v.memory()<8 && !unsigned(v.raw()) ? 16 : 0));
         if(v.var()<0) return bits(out,v);
@@ -120,6 +126,7 @@ final class CirLoopLowering {
     }
 
     interface SourceOperands {
+        default long codeToken(int slot) { return 0; }
         default long stringLiteral(long source,long bytes) {
             throw new UnsupportedOperationException("This compiler session has no literal storage");
         }
@@ -305,7 +312,9 @@ final class CirLoopLowering {
                 }
             } else if(op==addressOf) {
                 var operand=expr.pop();
-                if(operand.memory()!=0) {
+                if(operand.symbol()>=0) {
+                    expr.push(new Operand(load(values,operand),I64,PTR));
+                } else if(operand.memory()!=0) {
                     expr.push(new Operand(operand.value(),-1,-1,0,I64,PTR,PTR,operand.spill()));
                 } else if(operand.value()>=0 && values.get(operand.value()).op()==FRAME_ADDR) {
                     expr.push(operand);
@@ -319,8 +328,13 @@ final class CirLoopLowering {
                 expr.push(new Operand(load(values,address),-1,-1,width,cell,raw));
             } else if(op==cast) {
                 var operand=expr.pop();
-                if(operand.symbol()>=0 || operand.type()==F64 || (long)detail.invokeExact(cc,i,13L)==0)
+                if(operand.type()==F64 || (long)detail.invokeExact(cc,i,13L)==0)
                     throw new UnsupportedOperationException("Only integer/pointer casts are bound");
+                if(operand.symbol()>=0) {
+                    if(width(raw)!=8) throw new UnsupportedOperationException("Managed code tokens need a full word");
+                    expr.push(new Operand(load(values,operand),I64,raw));
+                    continue;
+                }
                 if(operand.var()>=0 && width(raw)>width(operand.baseRaw()))
                     throw new UnsupportedOperationException("Wider views of virtual locals require a native frame slot");
                 if(operand.var()>=0 && width(raw)!=width(operand.baseRaw()) &&
@@ -396,7 +410,7 @@ final class CirLoopLowering {
                     if(meta==0x4B43414CL) { // HolyC KCAL: this is a bound function reference.
                         if(bits==0 || bits>128 || bits< -2) throw new IllegalArgumentException("Invalid function slot");
                         int target=bits>0 ? (int)bits-1 : ANY_BUILTIN-(int)bits-1;
-                        expr.push(new Operand(-1,-1,target));
+                        expr.push(new Operand(-1,-1,target,0,I64,PTR,PTR,-1,operands.codeToken(target)));
                         continue;
                     }
                 }

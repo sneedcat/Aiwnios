@@ -140,6 +140,20 @@ def discarded_calls(binary,native,env,argv,options):
                      b'session 4 0 5\ndefinitions 5')
 
 
+def function_capabilities(binary,native,env,argv,options):
+    cases=[
+        ('I64 First(I64 x){return x+1;}',None), ('I64 Second(I64 x){return x+2;}',None),
+        ('&First!=0;',1), ('&First!=&Second;',1),
+        ('I64 Same(){return &First==&First;}',None), ('Same;',1), ('First(5);',6),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-function-capabilities',cases,
+                     b'session 4 0 6\ndefinitions 3')
+    retired=subprocess.run([*argv,'--capability'],timeout=10,**options_for_run(options),
+        input=b'I64 Add(I64 x){return x+1;}\n&Add;\n')
+    if retired.returncode or not retired.stdout.endswith(b'prompt-capability expired\n'):
+        raise ValueError(f'Guest code token must retire at session EOF: {retired.stdout!r} {retired.stderr!r}')
+
+
 def literal_storage(binary,native,env,argv,options):
     cases=[
         ('I64 Part(U8 *p,I64 i){return p[i];}',None),
@@ -459,6 +473,7 @@ def run(binary,boot,jdk,air,out):
     short_circuit(binary,native,env,argv,options)
     compound_division(binary,native,env,argv,options)
     literal_storage(binary,native,env,argv,options)
+    function_capabilities(binary,native,env,argv,options)
     includes(binary,native,env,argv,options)
     large_includes(binary,native,env,argv,options)
 

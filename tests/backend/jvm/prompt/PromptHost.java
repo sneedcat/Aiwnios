@@ -36,7 +36,7 @@ public final class PromptHost {
     private record Field(String name,Parameter type,long offset,long size,long count) {}
     private record RecordType(String name,long size,List<Field> fields) {}
     private record Definition(AirWordClass.Function prototype,MethodHandle handle,Parameter returnType,
-                              List<Parameter> parameters,Map<Integer,Long> defaults) {}
+                              List<Parameter> parameters,Map<Integer,Long> defaults,long token) {}
     private record Global(String name,long address,long raw,long extent,AirWordClass.Type type) {}
 
     /** Only explicit source diagnostics take the guest compiler recovery path. */
@@ -55,6 +55,7 @@ public final class PromptHost {
             typeInfo,typeResolve,recordNew,recordMember;
         final LinkedHashMap<String,Definition> platformFunctions=new LinkedHashMap<>();
         final LinkedHashMap<String,Definition> definitions=new LinkedHashMap<>();
+        final ArrayList<ProgramLinker.Publication> code=new ArrayList<>();
         final LinkedHashMap<String,Global> globals=new LinkedHashMap<>();
         final LinkedHashMap<String,RecordType> records=new LinkedHashMap<>();
         Set<String> externalRecordNames=Set.of();
@@ -122,11 +123,19 @@ public final class PromptHost {
     private static final class LiveOperands implements CirLoopLowering.SourceOperands,AutoCloseable {
         private static final long MAX_LITERAL=64*1024L, MAX_SESSION_LITERAL_BYTES=16*1024*1024L;
         private final Session session;
+        private final List<Definition> definitions;
         private final ArrayList<Long> pending=new ArrayList<>();
         private long bytes;
         private boolean keep;
 
-        LiveOperands(Session session) { this.session=session; }
+        LiveOperands(Session session) {
+            this.session=session;
+            definitions=allFunctions(session);
+        }
+
+        @Override public long codeToken(int slot) {
+            return slot<definitions.size()?definitions.get(slot).token():0;
+        }
 
         @Override public long stringLiteral(long source,long count) {
             if(count<0 || count>MAX_LITERAL || session.literalBytes+bytes+count+1>MAX_SESSION_LITERAL_BYTES)
@@ -181,7 +190,7 @@ public final class PromptHost {
         if(!signature.equals(target.type()))
             throw new IllegalArgumentException("Wrong managed target descriptor for "+name);
         var prototype=new AirWordClass.Function(name,params.size(),0,List.of(),List.of(),result,arguments,List.of());
-        s.platformFunctions.put(name,new Definition(prototype,target,returnType,params,defaults));
+        s.platformFunctions.put(name,new Definition(prototype,target,returnType,params,defaults,0));
     }
 
     private static void registerKernelContext(Session s) throws Throwable {
@@ -633,8 +642,20 @@ public final class PromptHost {
             if(param.depth()!=0) recordType(s,param,cls,newRecords);
             parameters.add(param);
         }
+        // A KCAL slot is never the function's value. Give source code only
+        // a real linker capability for this published, typed private method.
+        var id=NEXT.getAndIncrement();
+        String symbol="$PromptFunction"+id;
+        var carrier=new StringBuilder();
+        for(var arg:prototype.arguments()) carrier.append(arg==AirWordClass.Type.F64?'D':'J');
+        carrier.append(':').append(result==AirWordClass.Type.F64?'D':'J');
+        var publication=s.program.publish(new ProgramLinker.Definition("prompt.function."+id,
+            Map.of(symbol,new ProgramLinker.Code(body.handle(),carrier.toString())),Map.of()));
+        long token=publication.exportToken(symbol);
+        s.code.add(publication);
         s.records.putAll(newRecords);
-        s.definitions.put(name,new Definition(prototype,body.handle(),new Parameter(returnRaw,null,0),List.copyOf(parameters),Map.of()));
+        s.definitions.put(name,new Definition(prototype,body.handle(),new Parameter(returnRaw,null,0),
+                          List.copyOf(parameters),Map.of(),token));
     }
 
     /** UserTaskCont still owns the queue insertion/removal and repeat decision.
@@ -853,6 +874,7 @@ public final class PromptHost {
                 } finally {
                     session.release();
                     if(session.compilerScope!=null) retireCompiler(session);
+                    for(var publication:session.code.reversed()) publication.close();
                     ACTIVE.remove();
                     LoopHost.clearCompiler();
                 }

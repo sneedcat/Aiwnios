@@ -17,7 +17,7 @@ public final class PromptOracle {
             env.io().mount('T',Path.of(".").toRealPath(),false);
             try(var tls=TaskContext.enter(0xf0,task,0xf8,1);
                 var io=env.enter(env.io().newTask(data,'T'))) {
-                if(args.length==1 && args[0].equals("--session")) {
+                if(args.length==1 && (args[0].equals("--session") || args[0].equals("--definitions"))) {
                     method(guest,"PromptTestQueue",void.class,0).invokeExact();
                     long queue=(long)answer.invokeExact(7L);
                     var session=PromptHost.runSession(env);
@@ -28,6 +28,8 @@ public final class PromptOracle {
                     if(session.last()!=null) verify(session.last(),answerType,floatType);
                     System.out.printf("%nsession %d %d %s%n",session.commands(),session.errors(),
                                       session.last()==null ? "-" : Long.toString(session.last().answer()));
+                    if(args[0].equals("--definitions"))
+                        System.out.printf("definitions %d%n",session.definitions());
                 } else {
                     var out=PromptHost.runPrompt(env);
                     verify(out,answerType,floatType);

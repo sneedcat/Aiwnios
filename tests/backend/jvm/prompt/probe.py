@@ -75,6 +75,46 @@ def continuous(argv,options,source,expected):
     print('Original UserTaskCont recovered in one live JVM, exited cleanly on EOF, and survived 256 recovery cycles.')
 
 
+def definitions(binary,native,env,argv,options):
+    square='I64 SquarePlus(I64 n){return n*n+3;}'
+    both='I64 Both(I64 x){return SquarePlus(x)+7;}'
+    recur='I64 Rec(I64 n){if(n<1) return 7; return Rec(n-1)+2;}'
+    draft='I64 Draft(I64 n){return n+2;}'
+    cases=[
+        (square,None), ('SquarePlus(6);',39), ('1 + ;','error'),
+        (both,None), ('Both(4);',26), (recur,None), ('Rec(5);',17),
+        ('I64 Draft(I64 n){return n + ;}','error'), (draft,None),
+        ('Draft(20);',22), (square,'error'), ('Both(13);',179),
+    ]
+    script=[]
+    for source,want in cases:
+        if want is None: script.append(f'ExePutS2("{source}");\n')
+        elif isinstance(want,int): script.append(f'"declaration %d\\n",ExePutS2("{source}");\n')
+    (native/'PromptDefinitions.HC').write_text(''.join(script)+'ExitAiwnios(0);\n')
+    oracle=subprocess.run([binary,'-F','-dc','PromptDefinitions.HC'],cwd=native,env=env,
+        stdin=subprocess.DEVNULL,capture_output=True,check=True,timeout=30)
+    native_answers=[int(line.split()[1]) for line in oracle.stdout.splitlines() if line.startswith(b'declaration ')]
+    if native_answers!=[want for _,want in cases if isinstance(want,int)]:
+        raise ValueError(f'Native HolyC declarations gave unexpected results: {oracle.stdout[-2000:]!r}')
+    with subprocess.Popen([*argv,'--definitions'],bufsize=0,**options) as jvm:
+        try:
+            if read_prompt(jvm)!=b'>': raise ValueError('Terminal did not display a prompt')
+            for source,want in cases:
+                jvm.stdin.write((source+'\n').encode())
+                jvm.stdin.flush()
+                got=read_prompt(jvm)
+                if (want is None and got!=b'>') or (want=='error' and not got.startswith(b'Compiler: ')) or (
+                    isinstance(want,int) and not got.endswith(f'={want}\n>'.encode())):
+                    raise ValueError(f'Persistent declaration failed at {source!r}: {got!r} vs {want!r}')
+            out,err=jvm.communicate(timeout=10)
+        except BaseException:
+            jvm.kill()
+            raise
+        if jvm.returncode or out.strip()!=b'session 5 3 179\ndefinitions 4':
+            raise ValueError(f'Terminal scope was not cleaned: {out!r}, {err!r}')
+    print(f'{len(native_answers)} persistent prompt function results matched native, including calls across lines and errors.')
+
+
 def options_for_run(options):
     return {k:v for k,v in options.items() if k!='stdin'}
 
@@ -145,6 +185,7 @@ def run(binary,boot,jdk,air,out):
             raise ValueError(f'Expected the bounded prompt to reject {bad!r}')
     print(f'{len(expected)} live JVM prompt submissions matched native ExePutS2 and updated Fs answer state.')
     continuous(argv,options,source,expected)
+    definitions(binary,native,env,argv,options)
 
 
 if __name__=='__main__':

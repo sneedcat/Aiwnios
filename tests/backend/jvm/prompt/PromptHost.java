@@ -8,6 +8,8 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -25,7 +27,9 @@ public final class PromptHost {
 
     public record Result(long returned,long answer,long type,boolean newAnswer,double seconds) {}
 
-    public record SessionResult(int commands,int errors,Result last) {}
+    public record SessionResult(int commands,int errors,Result last,int definitions) {}
+
+    private record Definition(AirWordClass.Function prototype,MethodHandle handle) {}
 
     /** Only explicit source diagnostics take the guest compiler recovery path. */
     private static final class SourceFailure extends IllegalArgumentException {
@@ -39,6 +43,7 @@ public final class PromptHost {
         final ProgramLinker.Publication platform;
         final long bitmap;
         final MethodHandle prompt,stop,node,opcode,control,detail,count,valid,answer;
+        final LinkedHashMap<String,Definition> definitions=new LinkedHashMap<>();
         long cc,token;
         int reads,compiled,errors;
         final boolean continuous;
@@ -205,6 +210,84 @@ public final class PromptHost {
         throw new SourceFailure("HolyC parser rejected source");
     }
 
+    public static long functionSlot(long nameAddress) {
+        Session s=current();
+        String name=text(s,nameAddress);
+        if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
+        if(s.definitions.containsKey(name)) throw new SourceFailure("Prompt symbol already defined");
+        if(s.definitions.size()>=24) throw new SourceFailure("Too many functions in the terminal scope");
+        return s.definitions.size()+1L;
+    }
+
+    private static void bindDefinitions(Session s) throws Throwable {
+        var bind=method(s.guest,"PromptBindSymbol",void.class,5);
+        long slot=1;
+        for(var definition:s.definitions.values()) {
+            var f=definition.prototype();
+            long mask=f.result()==AirWordClass.Type.F64 ? 1L<<16 : 0;
+            for(int i=0;i<f.argc();i++) if(f.arguments().get(i)==AirWordClass.Type.F64) mask|=1L<<i;
+            byte[] utf8=(f.name()+'\0').getBytes(StandardCharsets.UTF_8);
+            long name=DataHeap.calloc(utf8.length,0);
+            try {
+                MemorySegment.copy(MemorySegment.ofArray(utf8),0,s.heap.allocation(name),0,utf8.length);
+                bind.invokeExact(s.cc,name,slot++,(long)f.argc(),mask);
+            } finally { DataHeap.free(name); }
+        }
+    }
+
+    /** Package prior declarations as existing typed AIR imports. This class
+     * only defines the command or the new function, not copies of old bodies. */
+    private static MethodHandle emit(Session s,AirWordClass.Function body) throws Throwable {
+        var input=new ArrayList<AirWordClass.Function>();
+        var imports=new ArrayList<Integer>();
+        var handles=new ArrayList<MethodHandle>();
+        for(var definition:s.definitions.values()) {
+            imports.add(input.size());
+            input.add(definition.prototype());
+            handles.add(definition.handle());
+        }
+        input.add(body);
+        var generated=LoopHost.emit("LivePrompt"+NEXT.getAndIncrement(),input,imports,handles);
+        var parameters=new Class<?>[body.argc()];
+        for(int i=0;i<parameters.length;i++)
+            parameters[i]=body.arguments().get(i)==AirWordClass.Type.F64 ? double.class : long.class;
+        return java.lang.invoke.MethodHandles.publicLookup().findStatic(generated.type(),body.name(),
+            java.lang.invoke.MethodType.methodType(body.result()==AirWordClass.Type.F64 ? double.class : long.class,parameters));
+    }
+
+    public static void installFunction(long cc,long nameAddress) throws Throwable {
+        Session s=current();
+        if(s.cc!=cc) throw new IllegalStateException("Definition from another compiler context");
+        functionSlot(nameAddress);
+        String name=text(s,nameAddress);
+        var signature=method(s.guest,"LoopSignature",long.class,2);
+        var variable=method(s.guest,"LoopVariable",long.class,2);
+        int nargs=Math.toIntExact((long)signature.invokeExact(cc,0L));
+        long nvars=(long)signature.invokeExact(cc,1L);
+        if(nvars<nargs || nvars>64) throw new SourceFailure("Invalid prompt function locals");
+        var locals=new ArrayList<Long>();
+        var types=new ArrayList<AirWordClass.Type>();
+        long floatTag=(long)signature.invokeExact(cc,3L);
+        for(long i=0;i<nvars;i++) {
+            long id=(long)variable.invokeExact(cc,i);
+            locals.add(id);
+            types.add((-id & 15)==floatTag ? AirWordClass.Type.F64 : AirWordClass.Type.I64);
+        }
+        var result=(long)signature.invokeExact(cc,2L)!=0 ? AirWordClass.Type.F64 : AirWordClass.Type.I64;
+        long count=(long)s.count.invokeExact(cc);
+        if((long)s.valid.invokeExact(cc,count)==0) throw new IllegalStateException("Invalid function CIR context");
+        AirWordClass.Function body;
+        try {
+            int frame=Math.toIntExact((long)signature.invokeExact(cc,4L));
+            body=CirLoopLowering.lower(name,nargs,locals,types,result,cc,count,s.opcode,s.node,s.control,s.detail,frame);
+        } catch(UnsupportedOperationException rejected) {
+            throw new SourceFailure(rejected.getMessage());
+        }
+        var handle=emit(s,body);
+        var prototype=new AirWordClass.Function(name,nargs,0,List.of(),List.of(),result,body.arguments(),List.of());
+        s.definitions.put(name,new Definition(prototype,handle));
+    }
+
     /** UserTaskCont still owns the queue insertion/removal and repeat decision.
      * The scalar compiler uses an independent guest heap for each context. */
     public static long newContext(long buffer,long flags,long filename) throws Throwable {
@@ -217,6 +300,7 @@ public final class PromptHost {
             s.cc=LoopHost.initialize(s.lexer,s.guest,s.heap,new byte[0]);
             // Bind private scalar tables before the original try body calls Lex.
             method(s.guest,"LoopBind",void.class,1).invokeExact(s.cc);
+            bindDefinitions(s);
             method(s.guest,"PromptConfigure",void.class,2).invokeExact(s.cc,flags);
             return s.cc;
         } catch(Throwable failure) {
@@ -303,7 +387,7 @@ public final class PromptHost {
         if((long)s.valid.invokeExact(cc,count)==0)
             throw new IllegalArgumentException("Invalid prompt CIR context");
         long id=NEXT.getAndIncrement();
-        String symbol="PromptEntry"+id;
+        String symbol="$PromptEntry"+id;
         var result=AirWordClass.Type.I64;
         long returnOpcode=(long)s.control.invokeExact(3L);
         Boolean floating=null;
@@ -320,12 +404,8 @@ public final class PromptHost {
         } catch(UnsupportedOperationException rejected) {
             throw new SourceFailure(rejected.getMessage());
         }
-        byte[] classBytes=AirWordClass.emitModule("LivePromptCommand"+id,List.of(body));
-        Class<?> target=new ClassLoader(PromptHost.class.getClassLoader()) {
-            Class<?> loadBytes() { return defineClass(null,classBytes,0,classBytes.length); }
-        }.loadBytes();
+        var entry=emit(s,body);
         boolean f64=result==AirWordClass.Type.F64;
-        var entry=method(target,symbol,f64?double.class:long.class,0);
         s.pending=s.program.publish(new ProgramLinker.Definition("prompt.command."+id,
             Map.of(symbol,new ProgramLinker.Code(entry,f64?":D":":J")),Map.of()));
         s.token=s.pending.exportToken(symbol);
@@ -393,7 +473,7 @@ public final class PromptHost {
                         if(!session.eof || session.cc!=0 || session.pending!=null ||
                            initial!=(long)session.answer.invokeExact(7L))
                             throw new IllegalStateException("UserTaskCont did not restore its runtime scopes");
-                        return new SessionResult(session.compiled,session.errors,session.last);
+                        return new SessionResult(session.compiled,session.errors,session.last,session.definitions.size());
                     }
                     session.cc=LoopHost.initialize(lexer,guest,data,new byte[0]);
                     method(guest,"PromptStart",void.class,1).invokeExact(session.cc);
@@ -401,7 +481,7 @@ public final class PromptHost {
                     long result=(long)method(guest,"ExeCmdLine",long.class,1).invokeExact(session.cc);
                     if(session.compiled!=1 || session.pending!=null || session.reads<2)
                         throw new IllegalStateException("Expected one compiled and retired prompt command");
-                    return new SessionResult(1,0,session.answer(result));
+                    return new SessionResult(1,0,session.answer(result),0);
                 } finally {
                     session.release();
                     if(session.compilerScope!=null) retireCompiler(session);

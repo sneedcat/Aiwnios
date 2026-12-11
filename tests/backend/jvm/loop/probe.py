@@ -239,6 +239,7 @@ def build(work,binary,boot,jdk,prompt=False):
     stub=work/'LoopUnavailable.java'
     stub.write_text('\n'.join(stubs)+'\n')
     if extension:
+        del imports['PrsGlblVarLst']
         imports.update(extension.IMPORTS)
     flags=[x for n,t in imports.items() for x in ('--import',f'{n}={t}')]
     flags+=['--data-import',f'cmp={LEX}.cmp:()J']

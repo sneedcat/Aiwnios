@@ -57,20 +57,26 @@ extern U8 *PromptCompile(CCmpCtrl *cc,I64 *type);
 extern U0 PromptRelease(U8 *code);
 extern I64 PromptInvokeFloat(U8 *code);
 extern Bool PromptTry(CCmpCtrl *cc);
+extern I64 PromptFunctionSlot(U8 *name);
+extern U0 PromptInstallFunction(CCmpCtrl *cc,U8 *name);
 extern U0 AOTSwitchSection(CCmpCtrl *cc,I64 section);
 extern U0 AOTStoreCodeBuf(CCmpCtrl *cc,U8 *src,I64 bytes);
 """
-    return b'\n'.join([decl,stmt,execute,prompt,parts,(HERE/'PromptState.HC').read_bytes()])
+    return b'\n'.join([decl,stmt,execute,prompt,parts,(HERE/'PromptState.HC').read_bytes(),
+                       (HERE/'PromptDefinitions.HC').read_bytes()])
 
 
 METHODS=('LexStmt2Bin','ExeCmdLine','CmdLinePmt','PromptStart','PromptStop','PromptAnswer',
          'UserTaskCont','PromptTryBody','PromptCatch','PromptConfigure','PromptCompilerExcept',
-         'PromptCatchExcept','PromptTestQueue','PromptTitle','PromptTitleSource','PromptRestoreTitle')
+         'PromptCatchExcept','PromptTestQueue','PromptTitle','PromptTitleSource','PromptRestoreTitle',
+         'PrsGlblVarLst','PromptBindSymbol')
 IMPORTS={
     'PromptCompile':f'{HOST}.compileStatement:(JJ)J',
     'PromptRelease':f'{HOST}.releaseStatement:(J)V',
     'PromptInvokeFloat':f'{HOST}.invokeFloatStatement:(J)J',
     'PromptTry':f'{HOST}.tryIteration:(J)J',
+    'PromptFunctionSlot':f'{HOST}.functionSlot:(J)J',
+    'PromptInstallFunction':f'{HOST}.installFunction:(JJ)V',
     'CmpCtrlNew':f'{HOST}.newContext:(JJJ)J',
     'CmpCtrlDel':f'{HOST}.deleteContext:(J)V',
     'DocUnlock':f'{HOST}.rejectDocUnlock:(J)J',

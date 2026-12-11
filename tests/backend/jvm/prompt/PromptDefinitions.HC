@@ -35,7 +35,11 @@ U0 PromptBindSymbol(CCmpCtrl *cc,U8 *name,I64 slot,I64 nargs,I64 floats)
   fn->arg_cnt=fn->member_cnt=nargs;
   for(n=0;n<nargs;n++) {
     arg=MemberLstNew(REG_UNDEF);
-    arg->member_class=signature[n+1];
+    arg->member_class=signature[3*n+1];
+    if(signature[3*n+2]) {
+      arg->flags|=MLF_DFT_AVAILABLE;
+      arg->dft_val=signature[3*n+3];
+    }
     *fn->last_in_member_lst=arg;
     fn->last_in_member_lst=&arg->next;
   }

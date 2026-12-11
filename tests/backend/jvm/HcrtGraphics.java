@@ -27,6 +27,8 @@ public final class HcrtGraphics implements AutoCloseable {
     private static final ThreadLocal<HcrtGraphics> ACTIVE=new ThreadLocal<>();
     private final Arena arena=Arena.ofShared();
     private final Class<?> guest=Class.forName("HcrtCompiledGraphics");
+    private final Class<?> circle=Class.forName("HcrtGamePrimitives");
+    private final long circlePlot;
     private final DataHeap heap=DataHeap.currentOwner();
     private final MemorySegment gr,winmgr,stdPalette,currentPalette,manager,drawTask,ode,setPalette;
     private final MemorySegment oldMouse,clickOrigin,music,autoComplete,menuEntry,printable;
@@ -65,6 +67,11 @@ public final class HcrtGraphics implements AutoCloseable {
             register("DCLighting",5);
             register("SCRoutine",1);
             register("GraphicsMenuOverlay",1);
+            var plot=MethodHandles.publicLookup().findStatic(circle,"GrLinePlot",
+                      MethodType.methodType(long.class,long.class,long.class,long.class,long.class));
+            var callback=NativeCalls.registerManaged(plot,"JJJJ:J");
+            registrations.add(callback);
+            circlePlot=callback.handle();
         } catch (Exception | Error failure) {
             close();
             throw failure;
@@ -121,6 +128,7 @@ public final class HcrtGraphics implements AutoCloseable {
                 long jobs=(long)g.guest.getMethod("GraphicsJobsCheck").invoke(null);
                 if (jobs!=5) throw new AssertionError("Guest job queue did not deliver messages");
                 System.out.printf("boot-graphics-jobs %d%n",jobs);
+                System.out.printf("boot-graphics-circle %s%n",g.circleDigest());
                 if (Boolean.getBoolean("hcrt.doldoc")) HcrtDolDoc.verify(task,compiler,environment);
                 if (g.inspect(11)!=1) throw new AssertionError("Graphics ran without original InitCPUs state");
                 var menu=g.guest.getMethod("GraphicsMenuFixture",long.class,long.class);
@@ -162,6 +170,18 @@ public final class HcrtGraphics implements AutoCloseable {
             if (keyboard.routeKeys(word,ignored->{})!=1 || HcrtKernel.currentFont()==prior)
                 throw new AssertionError("HolyC keyboard did not swap the guest font");
         } finally { DataHeap.free(word); }
+    }
+
+    private String circleDigest() throws Exception {
+        var dcNew=guest.getMethod("DCNew",long.class,long.class,long.class,long.class);
+        long address=(long)dcNew.invoke(null,64L,64L,0L,0L);
+        try {
+            guest.getMethod("DCFill",long.class,long.class).invoke(null,address,0L);
+            circle.getMethod("CircleRaster",long.class).invoke(null,address);
+            long pixels=(long)circle.getMethod("CirclePixels",long.class).invoke(null,address);
+            byte[] data=heap.allocation(pixels).asSlice(0L,64*64).toArray(BYTE);
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        } finally {guest.getMethod("DCDel",long.class).invoke(null,address);}
     }
 
     private String menuDigest(java.lang.reflect.Method menu) throws Exception {
@@ -458,6 +478,14 @@ public final class HcrtGraphics implements AutoCloseable {
     public static void unsupportedExit() {
         throw new UnsupportedOperationException("Guest job Exit is not bound to this graphics service");
     }
+    public static long circlePlotHandle() { return active().circlePlot; }
+    public static long unsupportedBrush(long dc,long x,long y,long image) {
+        throw new UnsupportedOperationException("Managed circle brushes are not bound");
+    }
+    public static long unsupportedBrush3(long dc,long x,long y,long z,long image) {
+        throw new UnsupportedOperationException("Managed three-dimensional circle brushes are not bound");
+    }
+
     public static long unsupportedCommand(long source) {
         throw new UnsupportedOperationException("Guest job string compilation has no graphics binding");
     }

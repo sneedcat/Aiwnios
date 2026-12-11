@@ -630,3 +630,14 @@ prompt's compiler. Collision is not yet a playable JVM game.
 The native workload oracle separately runs the original game to actual moving
 pixels and Escape. Source inclusion and fixed-size arrays are independently
 checked against native.
+
+### The managed graphics-call boundary
+
+The live prompt can bind registered, typed JVM routines as HolyC symbols
+without native lookup. The standalone prompt compares the original HolyC
+`SqrI64` and managed `Sqrt` against native, including calls from new HolyC
+functions. The graphical image also binds the original `GrCircle` when the
+kernel type image is present. The original HolyC `Circle` routine calls its
+managed `GrLinePlot` callback and retains the original clipping and pixel
+operations. The native/JVM oracle compares every palette byte of a 64×64
+offscreen raster with two arcs; circle brushes are explicitly unbound.

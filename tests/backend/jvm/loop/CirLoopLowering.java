@@ -286,7 +286,7 @@ final class CirLoopLowering {
                 case IMM -> {
                     long meta=(long)detail.invokeExact(cc,i,6L);
                     if(meta==0x4B43414CL) { // HolyC KCAL: this is a bound function reference.
-                        if(bits==0 || bits>24 || bits< -2) throw new IllegalArgumentException("Invalid function slot");
+                        if(bits==0 || bits>128 || bits< -2) throw new IllegalArgumentException("Invalid function slot");
                         int target=bits>0 ? (int)bits-1 : ANY_BUILTIN-(int)bits-1;
                         expr.push(new Operand(-1,-1,target));
                         continue;

@@ -56,10 +56,12 @@ def build(work, binary, boot, jdk, bindings=None):
         metadata = hashes[hashes.index(b'U0 HashSrcFileSet('):hashes.index(b'CHashGeneric *HashPublic(')]
         metadata = metadata.replace(b'MStrPrint("FL:%s,%d",tmpf->full_name,line_num)',
                                     b'JvmLexSourceLink(tmpf->full_name,line_num)')
+        math=(ROOT/'Src/KMath.HC').read_bytes()
+        square=math[math.index(b'I64 SqrI64('):math.index(b'I64 DistSqrI64(')]
         helpers = (b'extern U8 *JvmLexSourceLink(U8 *,I64);\n'+stack+backup+push+metadata+
-                   (HERE/'PromptTypeState.HC').read_bytes())
+                   (HERE/'PromptTypeState.HC').read_bytes()+square)
     methods = METHODS + (('LexFilePush','LexFilePop','LexBackupLastChar','LexIncludeStr','HashSrcFileSet',
-                           'PromptTypeResolve','PromptTypeInfo','PromptRecordNew','PromptRecordMember') if source_files else ())
+                           'PromptTypeResolve','PromptTypeInfo','PromptRecordNew','PromptRecordMember','SqrI64') if source_files else ())
     source.write_bytes(b'#define LEX_CALLER_SCRATCH 1\n#define TEXT_MODE 0\nextern U32 lex_zeros;\n'
         b'extern U8 *LexIncludeFileName(CCmpCtrl *cc,U8 *fbuf);\n'
         b'extern Bool LexSkipIfBody(CCmpCtrl *cc,I64 j,Bool break_on_else);\n'

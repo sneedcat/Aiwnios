@@ -104,6 +104,18 @@ def globals_cases(binary,native,env,argv,options):
     persistent_cases(binary,native,env,argv,options,'prompt-globals',cases,b'session 12 4 0\ndefinitions 7')
 
 
+def platform_functions(binary,native,env,argv,options):
+    cases=[
+        ('SqrI64(-13);',169), ('Sqrt(144.0);',12.0),
+        ('I64 Hyp2(I64 a,I64 b){return SqrI64(a)+SqrI64(b);}',None),
+        ('Hyp2(5,12);',169),
+        ('F64 Hyp(I64 a,I64 b){return Sqrt(Hyp2(a,b));}',None),
+        ('Hyp(5,12);',13.0), ('I64 SqrI64=9;','error'),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-platform-functions',cases,
+                     b'session 4 1 4623507967449235456\ndefinitions 2',native_float_direct=True)
+
+
 def pointer_parameters(binary,native,env,argv,options):
     cases=[
         ('I64 Slots[4];',None), ('Slots[0]=2;',2), ('Slots[1]=41;',41),
@@ -181,12 +193,14 @@ def matches_prompt_value(got,want):
     return want=='throw' and got==b'HolyC throw (0x29a)\n>'
 
 
-def persistent_cases(binary,native,env,argv,options,kind,cases,summary):
+def persistent_cases(binary,native,env,argv,options,kind,cases,summary,native_float_direct=False):
     script=[]
     for source,want in cases:
         if want is None: script.append(f'ExePutS2("{source}");\n')
         elif isinstance(want,int): script.append(f'"declaration %d\\n",ExePutS2("{source}");\n')
-        elif isinstance(want,float): script.append(f'"declaration %016x\\n",ExePutS2("{source}");\n')
+        elif isinstance(want,float):
+            expression = source.rstrip(';') + '(I64)' if native_float_direct else f'ExePutS2("{source}")'
+            script.append(f'"declaration %016x\\n",{expression};\n')
     (native/(kind+".HC")).write_text(''.join(script)+'ExitAiwnios(0);\n')
     oracle=subprocess.run([binary,'-F','-dc',kind+'.HC'],cwd=native,env=env,
         stdin=subprocess.DEVNULL,capture_output=True,check=True,timeout=30)
@@ -267,7 +281,7 @@ def run(binary,boot,jdk,air,out):
         (native/name).symlink_to(boot/name)
     source=['21*2+9;', '(-225)/14;', '1<<33 | 2;', '(-9)>>2;', '0x1234^255;',
             '37 > 9;', "('AB')+1;", '11 /* nested /* comment */ here */ * 2;',
-            '(7+8)*2-3;', '!1;', '(-19)%4;']
+            '(7+8)*2-3;', '!1;', '(-19)%4;', 'SqrI64(-13);']
     (native/'Prompt.HC').write_text(''.join(f'"prompt %d\\n",ExePutS2("{s}");\n' for s in source)
                                    +'ExitAiwnios(0);\n')
     env={k:v for k,v in os.environ.items() if not k.startswith('AIWN_')}
@@ -344,6 +358,7 @@ def run(binary,boot,jdk,air,out):
     global_arrays(binary,native,env,argv,options)
     void_functions(binary,native,env,argv,options)
     pointer_parameters(binary,native,env,argv,options)
+    platform_functions(binary,native,env,argv,options)
     includes(binary,native,env,argv,options)
 
 

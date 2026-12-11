@@ -7,6 +7,8 @@ import air.runtime.TaskContext;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -34,7 +36,7 @@ public final class PromptHost {
     private record Field(String name,Parameter type,long offset,long size,long count) {}
     private record RecordType(String name,long size,List<Field> fields) {}
     private record Definition(AirWordClass.Function prototype,MethodHandle handle,long returnRaw,
-                              List<Parameter> parameters) {}
+                              List<Parameter> parameters,Map<Integer,Long> defaults) {}
     private record Global(String name,long address,long raw,long extent,AirWordClass.Type type) {}
 
     /** Only explicit source diagnostics take the guest compiler recovery path. */
@@ -51,6 +53,7 @@ public final class PromptHost {
         final long bitmap,durableHeap;
         final MethodHandle prompt,stop,node,opcode,control,detail,count,valid,answer,
             typeInfo,typeResolve,recordNew,recordMember;
+        final LinkedHashMap<String,Definition> platformFunctions=new LinkedHashMap<>();
         final LinkedHashMap<String,Definition> definitions=new LinkedHashMap<>();
         final LinkedHashMap<String,Global> globals=new LinkedHashMap<>();
         final LinkedHashMap<String,RecordType> records=new LinkedHashMap<>();
@@ -86,6 +89,17 @@ public final class PromptHost {
             typeResolve=method(lexer,"PromptTypeResolve",long.class,4);
             recordNew=method(lexer,"PromptRecordNew",long.class,3);
             recordMember=method(lexer,"PromptRecordMember",void.class,7);
+            try {
+                long i64=(long)typeInfo.invokeExact(0L,19L), f64=(long)typeInfo.invokeExact(0L,18L);
+                registerPlatform(this,"SqrI64",method(lexer,"SqrI64",long.class,1),
+                                 i64,AirWordClass.Type.I64,
+                                 List.of(new Parameter(i64,null,0)),List.of(AirWordClass.Type.I64),Map.of());
+                registerPlatform(this,"Sqrt",MethodHandles.publicLookup().findStatic(Math.class,"sqrt",
+                                 MethodType.methodType(double.class,double.class)),f64,AirWordClass.Type.F64,
+                                 List.of(new Parameter(f64,null,0)),List.of(AirWordClass.Type.F64),Map.of());
+                registerGraphics(this,i64,f64);
+            } catch(ReflectiveOperationException e) {throw e;}
+            catch(Throwable failure) {throw new IllegalStateException("Could not register managed HolyC platform math",failure);}
         }
 
         Result answer(long returned) throws Throwable {
@@ -99,6 +113,45 @@ public final class PromptHost {
             pending=null;
             token=0;
         }
+    }
+
+    /** A managed descriptor and an exact typed method constitute a binding.
+     * No native symbol lookup or host address can be supplied by HolyC source. */
+    private static void registerPlatform(Session s,String name,MethodHandle target,long returnRaw,
+                                         AirWordClass.Type result,List<Parameter> params,
+                                         List<AirWordClass.Type> arguments,Map<Integer,Long> defaults) {
+        if(s.platformFunctions.containsKey(name) || s.platformFunctions.size()>=32 ||
+            params.size()!=arguments.size() || params.size()>16 ||
+            defaults.keySet().stream().anyMatch(i->i<0 || i>=params.size()))
+            throw new IllegalArgumentException("Invalid HolyC platform signature for "+name);
+        var signature=MethodType.methodType(result==AirWordClass.Type.F64?double.class:long.class,
+            arguments.stream().map(t->t==AirWordClass.Type.F64?double.class:long.class).toArray(Class<?>[]::new));
+        if(!signature.equals(target.type()))
+            throw new IllegalArgumentException("Wrong managed target descriptor for "+name);
+        var prototype=new AirWordClass.Function(name,params.size(),0,List.of(),List.of(),result,arguments,List.of());
+        s.platformFunctions.put(name,new Definition(prototype,target,returnRaw,params,defaults));
+    }
+
+    private static void registerGraphics(Session s,long i64,long f64) throws Throwable {
+        Class<?> raster;
+        try {
+            Class.forName("HolyCKernelTypes",false,s.guest.getClassLoader());
+            raster=Class.forName("HcrtGamePrimitives",false,s.guest.getClassLoader());
+        } catch(ClassNotFoundException noDesktop) {
+            return;
+        }
+        var method=MethodHandles.publicLookup().findStatic(raster,"GrCircle",
+                    MethodType.methodType(long.class,long.class,long.class,long.class,long.class,
+                                          long.class,double.class,double.class));
+        long pointer=(long)s.typeInfo.invokeExact(0L,20L), bool=(long)s.typeInfo.invokeExact(0L,21L);
+        var word=AirWordClass.Type.I64;
+        var fp=AirWordClass.Type.F64;
+        var integer=new Parameter(i64,null,0);
+        var real=new Parameter(f64,null,0);
+        registerPlatform(s,"GrCircle",method,bool,word,
+            List.of(new Parameter(pointer,"CDC",1),integer,integer,integer,integer,real,real),
+            List.of(word,word,word,word,word,fp,fp),
+            Map.of(0,0L,4,1L,5,0L,6,Double.doubleToRawLongBits(2*Math.PI)));
     }
 
     private static Session current() {
@@ -275,10 +328,10 @@ public final class PromptHost {
         Session s=current();
         String name=text(s,nameAddress);
         if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
-        if(s.definitions.containsKey(name) || s.globals.containsKey(name))
+        if(s.platformFunctions.containsKey(name) || s.definitions.containsKey(name) || s.globals.containsKey(name))
             throw new SourceFailure("Prompt symbol already defined");
         if(s.definitions.size()>=24) throw new SourceFailure("Too many functions in the terminal scope");
-        return s.definitions.size()+1L;
+        return s.platformFunctions.size()+s.definitions.size()+1L;
     }
 
     private static void bindSymbol(Session s,MethodHandle bind,String label,long slot,long argc,long shape) throws Throwable {
@@ -359,19 +412,32 @@ public final class PromptHost {
         }
     }
 
+    private static List<Definition> allFunctions(Session s) {
+        var order=new ArrayList<>(s.platformFunctions.values());
+        order.addAll(s.definitions.values());
+        return order;
+    }
+
     private static void bindDefinitions(Session s) throws Throwable {
         bindRecords(s);
         var bind=method(s.guest,"PromptBindSymbol",void.class,5);
         long slot=1;
-        for(var definition:s.definitions.values()) {
+        for(var definition:allFunctions(s)) {
             var f=definition.prototype();
             var params=definition.parameters();
-            long signature=DataHeap.calloc(Long.BYTES*(params.size()+1L),0);
+            long signature=DataHeap.calloc(Long.BYTES*(3L*params.size()+1L),0);
             if(signature==0) throw new OutOfMemoryError("HolyC prompt function signature");
             try {
                 var layout=s.heap.allocation(signature);
                 layout.setAtIndex(LONG,0,definition.returnRaw());
-                for(int i=0;i<params.size();i++) layout.setAtIndex(LONG,i+1L,resolveType(s,params.get(i)));
+                for(int i=0;i<params.size();i++) {
+                    layout.setAtIndex(LONG,3L*i+1,resolveType(s,params.get(i)));
+                    Long defaultBits=definition.defaults().get(i);
+                    if(defaultBits!=null) {
+                        layout.setAtIndex(LONG,3L*i+2,1L);
+                        layout.setAtIndex(LONG,3L*i+3,defaultBits);
+                    }
+                }
                 bindSymbol(s,bind,f.name(),slot++,f.argc(),signature);
             } finally {DataHeap.free(signature);}
         }
@@ -384,7 +450,7 @@ public final class PromptHost {
         if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
         if(s.pendingGlobal!=null) throw new IllegalStateException("Another prompt global is being initialized");
         String name=text(s,nameAddress);
-        if(s.definitions.containsKey(name) || s.globals.containsKey(name))
+        if(s.platformFunctions.containsKey(name) || s.definitions.containsKey(name) || s.globals.containsKey(name))
             throw new SourceFailure("Prompt symbol already defined");
         if(s.globals.size()>=256) throw new SourceFailure("Too many globals in the terminal scope");
         if(extent<0 || extent>256 || (width!=1 && width!=2 && width!=4 && width!=8) || (extent==0 && width!=8))
@@ -426,7 +492,7 @@ public final class PromptHost {
         var input=new ArrayList<AirWordClass.Function>();
         var imports=new ArrayList<Integer>();
         var handles=new ArrayList<MethodHandle>();
-        for(var definition:s.definitions.values()) {
+        for(var definition:allFunctions(s)) {
             imports.add(input.size());
             input.add(definition.prototype());
             handles.add(definition.handle());
@@ -481,7 +547,7 @@ public final class PromptHost {
         }
         var handle=emit(s,body);
         s.records.putAll(newRecords);
-        s.definitions.put(name,new Definition(prototype,handle,returnRaw,List.copyOf(parameters)));
+        s.definitions.put(name,new Definition(prototype,handle,returnRaw,List.copyOf(parameters),Map.of()));
     }
 
     /** UserTaskCont still owns the queue insertion/removal and repeat decision.
@@ -695,8 +761,10 @@ public final class PromptHost {
                         return new SessionResult(session.compiled,session.errors,session.last,session.definitions.size()+session.globals.size());
                     }
                     session.cc=LoopHost.initialize(lexer,guest,data,new byte[0]);
-                    method(guest,"PromptStart",void.class,1).invokeExact(session.cc);
                     method(guest,"LoopBind",void.class,1).invokeExact(session.cc);
+                    bindDefinitions(session);
+                    method(guest,"PromptStart",void.class,1).invokeExact(session.cc);
+                    LoopHost.Lex(session.cc);
                     long result=(long)method(guest,"ExeCmdLine",long.class,1).invokeExact(session.cc);
                     if(session.compiled!=1 || session.pending!=null || session.reads<2)
                         throw new IllegalStateException("Expected one compiled and retired prompt command");

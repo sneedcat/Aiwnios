@@ -326,6 +326,8 @@ def prepare(binary, root, out, env):
                     "--managed-indirect","DrawCtrls,GrUpdateTaskWin,GrUpdateScrn,TaskDerivedValsUpdate,JobRunOne,CtrlInside,WinMgrTaskLoop",*opts,
                     binary,root,code,",".join(methods),out/"HcrtCompiledGraphics.class"],
                    env=env,check=True,timeout=60)
+    from circle_start import prepare as prepare_circle
+    prepare_circle(binary,root,out,env)
 
 
 def reference(binary, root, env):
@@ -334,7 +336,8 @@ def reference(binary, root, env):
     script.write_bytes(body("Job.HC",b"CJob *TaskMsg(",b"Bool JobResScan(")+body("WinMgr.HC",b"U0 WinMgrStart(",b"U0 WinMgrTaskLoop(")+
         body("WinMgr.HC",b"I64 WinMgrRenderFrame(",b"I64 WinMgrSleep(")+
         Path(__file__).with_name("GraphicsKernelChecks.HC").read_bytes().replace(
-            b"    JvmGraphicsInput(code,words[0],words[1]);\n",b"") + b'''
+            b"    JvmGraphicsInput(code,words[0],words[1]);\n",b"") +
+        Path(__file__).with_name("CircleRaster.HC").read_bytes() + b'''
 InitCPUs;
 GrInit1;
 GrInit2;
@@ -352,6 +355,11 @@ WinMgrRenderFrame;
 FileWrite("GraphicsFrameB.bin",gr.scrn_image->body,640*480);
 I64 i;
 "boot-graphics-jobs %d\\n", GraphicsJobsCheck;
+CDC *circle_frame=DCNew(64,64,Fs);
+DCFill(circle_frame,BLACK);
+CircleRaster(circle_frame);
+FileWrite("GraphicsCircle.bin",circle_frame->body,64*64);
+DCDel(circle_frame);
 for(i=0;i<9;i++) "boot-graphics %d %d\\n", i, GraphicsInspect(i);
 KBCb('f',Char2ScanCode('f')|SCF_ALT|SCF_CTRL);
 CheckForKBData;
@@ -384,5 +392,9 @@ ExitAiwnios(0);
     menu=(root / "GraphicsMenuFrame.bin").read_bytes()
     if len(menu)!=640*480 or not {1,14}.issubset(set(menu)):
         raise ValueError("Native oracle did not draw the full active pulldown")
+    circle=(root / "GraphicsCircle.bin").read_bytes()
+    if len(circle)!=64*64 or not {0,4,14}.issubset(set(circle)):
+        raise ValueError("Native circle did not draw both colored arcs")
     return [f"boot-graphics-frame {i} {hashlib.sha256(frame).hexdigest()}"
-            for i,frame in enumerate(frames)] + values + jobs + [f"boot-graphics-menu {hashlib.sha256(menu).hexdigest()}"]
+            for i,frame in enumerate(frames)]  + values + jobs + [f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}",
+                            f"boot-graphics-menu {hashlib.sha256(menu).hexdigest()}"]

@@ -26,16 +26,18 @@ class HcrtLiteralStartup {
             return addr;
         }
     }
-    interface AtTask { void run(Tail rest, java.util.function.Supplier<LiveStorage> storage, Tail afterCompiler, Tail afterKeyboard) throws Exception; }
-    private static final String TASK = "#task-init", COMPILER = "#compiler-init", KEYBOARD = "#keyboard";
+    interface AtTask { void run(Tail rest, java.util.function.Supplier<LiveStorage> storage, Tail afterCompiler, Tail afterKeyboard, Tail afterMouse) throws Exception; }
+    private static final String TASK = "#task-init", COMPILER = "#compiler-init", KEYBOARD = "#keyboard", MOUSE = "#mouse";
     static void runTables(Path manifest, BlobOwner owner) throws Exception {
-        runTables(manifest, owner, (rest, storage, afterCompiler, afterKeyboard) -> { rest.run(); afterCompiler.run(); afterKeyboard.run(); });
+        runTables(manifest, owner, (rest, storage, afterCompiler, afterKeyboard, afterMouse) -> {
+            rest.run(); afterCompiler.run(); afterKeyboard.run(); afterMouse.run();
+        });
     }
     static void runTables(Path manifest, BlobOwner owner, AtTask task) throws Exception {
         Map<String,Table> tables = new HashMap<>();
         List<Write> writes = new ArrayList<>();
         int imageSize = PAD;
-        int split = -1, compilerSplit = -1, keyboardSplit = -1;
+        int split = -1, compilerSplit = -1, keyboardSplit = -1, mouseSplit = -1;
         for (String line : Files.readAllLines(manifest)) {
             if (line.equals(TASK)) {
                 if (split != -1) throw new IllegalArgumentException("Repeated task boundary");
@@ -50,6 +52,11 @@ class HcrtLiteralStartup {
             if (line.equals(KEYBOARD)) {
                 if (compilerSplit == -1 || keyboardSplit != -1) throw new IllegalArgumentException("Invalid keyboard boundary");
                 keyboardSplit = writes.size();
+                continue;
+            }
+            if (line.equals(MOUSE)) {
+                if (keyboardSplit == -1 || mouseSplit != -1) throw new IllegalArgumentException("Invalid mouse boundary");
+                mouseSplit = writes.size();
                 continue;
             }
             String[] fields = line.split(" ", -1);
@@ -85,7 +92,8 @@ class HcrtLiteralStartup {
                 runWrites(writes.subList(0, boundary), storage, cell, expected, owner, active);
                 int compilerBoundary = compilerSplit < 0 ? writes.size() : compilerSplit;
                 int keyboardBoundary = keyboardSplit < 0 ? writes.size() : keyboardSplit;
-                boolean[] continued = {false, false, false};
+                int mouseBoundary = mouseSplit < 0 ? writes.size() : mouseSplit;
+                boolean[] continued = {false, false, false, false};
                 Map<String,Long> addresses = new HashMap<>();
                 tables.forEach((name, table) -> addresses.put(name, storage + table.start()));
                 task.run(() -> {
@@ -99,9 +107,13 @@ class HcrtLiteralStartup {
                 }, () -> {
                     if (!continued[1] || continued[2]) throw new AssertionError("Keyboard continuation ran out of order");
                     continued[2] = true;
-                    runWrites(writes.subList(keyboardBoundary,writes.size()), storage, cell, expected, owner, active);
+                    runWrites(writes.subList(keyboardBoundary,mouseBoundary), storage, cell, expected, owner, active);
+                }, () -> {
+                    if (!continued[2] || continued[3]) throw new AssertionError("Mouse continuation ran out of order");
+                    continued[3] = true;
+                    runWrites(writes.subList(mouseBoundary,writes.size()), storage, cell, expected, owner, active);
                 });
-                if (!continued[0] || !continued[1] || !continued[2]) throw new AssertionError("Startup continuation was skipped");
+                if (!continued[0] || !continued[1] || !continued[2] || !continued[3]) throw new AssertionError("Startup continuation was skipped");
                 for (Blob blob : active)
                     if (NativeMemory.load(storage+blob.field(), 8) != blob.segment().address()+PAD)
                         throw new AssertionError("Lost a static pointer after installing Fs");
@@ -160,7 +172,7 @@ class HcrtLiteralStartup {
     static void report(Path manifest, int extra) throws Exception {
         var lines = Files.readAllLines(manifest);
         long blobs = lines.stream().filter(s -> s.contains(" @")).count();
-        int n = (int)lines.stream().filter(s -> !s.equals(TASK) && !s.equals(COMPILER) && !s.equals(KEYBOARD)).count();
+        int n = (int)lines.stream().filter(s -> !s.equals(TASK) && !s.equals(COMPILER) && !s.equals(KEYBOARD) && !s.equals(MOUSE)).count();
         System.out.printf("JVM HCRT initializers: %d/%d; %d scalar literal stores and %d persistent blob pointers matched source%n",
                 14+n+extra, 14+n+extra, n-blobs, blobs);
     }

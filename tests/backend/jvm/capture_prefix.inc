@@ -160,13 +160,15 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
     if (d->kind != DK_RELOC || !d->misc || target->kind != DK_SHORT || !target->misc ||
         CL_RelocAddend(d->misc) || CL_MiscLo(target->misc)) return;
     const char *service = CL_RelocName(d->misc), *guest = CL_RelocName(target->misc);
-    if (!strcmp(service, "SetKBCallback") && !strcmp(guest, "KBCb") &&
-        getenv("AIWN_HCRT_KEYBOARD_RECORD")) {
+    if ((!strcmp(service, "SetKBCallback") && !strcmp(guest, "KBCb") &&
+         getenv("AIWN_HCRT_KEYBOARD_RECORD")) ||
+        (!strcmp(service, "SetMSCallback") && !strcmp(guest, "HMSSet4") &&
+         getenv("AIWN_HCRT_MOUSE_RECORD"))) {
       // Preserve the relocation load and original indirect call. Only the
       // external service and symbolic guest address become managed handles.
       indexes[1] = 2;
       argc = 2;
-      want0 = "SetKBCallback"; want1 = "KBCb";
+      want0 = service; want1 = guest;
     } else {
       fprintf(stderr, "hcrt-jvm: unresolved-callback %llx %s %s\n", rip, service, guest);
       return;
@@ -271,7 +273,8 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
   memcpy(vals, v, f->nv * sizeof *v);
   for (unsigned i = 0; i < argc; ++i) {
     unsigned id = indexes[i];
-    AirOp addr = want1 && !strcmp(want1, "KBCb") && i == 1 ? AIR_SHORT_ADDR : AIR_DATA_ADDR;
+    int callback = want1 && (!strcmp(want1, "KBCb") || !strcmp(want1, "HMSSet4")) && i == 1;
+    AirOp addr = callback ? AIR_SHORT_ADDR : AIR_DATA_ADDR;
     if (v[id].op != addr || v[id].imm || v[id].aux < 0 ||
         v[id].aux >= al->ndata) return;
     const DataItem *d = al->data + v[id].aux;
@@ -280,7 +283,6 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
       names[i] = NULL;
       adds[i] = 0;
     } else {
-      int callback = want1 && !strcmp(want1, "KBCb") && i == 1;
       if (d->kind != (callback ? DK_SHORT : DK_RELOC) || !d->misc) return;
       names[i] = CL_RelocName(d->misc);
       if (!names[i] || !*names[i]) return;

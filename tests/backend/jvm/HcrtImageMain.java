@@ -24,6 +24,11 @@ public final class HcrtImageMain {
                     new String(in.readAllBytes(), StandardCharsets.UTF_8).strip());
             else System.clearProperty("hcrt.keyboardRecord");
         }
+        try (var in = HcrtImageMain.class.getResourceAsStream("/boot/mouse-record")) {
+            if (in != null) System.setProperty("hcrt.mouseRecord",
+                    new String(in.readAllBytes(), StandardCharsets.UTF_8).strip());
+            else System.clearProperty("hcrt.mouseRecord");
+        }
         Path manifest = Files.createTempFile("aiwnios-jvm-image-", ".txt");
         try {
             Files.write(manifest, read("tables.txt"));

@@ -14,17 +14,21 @@ def emit(java, output, classes, args, startup_flags, checked):
         raise ValueError("--bundle requires a .jar path in an existing directory")
     args = list(args)
     args[14] = "@tables"
-    flag = "-Dhcrt.compilerRecords="
-    if len(startup_flags) != 1 or not startup_flags[0].startswith(flag):
-        raise ValueError("Missing compiled boot calls in standalone image")
-    records = startup_flags[0][len(flag):]
+    properties = dict(item[2:].split("=",1) for item in startup_flags if item.startswith("-D"))
+    if ("hcrt.compilerRecords" not in properties or len(properties) != len(startup_flags) or
+            properties.keys() - {"hcrt.compilerRecords", "hcrt.keyboardRecord", "hcrt.mouseRecord"}):
+        raise ValueError("Missing or invalid compiled startup calls in standalone image")
     with tempfile.TemporaryDirectory(prefix=".aiwn-jvm-image-", dir=output.parent) as work:
         d = Path(work)
         staged = d / "boot.jar"
         with ZipFile(staged, "x", ZIP_DEFLATED) as jar:
             jar.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\nMain-Class: HcrtImageMain\r\n\r\n")
             jar.writestr("boot/arguments", "\n".join(args))
-            jar.writestr("boot/compiler-records", records)
+            jar.writestr("boot/compiler-records", properties["hcrt.compilerRecords"])
+            if "hcrt.keyboardRecord" in properties:
+                jar.writestr("boot/keyboard-record", properties["hcrt.keyboardRecord"])
+            if "hcrt.mouseRecord" in properties:
+                jar.writestr("boot/mouse-record", properties["hcrt.mouseRecord"])
             jar.write(classes / "tables.txt", "boot/tables.txt")
             for cls in sorted(classes.rglob("*.class")):
                 jar.write(cls, str(cls.relative_to(classes)))
@@ -35,7 +39,7 @@ def emit(java, output, classes, args, startup_flags, checked):
         run = subprocess.run([java, "--illegal-native-access=deny", "-Xverify:all", "-jar", staged],
                              cwd=sandbox, env={"PATH": "", "LC_ALL": "C"},
                              check=True, timeout=60, text=True, capture_output=True)
-        proof = r"^(?:boot-(?:def|cmp)|task-(?:second|yield)|JVM HCRT initializers:) [^\r\n]+$"
+        proof = r"^(?:boot-(?:def|cmp|misc|key|keyboard|mouse|mouse-sdl)|task-(?:second|yield|spawn)|JVM HCRT initializers:) [^\r\n]+$"
         if re.findall(proof, run.stdout, re.M) != re.findall(proof, checked, re.M):
             raise ValueError("Standalone boot differs from the checked JVM transcript")
         os.link(staged, output)

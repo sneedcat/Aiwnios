@@ -204,7 +204,7 @@ def bootstrap(binary, root, env):
     return log
 
 def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, task_init=False,
-        second_task=False, live=None, compiler_tables=False, compiler_init=False, bundle=None):
+        second_task=False, live=None, compiler_tables=False, compiler_init=False, bundle=None, keyboard=False, mouse=False):
     binary = binary.resolve(strict=True)
     env = {k:v for k,v in os.environ.items() if not k.startswith("AIWN_")}
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", AIWN_BLOCK_BACKEND="1",
@@ -225,6 +225,12 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
             raise ValueError("startup tables exceed the bounded capture request")
         baseline_limit = len(PREFIX)+4+len(wanted_tables)+task_records+int(task_init)+len(after_task)
         baseline_limit += 3 + len(after_compiler) if compiler_init else 0
+        if keyboard:
+            baseline_limit += 2
+            env["AIWN_HCRT_KEYBOARD_RECORD"] = "1"
+        if mouse:
+            baseline_limit += 5
+            env["AIWN_HCRT_MOUSE_RECORD"] = "1"
         bootstrap(binary, root, env)
         initial = inventory(root/"HCRT2.BIN", baseline_limit)
         validate(initial)
@@ -235,6 +241,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
         entries = initial[-1][:len(PREFIX) + n_extra + len(wanted_tables) + task_records]
         # Request the first unhandled record too, solely for a controlled diagnosis.
         capture = initial[-1] if compiler_tables else initial[-1][:-1] if task_init else initial[-1] if strings else entries
+        if mouse: capture = capture[:-1]  # following opcode record is data, not a call
         (out/"request.txt").write_text("".join(f"{entry:x}\n" for entry,_ in capture))
         env["AIWN_HCRT_JVM_PROBE_DIR"] = str(out)
         if compiler_init:
@@ -333,6 +340,34 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                             rows.append("#compiler-init\n")
                             append_tables(initial[-1][count:count+len(after_compiler)], after_compiler)
                             count += len(after_compiler)
+                            if keyboard:
+                                kb_entry, kb_refs = initial[-1][count]
+                                if ("SetKBCallback",0,11) not in kb_refs:
+                                    raise ValueError(f"No native keyboard registration at {kb_entry:#x}")
+                                expected.append(f"{kb_entry:x} SetKBCallback 0 KBCb 0")
+                                boot_opts.append(f"-Dhcrt.keyboardRecord=HcrtInit{kb_entry:x}")
+                                from keyboard_start import prepare
+                                native_keyboard = prepare(binary, root, out, module_env)
+                                rows.append("#keyboard\n")
+                                if not re.search(r"\bI64\s+ms_mtx\s*=\s*0;", source("Mouse.HC")):
+                                    raise ValueError("Unexpected mouse mutex initializer")
+                                append_tables(initial[-1][count+1:count+2], [("ms_mtx",0,8,0,8)])
+                                count += 2
+                                if mouse:
+                                    ms_entry, ms_refs = initial[-1][count]
+                                    if ("SetMSCallback",0,11) not in ms_refs:
+                                        raise ValueError(f"No native mouse registration at {ms_entry:#x}")
+                                    expected.append(f"{ms_entry:x} SetMSCallback 0 HMSSet4 0")
+                                    boot_opts.append(f"-Dhcrt.mouseRecord=HcrtInit{ms_entry:x}")
+                                    from mouse_start import prepare
+                                    native_mouse = prepare(binary, root, out, module_env)
+                                    rows.append("#mouse\n")
+                                    pf = ("pf_array","pf_cpu","pf_buf_in_ptr","pf_prof_active")
+                                    for n in pf:
+                                        if not re.search(rf"\b{n}\s*=\s*(?:NULL|0)\s*[,;]", source("Profiler.HC")):
+                                            raise ValueError(f"Unexpected {n} initializer")
+                                    append_tables(initial[-1][count+1:count+5], [(n,0,8,0,8) for n in pf])
+                                    count += 5
                     next_entry, refs = initial[-1][count]
             elif ("sys_pos_pows_lets", 0, 11) not in refs:
                 raise ValueError(f"unexpected next startup record {count+1}: {refs!r}")
@@ -392,6 +427,8 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 ROOT/"runtime/jvm/aiwnios/runtime/GuestScheduler.java",
                                 Path(__file__).parent/"HcrtTaskRuntime.java",
                                 Path(__file__).parent/"HcrtCompilerStartup.java",
+                                Path(__file__).parent/"HcrtKeyboard.java",
+                                Path(__file__).parent/"HcrtMouse.java",
                                 Path(__file__).parent/"HcrtSecondScheduler.java",
                                 Path(__file__).parent/"HcrtDynamicSpawn.java",
                                 Path(__file__).parent/"HcrtStaticStartup.java"))
@@ -418,6 +455,14 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                     states = re.findall(r"^boot-(?:def|cmp|misc) [^\r\n]+$", started.stdout, re.M)
                     if states != native_compiler:
                         raise ValueError(f"Native/JVM definition or token table mismatch: {states!r} != {native_compiler!r}")
+                if keyboard:
+                    keys = re.findall(r"^boot-key(?:board)? [^\r\n]+$", started.stdout, re.M)
+                    if keys != native_keyboard:
+                        raise ValueError(f"Native/JVM keyboard FIFO mismatch: {native_keyboard!r} != {keys!r}")
+                if mouse:
+                    observed = re.findall(r"^boot-mouse(?:-sdl)? [^\r\n]+$", started.stdout, re.M)
+                    if observed != native_mouse:
+                        raise ValueError(f"Native/Wasm SDL and JVM mouse mismatch: {native_mouse!r} != {observed!r}")
                 if second_task and sorted(jvm_task) != sorted(native_task):
                     raise ValueError(f"Native/JVM child task mismatch: {native_task!r} != {jvm_task!r}")
                 if live and not re.search(r"^live-child: ", started.stdout, re.M):
@@ -427,11 +472,16 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                     emit(java, bundle, out, args, boot_opts, started.stdout)
             else:
                 subprocess.run([java, "-Xverify:all", "-cp", out, main, *args], check=True, timeout=45)
-        if compiler_init:
+        if mouse:
+            if ("x86_op_name",0,11) not in refs:
+                raise ValueError(f"Expected first opcode-table initializer at {next_entry:#x}: {refs!r}")
+            print(f"Stopped before record {count+1} ({next_entry:#x}): x86_op_name[0] starts x64 opcode metadata.")
+        elif compiler_init:
             callbacks = re.findall(rf"^hcrt-jvm: unresolved-callback {next_entry:x} (\w+) (\w+)$", log, re.M)
-            if callbacks != [("SetKBCallback","KBCb")] or ("SetKBCallback",0,11) not in refs:
-                raise ValueError(f"Unknown boundary after keyboard tables at {next_entry:#x}: {refs!r}")
-            print(f"Stopped before record {count+1} ({next_entry:#x}): SetKBCallback(&KBCb) needs a live keyboard callback.")
+            service, method = ("SetMSCallback","HMSSet4") if keyboard else ("SetKBCallback","KBCb")
+            if callbacks != [(service,method)] or (service,0,11) not in refs:
+                raise ValueError(f"Unknown boundary after input tables at {next_entry:#x}: {refs!r}, {callbacks!r}")
+            print(f"Stopped before record {count+1} ({next_entry:#x}): {service}(&{method}) needs a live input callback.")
         elif compiler_tables:
             print(f"Stopped before record {count+1} ({next_entry:#x}): {boundary[0]}() must install definitions in Adam's existing hash table.")
         elif task_init:
@@ -471,8 +521,14 @@ if __name__ == "__main__":
     parser.add_argument("--second-task", action="store_true", help="schedule a second real HolyC task after the boot TaskInit")
     parser.add_argument("--live-compiler", type=Path, nargs=2, metavar=("LIB", "BOOT"),
                         help="also compile a child entry with the opt-in native compiler inside this JVM process")
+    parser.add_argument("--mouse", action="store_true", help="bind the original HMSSet4 callback and validate Wasm SDL event translation")
+    parser.add_argument("--keyboard", action="store_true", help="bind the original KBCb guest callback and verify live guest FIFO input")
     parser.add_argument("--bundle", type=Path, help="write the verified JVM-only boot to a new executable .jar")
     args=parser.parse_args()
+    if args.mouse and not args.keyboard:
+        parser.error("--mouse needs --keyboard")
+    if args.keyboard and not args.compiler_init:
+        parser.error("--keyboard needs --compiler-init")
     if args.bundle and (not args.compiler_init or args.live_compiler or len(args.jdk or []) > 1):
         parser.error("--bundle needs --compiler-init, no --live-compiler, and at most one --jdk")
     if args.compiler_init and not args.compiler_tables:
@@ -496,6 +552,6 @@ if __name__ == "__main__":
         else:
             heap_source = args.heap_source.resolve(strict=True) if args.heap_source else None
             run(args.run,args.jdk,args.managed,args.air_runtime.resolve(strict=True),
-                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler,args.compiler_tables,args.compiler_init,args.bundle)
+                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler,args.compiler_tables,args.compiler_init,args.bundle,args.keyboard,args.mouse)
     except (OSError,ValueError,struct.error,subprocess.SubprocessError) as e:
         raise SystemExit(str(e))

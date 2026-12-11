@@ -1,4 +1,6 @@
 import aiwnios.runtime.HcrtTaskRuntime;
+import aiwnios.runtime.HcrtKeyboard;
+import aiwnios.runtime.HcrtMouse;
 import aiwnios.runtime.HcrtCompilerStartup;
 import aiwnios.runtime.HcrtSecondScheduler;
 import air.runtime.NativeCalls;
@@ -26,7 +28,8 @@ class HcrtStaticStartup {
     private static void setTask(StaticData data, long bootCell, String assign, String set,
                                 long counts, String taskRecord, boolean secondTask, String liveLib, String liveBoot,
                                 HcrtLiteralStartup.Tail rest, java.util.function.Supplier<HcrtLiteralStartup.LiveStorage> storage,
-                                HcrtLiteralStartup.Tail afterCompiler) throws Exception {
+                                HcrtLiteralStartup.Tail afterCompiler, HcrtLiteralStartup.Tail afterKeyboard,
+                                HcrtLiteralStartup.Tail afterMouse) throws Exception {
         long bootField = NativeMemory.load(bootCell, 8);
         long task = NativeMemory.load(bootField, 8); // actual earlier CAlloc result
         long adam = data.zeroed(24, 8);
@@ -62,6 +65,18 @@ class HcrtStaticStartup {
                             globals.addresses(), globals.blobs())) {
                         if (startup != null) startup.verify(compiler.split(","));
                         afterCompiler.run();
+                        String keyRecord = System.getProperty("hcrt.keyboardRecord");
+                        try (var keyboard = keyRecord == null ? null : new HcrtKeyboard(task, counts, globals.addresses())) {
+                            if (keyboard != null) keyboard.install(keyRecord);
+                            afterKeyboard.run();
+                            String mouseRecord = System.getProperty("hcrt.mouseRecord");
+                            try (var mouse = mouseRecord == null ? null : new HcrtMouse(globals.address("ms_mtx"))) {
+                                if (mouse != null) mouse.install(mouseRecord);
+                                afterMouse.run();
+                                if (keyboard != null) keyboard.exercise();
+                                if (mouse != null) mouse.exercise();
+                            }
+                        }
                         if (secondTask) {
                             long nonce = System.nanoTime() & 0x7fff_ffffL;
                             MethodHandle live = null;
@@ -74,7 +89,7 @@ class HcrtStaticStartup {
                         }
                     }
                 }
-            } else { rest.run(); afterCompiler.run(); }
+            } else { rest.run(); afterCompiler.run(); afterKeyboard.run(); afterMouse.run(); }
         } finally {
             // Restore the old binding before freeing the task.
             TaskContext.setFs(oldFs);
@@ -93,12 +108,14 @@ class HcrtStaticStartup {
         try (var data = new StaticData(1 << 20); var blobs = Arena.ofConfined()) {
             HcrtHeapStartup.run(Arrays.copyOf(args, 14), secondTask, (bootCell, counts) ->
                     HcrtLiteralStartup.runTables(manifest, bytes -> blobs.allocateFrom(java.lang.foreign.ValueLayout.JAVA_BYTE, bytes),
-                        (rest, storage, afterCompiler) ->
+                        (rest, storage, afterCompiler, afterKeyboard, afterMouse) ->
                             setTask(data, bootCell, args[15], args[16], counts, taskRecord,
-                                    secondTask, liveLib, liveBoot, rest, storage, afterCompiler)));
+                                    secondTask, liveLib, liveBoot, rest, storage, afterCompiler, afterKeyboard, afterMouse)));
         }
         String compilerRecords = System.getProperty("hcrt.compilerRecords");
         HcrtLiteralStartup.report(manifest, (taskRecord == null ? 2 : 3)
-                + (compilerRecords == null ? 0 : compilerRecords.split(",").length));
+                + (compilerRecords == null ? 0 : compilerRecords.split(",").length)
+                + (System.getProperty("hcrt.keyboardRecord") == null ? 0 : 1)
+                + (System.getProperty("hcrt.mouseRecord") == null ? 0 : 1));
     }
 }

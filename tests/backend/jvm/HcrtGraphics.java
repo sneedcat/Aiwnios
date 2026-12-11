@@ -8,6 +8,7 @@ import java.awt.image.DataBufferInt;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.invoke.VarHandle;
@@ -36,6 +37,8 @@ public final class HcrtGraphics implements AutoCloseable {
     private GuestWindow desktop;
     private HcrtDolDoc.EditorSession editor;
     private HcrtDolDoc.ShellSession shell;
+    private AppContext applications;
+    private record AppContext(GuestEnvironment environment,HcrtKernel kernel,HcrtKeyboard keyboard,HcrtMouse mouse) {}
     private final List<NativeCalls.Registration> registrations=new ArrayList<>();
     private final long cpuBytes, taskBytes;
     private final long adam=HcrtCompilerStartup.adamField();
@@ -328,8 +331,9 @@ public final class HcrtGraphics implements AutoCloseable {
                 var keys=keyboard.enterWorker(check.shell); var pointer=mouse.enterWorker();
                 var doc=terminal.enter(); var strings=GuestStrings.enter(task.data())) {
                 ACTIVE.set(graphics);
-                terminal.registerStrings(strings);
+                graphics.applications=new AppContext(environment,kernel,keyboard,mouse);
                 try {
+                    terminal.registerStrings(strings);
                     terminal.attach();
                     try {
                         var prompt=Class.forName("aiwnios.runtime.PromptHost");
@@ -337,7 +341,10 @@ public final class HcrtGraphics implements AutoCloseable {
                             .invoke(null,environment,terminal);
                         terminal.reportProof();
                     } finally {terminal.detach();}
-                } finally {ACTIVE.remove();}
+                } finally {
+                    graphics.applications=null;
+                    ACTIVE.remove();
+                }
             }
         }
 
@@ -517,9 +524,31 @@ public final class HcrtGraphics implements AutoCloseable {
         return before;
     }
 
-    public static long settingsKill(long task,long wait,long justBreak) {
+    public static long settingsKill(long task,long wait,long justBreak) throws Throwable {
         if(justBreak!=0) throw new UnsupportedOperationException("JVM desktop task break is not bound");
-        return GuestScheduler.stopTask(task,wait!=0)?1:0;
+        return HcrtDynamicSpawn.stopApplication(task,wait!=0)?1:0;
+    }
+
+    public static long applicationSpawn(long token,MethodHandle entry,long argument,long name,long cpu,
+                                        long parent,long stack,long flags) throws Throwable {
+        var g=active();
+        if(g.applications==null) throw new IllegalStateException("No live desktop application scope");
+        var type=MethodType.methodType(void.class,AppContext.class,GuestHostIO.Task.class,
+                                       MethodHandle.class,long.class);
+        var target=MethodHandles.lookup().findVirtual(HcrtGraphics.class,"runApplication",type).bindTo(g);
+        target=MethodHandles.insertArguments(target,0,g.applications,GuestHostIO.forkCurrent(),entry);
+        return HcrtDynamicSpawn.spawnApplication(token,target,argument,name,cpu,parent,stack,flags);
+    }
+
+    private void runApplication(AppContext context,GuestHostIO.Task io,MethodHandle body,long arg) throws Throwable {
+        long self=TaskContext.load(0,0xf0);
+        if(ACTIVE.get()!=null || self==0) throw new IllegalStateException("Application needs a new guest task scope");
+        try(var platform=context.environment.enter(io); var core=context.kernel.enterWorker();
+            var keys=context.keyboard.enterWorker(self); var pointer=context.mouse.enterWorker()) {
+            ACTIVE.set(this);
+            try {body.invokeExact(arg);}
+            finally {ACTIVE.remove();}
+        }
     }
 
     public static long unsupportedBrush(long dc,long x,long y,long image) {

@@ -27,6 +27,7 @@ public final class PromptHost {
     private static final AtomicLong NEXT=new AtomicLong();
     private static final ThreadLocal<Session> ACTIVE=new ThreadLocal<>();
     private static final ValueLayout.OfLong LONG=ValueLayout.JAVA_LONG_UNALIGNED;
+    private static final ProgramLinker.CallType TASK_ENTRY=new ProgramLinker.CallType("J:J");
 
     public record Result(long returned,long answer,long type,boolean newAnswer,double seconds) {}
 
@@ -56,6 +57,9 @@ public final class PromptHost {
         final LinkedHashMap<String,Definition> platformFunctions=new LinkedHashMap<>();
         final LinkedHashMap<String,Definition> definitions=new LinkedHashMap<>();
         final ArrayList<ProgramLinker.Publication> code=new ArrayList<>();
+        final ArrayList<Long> applicationTasks=new ArrayList<>();
+        MethodHandle appSpawn,appKill,appRun;
+        long voidType;
         final LinkedHashMap<String,Global> globals=new LinkedHashMap<>();
         final LinkedHashMap<String,RecordType> records=new LinkedHashMap<>();
         Set<String> externalRecordNames=Set.of();
@@ -252,6 +256,48 @@ public final class PromptHost {
         var pop=lookup.findStatic(settings,"SettingsPop",MethodType.methodType(void.class,long.class,long.class));
         registerPlatform(s,"SettingsPop",MethodHandles.filterReturnValue(pop,MethodHandles.constant(long.class,0L)),
             new Parameter(voidType,null,0),word,settingsArgs,settingsCarriers,settingsDefaults);
+        s.voidType=voidType;
+        var graphics=Class.forName("aiwnios.runtime.HcrtGraphics",false,s.guest.getClassLoader());
+        var longs=MethodType.methodType(long.class,long.class,long.class,long.class,long.class,long.class,
+                                       long.class,long.class);
+        s.appSpawn=lookup.findStatic(graphics,"applicationSpawn",longs.insertParameterTypes(1,MethodHandle.class));
+        s.appKill=lookup.findStatic(graphics,"settingsKill",
+            MethodType.methodType(long.class,long.class,long.class,long.class));
+        var local=MethodHandles.lookup();
+        s.appRun=local.findStatic(PromptHost.class,"runApplication",
+            MethodType.methodType(void.class,ProgramLinker.class,long.class,long.class));
+        var spawn=local.findStatic(PromptHost.class,"spawn",longs.insertParameterTypes(0,Session.class)).bindTo(s);
+        var task=new Parameter(pointer,"CTask",1);
+        var opaque=new Parameter(pointer,null,1);
+        long runnable=(long)method(Class.forName("HcrtCompiledTask"),"Layout",long.class,1).invokeExact(22L);
+        registerPlatform(s,"Spawn",spawn,task,word,List.of(opaque,opaque,opaque,integer,task,integer,integer),
+                         java.util.Collections.nCopies(7,word),Map.of(1,0L,2,0L,3,-1L,4,0L,5,0L,6,runnable));
+    }
+
+    private static void runApplication(ProgramLinker linker,long token,long argument) {
+        linker.invoke(token,TASK_ENTRY,argument);
+    }
+
+    private static long spawn(Session s,long target,long argument,long name,long cpu,long parent,long stack,long flags)
+            throws Throwable {
+        if(current()!=s) throw new IllegalStateException("Spawn requires the defining HolyC session");
+        var callback=s.definitions.values().stream().filter(fn->fn.token()==target).findFirst().orElse(null);
+        if(callback==null || callback.returnType().raw()!=s.voidType ||
+           !callback.handle().type().equals(MethodType.methodType(long.class,long.class)))
+            throw new SourceFailure("Spawn requires a live HolyC U0 single-word task entry");
+        if(s.applicationTasks.size()>=256) throw new SourceFailure("Too many application tasks in this JVM session");
+        var run=MethodHandles.insertArguments(s.appRun,0,s.program,target);
+        long task=(long)s.appSpawn.invokeExact(target,run,argument,name,cpu,parent,stack,flags);
+        if(task!=0) s.applicationTasks.add(task);
+        return task;
+    }
+
+    private static void retireApplications(Session s) throws Throwable {
+        // Child stacks can hold function capabilities and literal addresses.
+        // Revoke neither until the children have unwound or already exited.
+        if(s.appKill!=null) for(long task:s.applicationTasks.reversed()) {
+            long ignored=(long)s.appKill.invokeExact(task,1L,0L);
+        }
     }
 
     private static Session current() {
@@ -874,6 +920,7 @@ public final class PromptHost {
                 } finally {
                     session.release();
                     if(session.compilerScope!=null) retireCompiler(session);
+                    retireApplications(session);
                     for(var publication:session.code.reversed()) publication.close();
                     ACTIVE.remove();
                     LoopHost.clearCompiler();

@@ -158,6 +158,16 @@ public final class GuestHostIO implements AutoCloseable {
         return new Task(this, Objects.requireNonNull(heap), drive);
     }
 
+    /** A spawned task inherits this view, without sharing later cwd changes. */
+    static Task forkCurrent() {
+        var parent=active();
+        synchronized(parent.host) {
+            var child=new Task(parent.host,parent.heap,parent.drive);
+            child.cwd.putAll(parent.cwd);
+            return child;
+        }
+    }
+
     public Scope enter(Task task) {
         synchronized (this) { checkOpen(); }
         Objects.requireNonNull(task);

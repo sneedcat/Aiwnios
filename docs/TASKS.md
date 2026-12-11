@@ -110,3 +110,5 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 1. `./scripts/build-wasm.sh && ./scripts/test-wasm.sh` — All 12 Node.js cases (including `mp_threads`) pass with `fatals=0`.
 2. `./scripts/test-native.sh` — Native MIR bootstrap prints `Errs:0`, JIT smoke test prints `SMOKE_OK:42`, and `t_mp_threads.HC` prints `MP_THREADS_PASS`.
 3. `git status` — No stray binaries (`aiwnios`, `*.wasm`, `HCRT2.BIN`, `*.log`, `*.png`).
+
+- [x] Run the original TaskInit prefix through both heaps, queues, and the task hash table on the JVM.

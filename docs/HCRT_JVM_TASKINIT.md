@@ -52,3 +52,13 @@ reverse insertion, removal and the empty sentinel) against execution of the
 same routines from the native HCRT. All 56 guard checks pass. No Queue
 operation in the JVM test calls a native Aiwnios function, and success here
 is not reported as TaskInit or full Aiwnios startup.
+
+## The original initialization prefix executes
+
+Run `taskinit_prefix.py /path/to/aiwnios /path/to/boot --jdk /path/to/jdk-27`.
+The probe extracts the original body through the `HashTableNew` assignment,
+renames the function, and adds a return at that boundary. The original HolyC
+`JobCtrlInit`, `QueInit`, and `HashTableNew` bodies are linked as JVM methods;
+the two heap controls and task-owned allocations call explicit Java imports.
+The native and JVM runs pass the same 1,046 task, queue, and hash-table checks.
+The probe stops before stack allocation. It does not complete TaskInit.

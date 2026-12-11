@@ -388,9 +388,10 @@ Add `--kmain` to the ordered probe to run the original HolyC `KMain` body as
 AIR-emitted JVM bytecode after the 3,943 proven records. It uses the same Adam
 task and boot globals, plus a Java `GuestEnvironment`. The current directory
 is mounted as read-only virtual drive `T:`; no physical drives or unrelated
-host paths are opened. The native oracle compares 18 results including the
-keyboard hooks, both fonts, task and screen dimensions, virtual drive state,
-the first and last power-table entries, and published system definitions.
+host paths are opened. The native oracle compares 19 results: the indirect
+font-toggle callback and its directly linked inverse, the keyboard hooks, both
+fonts, task and screen dimensions, virtual drive state, the power-table
+endpoints, and published system definitions.
 
 ```sh
 python3 tests/backend/jvm/probe.py --run /path/to/offline/aiwnios \

@@ -44,3 +44,16 @@ I64 KernelInspect(I64 n) {
   default: return -1;
   }
 }
+
+I64 KernelCallbackExercise() {
+  U64 *standard=text.font,*aux=text.aux_font;
+  U0 (*toggle)(I64);
+  toggle=keydev.fp_ctrl_alt_cbs['F'-'A'];
+  if (!toggle || !standard || !aux || standard==aux)
+    return 0;
+  (*toggle)(0);
+  if (text.font!=aux || text.aux_font!=standard)
+    return 0;
+  CtrlAltF(0);
+  return text.font==standard && text.aux_font==aux;
+}

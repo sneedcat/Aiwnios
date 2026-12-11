@@ -78,6 +78,9 @@ public final class HcrtKernel implements AutoCloseable {
                 var inspect=guest.getMethod("KernelInspect",long.class);
                 for (long i=0; i<18; i++)
                     System.out.printf("boot-kmain %d %d%n",i,(long)inspect.invoke(null,i));
+                long callbacks=(long)guest.getMethod("KernelCallbackExercise").invoke(null);
+                if (callbacks!=1) throw new AssertionError("Guest key callback did not dispatch to JVM code");
+                System.out.printf("boot-kmain 18 %d%n",callbacks);
                 after.run();
             } finally {
                 compiler.setKernelGuest(null);

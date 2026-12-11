@@ -57,7 +57,7 @@ def prepare(binary,root,out,env):
     methods=["KMain","SysGlblsInit","SysGrInit","AStrNew","ACAlloc","SwapI64","QueInit","QueIns","QueRem",
              "KeyDevRem","KeyDevAdd","CtrlAltCBSet","KeyDevInit","TaskDerivedValsUpdate","WinDerivedValsUpdate",
              "BreakLock","tS","ProgressBarsRst","ProgressBarsRegTf","LBEqu","ToUpper","SysDefinesLoad",
-             "KernelSize","KernelInspect","HashStr","HashMix","HashIdx","HashSingleTableFind",*KEY_CALLBACKS]
+             "KernelSize","KernelInspect","KernelCallbackExercise","HashStr","HashMix","HashIdx","HashSingleTableFind",*KEY_CALLBACKS]
     imports={
         "JvmSpinHint":f"{HOST}.pause:()V", "RegWrite":f"{HOST}.registryWrite:(JJ[J)J",
         "JvmStartUserTerminal":f"{HOST}.startUserTerminal:()V", "Msg":f"{HOST}.message:(JJJJ)V",
@@ -84,7 +84,7 @@ def prepare(binary,root,out,env):
     opts=[word for option,mapping in (("--import",imports),("--data-import",data),("--code-address",addresses))
           for n,v in mapping.items() for word in (option,f"{n}={v}")]
     subprocess.run([sys.executable, ROOT/"tools/holyc-to-jvm.py", "--unsafe","--module",
-                    "--managed-indirect","TaskDerivedValsUpdate",
+                    "--managed-indirect","TaskDerivedValsUpdate,KernelCallbackExercise",
                     *opts,binary,root,code,",".join(methods),out/"HcrtCompiledKernel.class"],
                    env=env,check=True,timeout=60)
     subprocess.run([sys.executable, ROOT/"tools/holyc-to-jvm.py", "--unsafe","--module",
@@ -95,11 +95,12 @@ def prepare(binary,root,out,env):
 KMain;
 I64 i;
 for(i=0;i<18;i++) "boot-kmain %d %d\\n", i, KernelInspect(i);
+"boot-kmain 18 %d\\n", KernelCallbackExercise;
 ExitAiwnios(0);
 ''')
     run=subprocess.run([binary,"-F","-dc","KernelOracle.HC"],cwd=root,env=env,
                        capture_output=True,text=True,check=True,timeout=60)
     rows=re.findall(r"^boot-kmain [^\r\n]+$",run.stdout,re.M)
-    if len(rows)!=18:
+    if len(rows)!=19:
         raise ValueError(f"Native KMain oracle could not execute: {run.stdout[-1800:]}")
     return rows

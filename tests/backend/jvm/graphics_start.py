@@ -330,6 +330,8 @@ def prepare(binary, root, out, env):
     prepare_circle(binary,root,out,env)
     from settings_start import prepare as prepare_settings
     prepare_settings(binary,root,out,env)
+    from game_input_start import prepare as prepare_game_input
+    prepare_game_input(binary,root,out,env)
 
 
 def reference(binary, root, env):

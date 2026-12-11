@@ -283,6 +283,10 @@ public final class PromptHost {
         var clear=lookup.findStatic(doc,"DocClear",MethodType.methodType(void.class,long.class,long.class));
         registerPlatform(s,"DocClear",MethodHandles.filterReturnValue(clear,MethodHandles.constant(long.class,0L)),
             new Parameter(voidType,null,0),word,List.of(document,boolType),settingsCarriers,settingsDefaults);
+        var input=Class.forName("HcrtGameInput",false,s.guest.getClassLoader());
+        var getChar=lookup.findStatic(input,"GetChar",MethodType.methodType(long.class,long.class,long.class,long.class));
+        registerPlatform(s,"GetChar",getChar,integer,word,List.of(new Parameter(i64,null,1),boolType,boolType),
+                         List.of(word,word,word),Map.of(0,0L,1,1L,2,0L));
     }
 
     private static void runApplication(ProgramLinker linker,long token,long argument) {

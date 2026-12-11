@@ -80,7 +80,7 @@ def export(binary, root, out, env, markup=False):
         b"CHashDefineStr *":b"tmph",
     }
     declarations=b" ".join(t+b" "+name+b";" for t,names in fields.items() for name in names.split())
-    state=b"class CJvmDocRecalcScratch { "+declarations+b" U8 buf[STR_LEN]; };\n"
+    state=b"class CJvmDocRecalcScratch { "+declarations+b" CDocSettings retired_settings; U8 buf[STR_LEN]; };\n"
     main=main[:decl_start]+b"  F64 cur_time=tS;\n"+main[decl_end:]
     add_after=b"  if (!doc || doc->doc_signature!=DOC_SIGNATURE_VAL) return FALSE;"
     main=main.replace(add_after,add_after+b"""
@@ -99,6 +99,15 @@ def export(binary, root, out, env, markup=False):
       (recalc_flags&RECALCG_MASK)>RECALCt_TO_SCRN)
     JvmUnsupportedDocLayout;
   win_task=doc->win_task;""",1)
+    # Recalc propagates an entry's settings to the next entry or document
+    # header. A deleted current entry cannot be the backing storage for s.
+    deletion=b"\t  DocEntryDel(doc,doc_e);"
+    if main.count(deletion)!=1: raise ValueError("HolyC recalc entry retirement changed")
+    main=main.replace(deletion,b"""          if (s==&doc_e->settings) {
+            MemCpy(&jvm_state->retired_settings,s,sizeof(CDocSettings));
+            s=&jvm_state->retired_settings;
+          }
+          DocEntryDel(doc,doc_e);""")
     local=list(name for names in fields.values() for name in names.split())+[b"buf"]
     # Do not rewrite member names, literals or comments when binding locals.
     tokens=rb"""//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"""

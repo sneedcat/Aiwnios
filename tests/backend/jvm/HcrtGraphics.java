@@ -551,6 +551,18 @@ public final class HcrtGraphics implements AutoCloseable {
         }
     }
 
+    public static long applicationInputOpen() {
+        var g=active();
+        return g.desktop!=null && !g.desktop.closeRequested()?1:0;
+    }
+
+    public static void applicationEcho(long chr) throws Exception {
+        var g=active();
+        if(g.shell==null || !g.shell.attached())
+            throw new IllegalStateException("No active application terminal document");
+        g.shell.writeCharacter(chr);
+    }
+
     public static long unsupportedBrush(long dc,long x,long y,long image) {
         throw new UnsupportedOperationException("Managed circle brushes are not bound");
     }

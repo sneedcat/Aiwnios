@@ -477,6 +477,15 @@ public final class HcrtDolDoc implements AutoCloseable {
             host.guest.getMethod("JvmDocShellPutS",long.class,long.class).invoke(null,document,string);
         }
 
+        void writeCharacter(long chr) throws Exception {
+            long pointer=DataHeap.calloc(2,0);
+            if(pointer==0) throw new OutOfMemoryError("HolyC terminal character");
+            try {
+                host.heap.allocation(pointer).set(ValueLayout.JAVA_BYTE,0,(byte)chr);
+                write(pointer);
+            } finally {DataHeap.free(pointer);}
+        }
+
         @Override public long unlock(long doc) throws Exception {
             if(doc!=document) throw new IllegalArgumentException("Unowned prompt document");
             return (long)host.guest.getMethod("DocUnlock",long.class).invoke(null,doc);

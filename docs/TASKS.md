@@ -118,3 +118,5 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 - [x] Run the original TaskInit prefix through both heaps, queues, and the task hash table on the JVM.
 - [x] Run the unchanged TaskInit method under a Java test host and compare three native directory scenarios.
 - [x] Run actual HCRT record 615 on the JVM against the same boot task and counters created by earlier records.
+
+- [x] Differentially tokenize live plain HolyC source with the original lexer on a JVM; see [HOLYC_JVM_LEXER.md](HOLYC_JVM_LEXER.md).

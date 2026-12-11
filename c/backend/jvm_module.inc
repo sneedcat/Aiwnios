@@ -432,6 +432,40 @@ failed:
   return 0;
 }
 
+/* A native HolyC function delivers F64 as integer bits; a linked JVM
+ * method delivers D. Adapt only a verified F64 declaration and the lowering's
+ * immediately following single-use raw-bits conversion, in the cloned AIR.
+ * Never reinterpret calls through unknown addresses or relax AIR validation. */
+static const char *air_jvm_link_f64(AirJvmModuleCapture *m, AirJvmCapture *c) {
+  unsigned *uses = NULL;
+  AirFunction *f = &c->f;
+  for (size_t i = 0; i < c->ncalls; ++i) {
+    unsigned id = c->calls[i].value, target = c->calls[i].index;
+    int wants_double;
+    if (target < m->nmethods) {
+      const HcCHashFun *fun = m->body[target].symbol;
+      wants_double = fun && air_jvm_holyc_raw(fun->return_class) == RT_F64;
+    } else {
+      const char *desc = m->imports[target - m->nmethods].descriptor;
+      wants_double = desc[strlen(desc) - 1] == 'D';
+    }
+    if (!wants_double || f->v[id].type != AIR_I64 || id + 1 >= f->nv) continue;
+    AirValue *next = &f->v[id + 1];
+    if (next->op != AIR_BITCAST_I2F || next->type != AIR_F64 || next->a != id) continue;
+    if (!uses) {
+      uses = calloc(f->nv, sizeof *uses);
+      if (!uses) return "cannot check JVM F64 call uses";
+      air_jvm_uses(f, uses);
+    }
+    if (uses[id] != 1) continue;
+    f->calls[f->v[id].aux].ret_f64 = 1;
+    f->v[id].type = AIR_F64;
+    next->op = AIR_COPY;
+  }
+  free(uses);
+  return NULL;
+}
+
 static void air_jvm_module_capture(const AirJvmRequest *req, CCmpCtrl *cc,
                                    const CLFuncInfo *info, const AirFunction *f,
                                    const DataItem *data, unsigned ndata) {
@@ -551,6 +585,8 @@ static int64_t air_jvm_module_scope(void *table, int64_t op) {
       }
     }
     if (!why) symbol = NULL;
+    for (size_t i=0; !why && i<m->nmethods; ++i)
+      why = air_jvm_link_f64(m, &m->body[i]);
     if (!why && !air_compile_jvm_module_with_data(req->class_name, methods, m->nmethods,
                                                  globals, m->nglobals, m->initializers, m->ninitializers,
                                                  m->imports, m->nimports, m->blobs, m->nblobs,

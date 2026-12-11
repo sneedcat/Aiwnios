@@ -260,3 +260,4 @@ without opt-in, and verifies 8,192 calls across eight task scopes.
 
 Closing the Java helper removes its temporary files. The native compiler
 stays loaded until the JVM exits.
+For live plain-source tokenization inside the JVM, see [HOLYC_JVM_LEXER.md](HOLYC_JVM_LEXER.md).

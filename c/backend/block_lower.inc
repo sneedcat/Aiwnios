@@ -2004,6 +2004,14 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         ret = air_emit_call(al, callee_val, is_short, short_idx, ca,
                             (unsigned)nargs, 0, is_vargs, has_vargc_val,
                             vargc_imm, vargc_val);
+        /* Keep the native integer-return ABI intact. Materialize the CIR's
+         * declared F64 as a bitcast so that the JVM module binder can adapt
+         * this exact call/result pair after verifying its linked target. */
+        if (jvm_return_raw != RT_UNDEF && is_f64(nd->raw) &&
+            (fnode->op == IC_SHORT_ADDR || fnode->op == IC_RELOC)) {
+          ret = air_emit(al, AIR_BITCAST_I2F, AIR_F64, ret, 0, 0, 0, 0);
+          ret_is_f64 = 1;
+        }
         /* Only imported relocations are eligible, never an internal direct
          * branch or an indirect call. Bootstrap imports are resolved by the
          * same fixed host ABI when this image is loaded. */

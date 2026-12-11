@@ -65,6 +65,14 @@ I64 Get() { return Counter; }
                                     stderr=subprocess.STDOUT, timeout=60)
             assert result.returncode and reason in result.stdout and not missing.exists(), result.stdout
 
+        floats = d / "FloatLink.HC"
+        floats.write_text("""
+F64 HalfStep(I64 n) { return ToF64(n)/2+0.125; }
+F64 AddStep(I64 n) { return HalfStep(n)+0.25; }
+""")
+        subprocess.run([*command, floats, "AddStep,HalfStep", d / "FloatLink.class"],
+                       check=True, timeout=60)
+
         host_source = d / "HostCaller.HC"
         host_declarations = """
 extern I64 HostDouble(I64 n);
@@ -141,6 +149,10 @@ class JvmHolyCModuleOracle {
             throw new AssertionError("incorrect void call or repeated startup");
         long a=0, b=42;
         for (long x=-128; x<=128; x++) {
+            double fractional=x*0.5+0.125;
+            if (Double.doubleToRawLongBits(FloatLink.AddStep(x)) !=
+                Double.doubleToRawLongBits(fractional+0.25))
+                throw new AssertionError("incorrect typed HolyC F64 call/bit payload at "+x);
             long y=x*0x1100000000000001L;
             HostCaller.Note(y);
             if (HostCaller.F(y)!=2*y+1 || bridge.Host.last!=y)

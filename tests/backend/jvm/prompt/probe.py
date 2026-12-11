@@ -241,7 +241,7 @@ def includes(binary,native,env,argv,options):
         b' ans=0x00000034=52\n>',
         b'Compiler: HolyC source not found: T:/missing.HC\n>',
         b'Compiler: Guest path uses a symlink\n>',
-        b'Compiler: Unknown symbol at\n>',
+        b'Compiler: Undefined identifier at\n>', # stock GrCircle is not yet a live prompt export
         b' ans=0x00000000=0\n>',
         b' ans=0x0000000C=12\n>',
         b'\nsession 3 3 12\ndefinitions 5\n',

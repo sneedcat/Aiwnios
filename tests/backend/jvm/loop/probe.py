@@ -31,7 +31,7 @@ METHODS=(
     'ExpressionCount','ExpressionNode','ExpressionOpcode',
     'PrsClass','PrsMembers','PrsClassNew','LoopDataType','LoopPrimitive','LoopBind','LoopExceptBuiltin','LoopExceptionLayout','LoopOpcode','LoopData','COCInit','COCMiscNew','COCGoToLabelFind','QueInit','QueIns',
     'HashStr','HashMix','HashIdx','HashFind','HashAdd','HashAddAfter','HashTableNew','CmpAddKw',
-    'MemberFind','OptClassFwd','PrsKeyWord','PrsTryBlk','PrsWhile','PrsIf','PrsFor','PrsStmtNext','PrsStmt','COCPush','COCPop','COCPopNoFree','COCAppend','PrsFunJoin','PrsFunNew','PrsType','PrsVarLst',
+    'MemberFind','OptClassFwd','PrsKeyWord','PrsTryBlk','PrsWhile','PrsDoWhile','PrsIf','PrsFor','PrsStmtNext','PrsStmt','COCPush','COCPop','COCPopNoFree','COCAppend','PrsFunJoin','PrsFunNew','PrsType','PrsVarLst',
     'LexBackupLastChar','LexPush','LexPopRestore','LexPopNoRestore','MemberAdd','MemberLstNew',
     'MemberClassBaseFind','ManagedArrayDims','LoopFunction','LoopSignature','LoopVariable',
     'HashSingleTableFind','ImplicitFunCall',
@@ -41,7 +41,7 @@ UNAVAILABLE={
     'throw':'JJ:V','PrsOffsetOf':'J:V',
     'PrsSizeOf':'J:V',
     'PrsAsmBlk':'JJ','LexExpressionI64':'J','PrsNoWarn':'J:V','PrsPutStr':'J:V',
-    'PrsDoWhile':'JJ:V','PrsSwitch':'JJ:V',
+    'PrsSwitch':'JJ:V',
     'PrsGlblVarLst':'JJJJJ:V','LexWarn':'JJ:V',
     'AOTStoreCodeU64':'JJ:V','AOTSwitchSection':'JJ:V','PrsDotDotDot':'JJJ:V','PrsStaticInit':'JJJ:V',
     'LexExtStr':'JJJ','DefineMatch':'JJJ','LexExpression':'J','ClassMemberLstDel':'J:V',
@@ -206,7 +206,7 @@ def build(work,binary,boot,jdk,prompt=False):
         chunk(stack,b'U0 COCInit(',b'CCodeMisc *COCMiscNew('),
         chunk(stack,b'CCodeMisc *COCMiscNew(',b'I64 COCFloatConstFind('),
         if_body,
-        chunk(stmt,b'U0 PrsWhile(',b'U0 PrsDoWhile('),
+        chunk(stmt,b'U0 PrsWhile(',b'U0 PrsFor('),
         chunk(stmt,b'U0 PrsFor(',b'class CSubSwitch'),
         tr, ss,
         chunk(kh,b'I64 HashStr(',b'CHash **HashBucketFind('),
@@ -329,6 +329,10 @@ def compare(work,binary,boot,jdk):
         ('Twice','I64 Twice(I64 p) {\n while(p>10) p=p-3;\n while(p<1) p=p+2;\n return p;\n}\n'),
         ('NoLoop','I64 NoLoop(I64 arg) {return (arg*3)+9;}\n'),
     ]
+    cases.extend([
+        ('DoLoop','I64 DoLoop(I64 n) { I64 acc=0; do {acc+=2; n--; if(n==3) break;} while(n>0); return acc;}'),
+        ('NamedJump','I64 NamedJump(I64 n) { I64 acc=0; if(n<0) goto Done; Again: acc++; n--; if(n>0) goto Again; Done: return acc; }'),
+    ])
     rng=random.Random(741029)
     for i in range(12):
         name=f'Recur{i}'
@@ -383,6 +387,8 @@ def compare(work,binary,boot,jdk):
         raise ValueError(f'native/JVM loop mismatch at {i}: {expected[i:i+1]} vs {got[i:i+1]}')
     invalid=separate/'Rejected.HC'
     for source in [b'I64 Broken(I64 n) { while(n>8) n=n-2; }',
+                   b'I64 Broken(I64 n) {goto Missing; return n;}',
+                   b'I64 Broken(I64 n) {Again: n++; Again: return n;}',
                    b'I64 Helper(I64 a,I64 b){return a+b;} I64 Broken(I64 n){return Helper(n);}',
                    b'I64 Broken(I64 n) {I64 k; while(n>8) {k=n; n=n-2;} return k;}',
                    b'I64 Broken(I64 **n) {return 0;}',
@@ -633,7 +639,7 @@ ExitAiwnios(0);
     print('Live I64*/U8* indexed writes/reads and array sums matched native; invalid extents rejected.')
     print(task_result.decode(),end='')
     print(f'{len(units)} fresh .HC files / {len(functions)} functions compiled in a running JVM; '
-          f'{len(got)} results matched native HCRT (locals, direct calls, recursion, if/while/for).')
+          f'{len(got)} results matched native HCRT (locals, direct calls, recursion, if/while/for/do, named jumps).')
 
 
 if __name__=='__main__':

@@ -70,6 +70,8 @@ U0 LoopBind(CCmpCtrl *cc) {
   CmpAddKw(h,"class",KW_CLASS);
   CmpAddKw(h,"union",KW_UNION);
   CmpAddKw(h,"while",KW_WHILE);
+  CmpAddKw(h,"do",KW_DO);
+  CmpAddKw(h,"goto",KW_GOTO);
   CmpAddKw(h,"for",KW_FOR);
   CmpAddKw(h,"if",KW_IF);
   CmpAddKw(h,"else",KW_ELSE);

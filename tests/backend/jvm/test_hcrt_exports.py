@@ -66,6 +66,42 @@ CASES = [
 ]
 
 
+# c/main.c's MemCpy is memmove. Test both directions; do not rely on
+# overlap behavior of a non-overlapping native memcpy implementation.
+MEMORY_CASES = [
+    ("U8 x[16],y[16];", None),
+    ("I64 InitBytes(){I64 i;for(i=0;i<16;i++) x[i]=i;return i;}", None),
+    ("InitBytes;", 16),
+    ("MemCpy(x+2,x,12)==x+2;", 1),
+    ("x[2]*10000+x[12]*100+x[13];", 1011),
+    ("MemCpy(x,x+2,12)==x;", 1),
+    ("x[0]*10000+x[10]*100+x[11];", 1011),
+    ("MemSet(y,254,16)==y;", 1),
+    ("MemCmp(x,y,13);", -254),
+    ("MemCmp(y,x,13);", 254),
+    ("MemCmp(x,x,13);", 0),
+    ("MemCpy(y,x,4)==y;", 1),
+    ("MemCmp(x,y,4);", 0),
+    ("MemCmp(x,y,5);", -250),
+    ("MemSetU16(y+1,0x1234,2)==y+1;", 1),
+    ("y[1]+y[4]*256;", 4660),
+    ("y[5];", 254),
+    ("MemSetU32(y+3,0x12345678,2)==y+3;", 1),
+    ("y[3]+y[10]*256;", 4728),
+    ("y[11];", 254),
+    ("I64 words[3];", None),
+    ("MemSetU64(words,0x123456789,2)==words;", 1),
+    ("words[1];", 0x123456789),
+    ("words[2];", 0),
+    ("MemSetI64(words+1,-73,2)==words+1;", 1),
+    ("words[2];", -73),
+    ("MemSetU16(y,19,-1)==y;", 1),
+    ("y[0];", 0),
+    ("MemCmp(x,y,0);", 0),
+    ("1+;", "error"),
+    ("x[11]+40;", 51),
+]
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jar", type=Path)
@@ -94,6 +130,8 @@ def main():
                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         persistent_cases(args.native.resolve(), native, env, java, options,
                          "matrix-exports", CASES, b"session 35 1 51\ndefinitions 14")
+        persistent_cases(args.native.resolve(), native, env, java, options,
+                         "memory-exports", MEMORY_CASES, b"session 27 1 51\ndefinitions 4")
 
 
 if __name__ == "__main__":

@@ -400,6 +400,7 @@ public final class PromptHost {
             s.cc=LoopHost.initialize(s.lexer,s.guest,s.heap,new byte[0]);
             // Bind private scalar tables before the original try body calls Lex.
             method(s.guest,"LoopBind",void.class,1).invokeExact(s.cc);
+            KernelTypes.bind(s.guest,s.heap,s.cc);
             bindDefinitions(s);
             method(s.guest,"PromptConfigure",void.class,2).invokeExact(s.cc,flags);
             return s.cc;

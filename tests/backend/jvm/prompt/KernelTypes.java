@@ -1,0 +1,168 @@
+package aiwnios.runtime;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.foreign.MemorySegment;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** Project the compiler's own offline class records into fresh guest hash tables.
+ * All references are names or raw scalar IDs, never native addresses. */
+final class KernelTypes {
+    private static final Set<String> PRIMITIVES=Set.of("I0","U0","I8","U8","I16","U16","I32","U32","I64","U64","F64","Bool");
+    private record Dim(long count,long total) {}
+    private record Field(String name,String type,long stars,long offset,long bytes,long raw,long flags,List<Dim> dims) {}
+    private record Type(String name,long size,long raw,String base,List<Field> fields) {}
+    private static final class Image {
+        static final Map<String,Type> TYPES=load();
+    }
+    private static Map<String,Type> load() {
+        var types=new LinkedHashMap<String,Type>();
+        try (var in=KernelTypes.class.getResourceAsStream("/kernel-types.tsv")) {
+            if(in==null) throw new IllegalStateException("Absent HolyC kernel type graph");
+            try(var lines=new BufferedReader(new InputStreamReader(in,StandardCharsets.US_ASCII))) {
+                if(!"AIWNIOS-KERNEL-TYPES-1".equals(lines.readLine()))
+                    throw new IllegalStateException("Unexpected HolyC kernel type graph version");
+                String line;
+                Field last=null;
+                for(int rows=0;(line=lines.readLine())!=null;rows++) {
+                    if(rows>=16384 || line.length()>512) throw new IllegalStateException("Oversized HolyC kernel type graph");
+                    String[] f=line.split("\t",-1);
+                    switch(f[0]) {
+                        case "record" -> {
+                            if(f.length!=6 || types.putIfAbsent(f[1],new Type(f[1],n(f[2]),n(f[3]),f[5],new ArrayList<>()))!=null)
+                                throw new IllegalStateException("Invalid HolyC kernel type declaration");
+                            last=null;
+                        }
+                        case "member" -> {
+                            if(f.length!=11 || !types.containsKey(f[1]) || n(f[4])<0 || n(f[4])>4)
+                                throw new IllegalStateException("Invalid HolyC kernel member");
+                            last=new Field(f[2],f[3],n(f[4]),n(f[5]),n(f[6]),n(f[7]),n(f[9]),new ArrayList<>());
+                            last.dims().add(new Dim(n(f[10]),n(f[8])));
+                            types.get(f[1]).fields().add(last);
+                        }
+                        case "dim" -> {
+                            if(f.length!=5 || last==null || !last.name().equals(f[2]))
+                                throw new IllegalStateException("Invalid HolyC kernel array dimension");
+                            last.dims().add(new Dim(n(f[3]),n(f[4])));
+                        }
+                        default -> throw new IllegalStateException("Unexpected HolyC kernel type row");
+                    }
+                }
+            }
+        } catch(IOException ex) {
+            throw new IllegalStateException("Cannot load HolyC kernel type graph",ex);
+        }
+        if(!types.keySet().containsAll(Set.of("CTask","CDC","CDoc")))
+            throw new IllegalStateException("Incomplete HolyC kernel type graph");
+        return types;
+    }
+
+    private static long n(String text) { return Long.parseLong(text); }
+    private static MethodHandle method(Class<?> guest,String name,Class<?> result,int arity) throws ReflectiveOperationException {
+        var args=new Class<?>[arity];
+        java.util.Arrays.fill(args,long.class);
+        return MethodHandles.publicLookup().findStatic(guest,name,MethodType.methodType(result,args));
+    }
+    private static long str(DataHeap heap,String name) {
+        byte[] bytes=(name+'\0').getBytes(StandardCharsets.US_ASCII);
+        long address=DataHeap.calloc(bytes.length,0);
+        if(address==0) throw new OutOfMemoryError("HolyC kernel symbol name");
+        MemorySegment.copy(MemorySegment.ofArray(bytes),0,heap.allocation(address),0,bytes.length);
+        return address;
+    }
+
+    static Map<String,Long> bind(Class<?> guest,DataHeap heap,long cc) throws Throwable {
+        Class<?> typesUnit=Class.forName("HolyCKernelTypes",true,guest.getClassLoader());
+        var declare=method(typesUnit,"JvmKernelDeclareType",long.class,4);
+        var scalar=method(typesUnit,"JvmKernelScalar",long.class,1);
+        var add=method(typesUnit,"JvmKernelAddMember",long.class,9);
+        var firstDim=method(typesUnit,"JvmKernelFirstDim",long.class,1);
+        var addDim=method(typesUnit,"JvmKernelAddDim",long.class,3);
+        var setBase=method(typesUnit,"JvmKernelSetBase",void.class,2);
+        var ids=new LinkedHashMap<String,Long>();
+        var graph=Image.TYPES;
+        for(var type:graph.values()) {
+            if(PRIMITIVES.contains(type.name())) continue;
+            long name=str(heap,type.name());
+            try {
+                long handle=(long)declare.invokeExact(cc,name,type.size(),type.raw());
+                if(handle==0) throw new IllegalStateException("Could not declare HolyC kernel type");
+                ids.put(type.name(),handle);
+            } finally { DataHeap.free(name); }
+        }
+        for(var type:graph.values()) {
+            Long owner=ids.get(type.name());
+            if(owner==null) continue;
+            var names=new java.util.HashSet<String>();
+            for(var field:type.fields()) {
+                // Native MemberFind returns the first matching padding name.
+                if(!names.add(field.name())) {
+                    if(!Set.of("pad","reserved","_anon_").contains(field.name()))
+                        throw new IllegalStateException("Duplicate kernel field "+type.name()+"."+field.name());
+                    continue;
+                }
+                // In the native table a callback field also carries a function
+                // prototype. Preserve its pointer/layout; callable linking has
+                // to import that prototype separately rather than guess it.
+                long target=field.raw()==9 ? ids.getOrDefault(field.type(),0L)
+                    : (long)scalar.invokeExact(field.raw());
+                if(target==0) {
+                    if(field.raw()==9 && PRIMITIVES.contains(field.type())) {
+                        target=(long)scalar.invokeExact(7L); // native register-view alias, layout only
+                    } else {
+                        continue; // a forward or non-scalar type not present in this image
+                    }
+                }
+                var head=field.dims().get(0);
+                long name=str(heap,field.name());
+                long member;
+                try {
+                    member=(long)add.invokeExact(cc,(long)owner,target,name,field.stars(),field.offset(),
+                                                 field.bytes(),head.total(),head.count());
+                } catch(Throwable ex) { throw new IllegalStateException(type.name()+"."+field.name(),ex); }
+                finally { DataHeap.free(name); }
+                long dimension=(long)firstDim.invokeExact(member);
+                for(var d:field.dims().subList(1,field.dims().size()))
+                    dimension=(long)addDim.invokeExact(dimension,d.count(),d.total());
+            }
+        }
+        for(var type:graph.values()) {
+            Long owner=ids.get(type.name()),base=ids.get(type.base());
+            if(owner!=null && base!=null) setBase.invokeExact((long)owner,(long)base);
+        }
+        if(Boolean.getBoolean("hcrt.verifyKernelTypes")) verify(typesUnit,heap,ids);
+        return ids;
+    }
+
+    private static void verify(Class<?> unit,DataHeap heap,Map<String,Long> ids) throws Throwable {
+        var inspect=method(unit,"JvmKernelInspectMember",long.class,3);
+        int checked=0;
+        for(var typeName:List.of("CTask","CDC","CDoc")) {
+            Type t=Image.TYPES.get(typeName);
+            long owner=ids.get(typeName);
+            var seen=new java.util.HashSet<String>();
+            for(var f:t.fields()) {
+                if(!seen.add(f.name())) continue;
+                long name=str(heap,f.name());
+                try {
+                    long[] expected={f.offset(),f.bytes(),f.stars(),f.dims().get(0).total()};
+                    for(int i=0;i<expected.length;i++)
+                        if((long)inspect.invokeExact(owner,name,(long)i)!=expected[i])
+                            throw new AssertionError("Native/JVM class member mismatch: "+typeName+"."+f.name()+" property "+i);
+                    checked++;
+                } finally { DataHeap.free(name); }
+            }
+        }
+        System.err.printf("Kernel type graph: %d real layouts; %d native/JVM CTask, CDC and CDoc members matched.%n",ids.size(),checked);
+    }
+
+}

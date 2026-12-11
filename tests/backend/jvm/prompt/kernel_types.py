@@ -1,0 +1,63 @@
+"""Export real HolyC record layout at image-build time, with no native addresses."""
+import os
+from pathlib import Path
+import re
+import subprocess
+
+HERE = Path(__file__).resolve().parent
+RESOURCE = "kernel-types.tsv"
+
+def export(work, binary, boot):
+    stage = work / "native-type-oracle"
+    stage.mkdir()
+    for name in ("Src", "Doc", "God", "HCRT2.BIN", "HCRT2.DBG.Z"):
+        (stage / name).symlink_to((boot / name).resolve())
+    (stage / "KernelTypeOracle.HC").write_bytes((HERE / "KernelTypeOracle.HC").read_bytes())
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AIWN_")}
+    env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
+               AIWN_BLOCK_BACKEND="1", AIWN_BLOCK_STRICT="1")
+    run = subprocess.run([binary, "-F", "-dc", "KernelTypeOracle.HC"], cwd=stage,
+                         stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=30)
+    if run.returncode:
+        raise ValueError(f"Native JVM type oracle failed: {run.stdout[-1500:]!r} {run.stderr[-1500:]!r}")
+    rows = []
+    identifiers = re.compile(rb"[A-Za-z_][A-Za-z_0-9]*|-")
+    numbers = re.compile(rb"-?[0-9]+")
+    indexes = {b"record": (6, (1, 5)), b"member": (11, (1, 2, 3)), b"dim": (5, (1, 2))}
+    for line in run.stdout.splitlines():
+        p = line.split()
+        if not p or p[0] not in indexes:
+            continue
+        count, names = indexes[p[0]]
+        if len(p) != count or any(not (identifiers if i in names else numbers).fullmatch(x)
+                                  for i, x in enumerate(p[1:], 1)):
+            raise ValueError(f"Unexpected native class metadata: {line!r}")
+        rows.append(p)
+    records = {p[1] for p in rows if p[0] == b"record"}
+    if not {b"CTask", b"CDC", b"CDoc"} <= records:
+        raise ValueError("Kernel type oracle missed required public runtime classes")
+    # Keep per-class declaration order for genuine MemberAdd linked/tree order.
+    # Hash bucket enumeration order is not meaningful.
+    rows.sort(key=lambda p: p[1])
+    (work / RESOURCE).write_bytes(b"AIWNIOS-KERNEL-TYPES-1\n" + b"\n".join(b"\t".join(p) for p in rows) + b"\n")
+
+def compile_guest(work, binary, boot, root):
+    import sys
+    imports = {
+        "HashFind": "HolyCLoop.HashFind:(JJJJ)J",
+        "PrsClassNew": "HolyCLoop.PrsClassNew:()J",
+        "HashAdd": "HolyCLoop.HashAdd:(JJ)V",
+        "MemberLstNew": "HolyCLoop.MemberLstNew:(J)J",
+        "MemberAdd": "HolyCLoop.MemberAdd:(JJJJ)V",
+        "MemberFind": "HolyCLoop.MemberFind:(JJ)J",
+        "StrNew": "aiwnios/runtime/GuestStrings.strNew:(JJ)J",
+        "CAlloc": "aiwnios/runtime/DataHeap.calloc:(JJ)J",
+    }
+    methods = ["JvmKernelDeclareType", "JvmKernelScalar", "JvmKernelAddMember",
+               "JvmKernelAddDim", "JvmKernelFirstDim", "JvmKernelSetBase", "JvmKernelInspectMember"]
+    args = [sys.executable, root / "tools/holyc-to-jvm.py", "--module", "--unsafe",
+            "--data-import", "cmp=aiwnios/runtime/HolyCLexHost.cmp:()J"]
+    for name, binding in imports.items():
+        args.extend(("--import", f"{name}={binding}"))
+    subprocess.run([*args, binary, boot, HERE / "KernelTypes.HC", ",".join(methods),
+                    work / "HolyCKernelTypes.class"], check=True, timeout=60)

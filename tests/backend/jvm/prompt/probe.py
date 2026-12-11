@@ -269,6 +269,12 @@ def run(binary,boot,jdk,air,out):
           'aiwnios.runtime.PromptOracle']
     options=dict(cwd=isolate,env={'PATH':'','LC_ALL':'C'},
                  stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    verified=[*argv[:1],"-Dhcrt.verifyKernelTypes=true",*argv[1:],"--session"]
+    loaded=subprocess.run(verified,input=b"21*2+9;\n",timeout=10,**options_for_run(options))
+    if (loaded.returncode or b"=51\n>" not in loaded.stdout
+            or not re.search(rb"Kernel type graph: [1-9]\d+ real layouts; [1-9]\d+ native/JVM CTask, CDC and CDoc members matched\.",loaded.stderr)):
+        raise ValueError(f"Native kernel type bind did not verify: {loaded.stdout!r} {loaded.stderr[-2000:]!r}")
+    print("Original JVM member lookup matches native CTask, CDC and CDoc layouts.")
     for command,oracle in zip(source,expected,strict=True):
         with subprocess.Popen(argv,**options) as jvm:
             try:

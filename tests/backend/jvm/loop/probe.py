@@ -281,7 +281,12 @@ def build(work,binary,boot,jdk,prompt=False):
 
     if extension:
         p=HERE.parent/'prompt'
-        run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,p/'PromptHost.java',p/'PromptOracle.java',
+        spec=importlib.util.spec_from_file_location('kernel_types',p/'kernel_types.py')
+        types=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(types)
+        types.export(work,binary,boot)
+        types.compile_guest(work,binary,boot,ROOT)
+        run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,p/'PromptHost.java',p/'PromptOracle.java',p/'KernelTypes.java',
             *(runtime/(n+'.java') for n in ('GuestEnvironment','GuestHostIO','GuestDisplay','GuestWindow','GuestTerminal')))
 
 

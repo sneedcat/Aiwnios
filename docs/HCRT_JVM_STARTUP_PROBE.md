@@ -421,6 +421,14 @@ printf '21*2+9;\n' |
 It accepts successive commands from stdin until EOF. Without the archive's
 `--prompt` argument, startup runs without reading stdin.
 
+The JVM prompt also imports record layout metadata from the native compiler's
+real hash table at image-build time. The archive stores names, field offsets,
+sizes, array dimensions and base-class references, never process addresses.
+Fresh JVM compiler contexts rebuild those records via the original
+`PrsClassNew` and `MemberAdd`. The differential oracle compares all visible
+named members of `CTask`, `CDC` and `CDoc` against the native source of truth.
+Native function bodies and callback prototypes are not imported by this step.
+
 ### Launching the desktop terminal
 
 Add `--terminal` alongside `--prompt` when building the archive. Run the

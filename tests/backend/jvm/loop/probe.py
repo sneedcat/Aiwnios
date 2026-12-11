@@ -64,14 +64,21 @@ def replace_one(src, old, new):
     return src.replace(old,new)
 
 
-def build(work,binary,boot,jdk):
+def build(work,binary,boot,jdk,prompt=False):
+    extension=None
+    if prompt:
+        spec=importlib.util.spec_from_file_location('prompt_emit',HERE.parent/'prompt/emit.py')
+        extension=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(extension)
     # Reuse the same source lexer and bitmap preparation as the lexer oracle.
     spec=importlib.util.spec_from_file_location('lexer_probe',HERE.parent/'lexer/probe.py')
     lexer=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(lexer)
-    lexer.build(work,binary,boot,jdk,bindings={
-        'MemberFind': f'{HOST}.MemberFind:(JJ)J', 'HashFind': f'{HOST}.HashFind:(JJJJ)J',
-    })
+    lexer_bindings={'MemberFind':f'{HOST}.MemberFind:(JJ)J','HashFind':f'{HOST}.HashFind:(JJJJ)J'}
+    if extension:
+        lexer_bindings['CmdLinePmt']=f'{extension.HOST}.nextPrompt:()J'
+        lexer_bindings['StrCmp']=f'{extension.HOST}.compare:(JJ)J'
+    lexer.build(work,binary,boot,jdk,bindings=lexer_bindings)
     source=(ROOT/'Src/AIWNIOS_PrsExp.HC').read_bytes()
     header=(ROOT/'Src/CompilerA.HH').read_bytes()
     stack=(ROOT/'Src/PrsLib.HC').read_bytes()
@@ -166,6 +173,7 @@ def build(work,binary,boot,jdk):
         chunk(lxl,b'U0 LexBackupLastChar(',b'I64 MemberMetaData('),
         chunk(lxl,b'CMemberLst *MemberClassBaseFind(',b'Bool  MemberLstCmp('),
         (HERE/'LoopState.HC').read_bytes(),
+        extension.unit(ROOT,work,chunk,replace_one) if extension else b'',
     ]))
     init=(ROOT/'Src/CInit.HC').read_bytes()
     table=chunk(init,b'CIntermediateStruct intermediate_code_table[',b'\n};')
@@ -196,12 +204,18 @@ def build(work,binary,boot,jdk):
     stubs.append('}')
     stub=work/'LoopUnavailable.java'
     stub.write_text('\n'.join(stubs)+'\n')
+    if extension:
+        imports.update(extension.IMPORTS)
     flags=[x for n,t in imports.items() for x in ('--import',f'{n}={t}')]
     flags+=['--data-import',f'cmp={LEX}.cmp:()J']
     for name in ('intermediate_code_table','prs_stk_free','aiwn_asm_sym_name','aiwn_static_cnt'):
         flags+=['--data-import',f'{name}={HOST}.{name}:()J']
+    if extension:
+        flags+=['--data-import',f'char_bmp_white_space={extension.HOST}.bitmap:()J',
+                '--managed-indirect','ExeCmdLine']
+    methods=METHODS+extension.METHODS if extension else METHODS
     run(sys.executable,ROOT/'tools/holyc-to-jvm.py','--module','--unsafe',*flags,
-        binary,boot,guest,','.join(METHODS),work/'HolyCLoop.class')
+        binary,boot,guest,','.join(methods),work/'HolyCLoop.class')
     runtime=ROOT/'runtime/jvm/aiwnios/runtime'
     run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,stub,HERE/'LoopHost.java',
         HERE/'CirLoopLowering.java',HERE.parent/'expression/CirWordLowering.java',
@@ -210,6 +224,11 @@ def build(work,binary,boot,jdk):
         AIR_ROOT/'runtime/java/air/runtime/TaskContext.java',
         AIR_ROOT/'runtime/java22/air/runtime/NativeCalls.java',
         AIR_ROOT/'runtime/java24/air/runtime/AirWordClass.java')
+
+    if extension:
+        p=HERE.parent/'prompt'
+        run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,p/'PromptHost.java',p/'PromptOracle.java',
+            *(runtime/(n+'.java') for n in ('GuestEnvironment','GuestHostIO','GuestDisplay','GuestWindow')))
 
 
 def compare(work,binary,boot,jdk):

@@ -131,3 +131,5 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 - [x] Publish typed live JVM program symbols, resolve deferred imports, and retire handles; see [JVM_PROGRAM_LINKER.md](JVM_PROGRAM_LINKER.md).
 
 - JVM virtual boot disk: the AIR-emitted host I/O oracle exercises real guest drive records and mounted directories through `BlkDevsInitAll`, `DskChg`, `HomeSet` and `Cd`. Full `KMain` and shell verification remain separate.
+
+- [x] Compile and invoke a fresh single command through original guest ExeCmdLine on the JVM; see [HOLYC_JVM_PROMPT.md](HOLYC_JVM_PROMPT.md).

@@ -146,26 +146,11 @@ public final class LoopHost {
 
     private static final AtomicLong NEXT_CLASS=new AtomicLong();
 
-    /** Compile one complete trusted .HC module in the running JVM. */
-    public static synchronized CompiledModule compile(byte[] source) throws Throwable {
-        if(source.length>4096) throw new IllegalArgumentException("HolyC module exceeds input budget");
-        source=source.clone();
-        for(byte b:source) if(b==0) throw new IllegalArgumentException("NUL in HolyC source");
-        Class<?> lexer=Class.forName("HolyCLex"), expr=Class.forName("HolyCLoop");
+    static long initialize(Class<?> lexer,Class<?> expr,DataHeap data,byte[] source) throws Throwable {
         memberFind=method(expr,"MemberFind",long.class,2);
         hashFind=method(expr,"HashFind",long.class,4);
-        var bind=method(expr,"LoopBind",void.class,1);
-        var parse=method(expr,"LoopFunction",long.class,2);
-        var signature=method(expr,"LoopSignature",long.class,2);
-        var variable=method(expr,"LoopVariable",long.class,2);
-        var inspect=method(expr,"LoopData",long.class,3);
-        var opcode=method(expr,"LoopOpcode",long.class,1);
         var size=method(expr,"ExpressionSize",long.class,1);
         var types=method(expr,"ExpressionTypes",void.class,3);
-        var valid=method(expr,"FoldArenaOK",long.class,2);
-        var count=method(expr,"ExpressionCount",long.class,1);
-        var opCode=method(expr,"ExpressionOpcode",long.class,1);
-        var node=method(expr,"ExpressionNode",long.class,3);
         long clsSize=(long)size.invokeExact(0L);
         long stride=(long)size.invokeExact(2L), tableSize=(long)size.invokeExact(3L);
         long argcOffset=(long)size.invokeExact(4L);
@@ -175,19 +160,46 @@ public final class LoopHost {
             counts=stream.readAllBytes();
         }
         if(counts.length!=tableSize) throw new IllegalStateException("compiler operator metadata extent mismatch");
+        heap=data;
+        tokens=0;
+        long cc=HolyCLexHost.prepare(lexer,data,source);
+        types.invokeExact(alloc(clsSize),alloc(clsSize),alloc(clsSize));
+        scratchFree=alloc(8); asmName=alloc(64); staticCount=alloc(8);
+        argcTable=alloc(stride*tableSize);
+        var table=data.allocation(argcTable);
+        for(int i=0;i<counts.length;i++)
+            table.set(ValueLayout.JAVA_BYTE,stride*i+argcOffset,counts[i]);
+        return cc;
+    }
+
+    static void clearCompiler() {
+        heap=null;
+        memberFind=hashFind=null;
+        argcTable=scratchFree=asmName=staticCount=0;
+        HolyCLexHost.clear();
+    }
+
+    /** Compile one complete trusted .HC module in the running JVM. */
+    public static synchronized CompiledModule compile(byte[] source) throws Throwable {
+        if(source.length>4096) throw new IllegalArgumentException("HolyC module exceeds input budget");
+        source=source.clone();
+        for(byte b:source) if(b==0) throw new IllegalArgumentException("NUL in HolyC source");
+        Class<?> lexer=Class.forName("HolyCLex"), expr=Class.forName("HolyCLoop");
+        var bind=method(expr,"LoopBind",void.class,1);
+        var parse=method(expr,"LoopFunction",long.class,2);
+        var signature=method(expr,"LoopSignature",long.class,2);
+        var variable=method(expr,"LoopVariable",long.class,2);
+        var inspect=method(expr,"LoopData",long.class,3);
+        var opcode=method(expr,"LoopOpcode",long.class,1);
+        var valid=method(expr,"FoldArenaOK",long.class,2);
+        var count=method(expr,"ExpressionCount",long.class,1);
+        var opCode=method(expr,"ExpressionOpcode",long.class,1);
+        var node=method(expr,"ExpressionNode",long.class,3);
         var functions=new ArrayList<AirWordClass.Function>();
         try(var data=new DataHeap(32L<<20); var scope=data.enter(data.registerHeap());
             var strings=GuestStrings.enter(data); var lexBlobs=strings.registerModule(lexer);
             var exprBlobs=strings.registerModule(expr)) {
-            heap=data;
-            tokens=0;
-            long cc=HolyCLexHost.prepare(lexer,data,source);
-            types.invokeExact(alloc(clsSize),alloc(clsSize),alloc(clsSize));
-            scratchFree=alloc(8); asmName=alloc(64); staticCount=alloc(8);
-            argcTable=alloc(stride*tableSize);
-            var table=data.allocation(argcTable);
-            for(int i=0;i<counts.length;i++)
-                table.set(ValueLayout.JAVA_BYTE,stride*i+argcOffset,counts[i]);
+            long cc=initialize(lexer,expr,data,source);
             bind.invokeExact(cc);
             for(long slot=0;;slot++) {
                 long name=(long)parse.invokeExact(cc,slot);
@@ -205,10 +217,7 @@ public final class LoopHost {
                 functions.add(CirLoopLowering.lower(symbol,nargs,locals,cc,nodes,opCode,node,opcode,inspect));
             }
         } finally {
-            heap=null;
-            memberFind=hashFind=null;
-            argcTable=scratchFree=asmName=staticCount=0;
-            HolyCLexHost.clear();
+            clearCompiler();
         }
         byte[] bytes=AirWordClass.emitModule("LiveHolyC"+NEXT_CLASS.getAndIncrement(),functions);
         Class<?> compiled=new ClassLoader() {

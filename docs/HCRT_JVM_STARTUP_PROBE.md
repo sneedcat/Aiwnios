@@ -648,3 +648,8 @@ The same prompt supports the packed subword views declared by the real
 therefore uses the original union layout and the normal compiler memory
 operations. The native oracle compares signed/unsigned reads, cross-width
 updates to an addressable array element, and a frame-local array view.
+
+
+A statement call keeps its effect but discards a return value with no CIR
+consumer. The test verifies a side-effecting call inside a loop, and a
+nested call whose return is actually consumed as the third argument.

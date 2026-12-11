@@ -136,6 +136,16 @@ final class CirLoopLowering {
         update.put((long)control.invokeExact(13L),SUB);
         update.put((long)control.invokeExact(14L),SUB);
         long postInc=(long)control.invokeExact(12L), postDec=(long)control.invokeExact(14L);
+        // The linear CIR still references the real roots. A statement call
+        // has effects but, unlike an expression, no consumer of its result.
+        var used=new java.util.HashSet<Long>();
+        for(long i=1;i<=count;i++) {
+            used.add((long)detail.invokeExact(cc,i,1L));
+            used.add((long)detail.invokeExact(cc,i,2L));
+            long arity=(long)detail.invokeExact(cc,i,31L);
+            if(arity<0 || arity>17) throw new UnsupportedOperationException("Unsupported CIR operand count");
+            for(long j=0;j<arity;j++) used.add((long)detail.invokeExact(cc,i,32+j));
+        }
         var labels=new HashMap<Long,Integer>();
         var handlers=new HashMap<Long,Long>();
         var excluded=new BitSet();
@@ -171,6 +181,7 @@ final class CirLoopLowering {
             } else if(op==jump || op==branch || op==ret) {
                 int value=0;
                 if(op!=jump) {
+                    if(expr.isEmpty()) throw new UnsupportedOperationException("Missing CIR control operand");
                     var item=expr.pop();
                     value=load(values,item);
                     if(op==branch && item.type()==F64)
@@ -275,7 +286,8 @@ final class CirLoopLowering {
                 if(!typedAbi && resultType==F64)
                     throw new UnsupportedOperationException("The legacy prompt does not publish an F64 ABI");
                 int result=add(values,CALL,0,0,calls.size());
-                if(target<ANY_BUILTIN) expr.push(new Operand(result,resultType,raw));
+                if(target<ANY_BUILTIN && used.contains((long)detail.invokeExact(cc,i,0L)))
+                    expr.push(new Operand(result,resultType,raw));
                 calls.add(new AirWordClass.Call(target,inputs));
             } else {
                 AirWordClass.Op air=ops.get(op);

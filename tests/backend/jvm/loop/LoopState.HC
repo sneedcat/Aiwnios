@@ -222,7 +222,26 @@ I64 LoopOpcode(I64 n) {
   return -1;
 }
 I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
-  CIRNode *node=cc->ir->node[cc->ir->order[i]];
+  CIRNode *node=cc->ir->node[cc->ir->order[i]],*arg;
+  I64 ordinal,arity;
+  if(31<=key<49) {
+    // Includes synthetic RET operands and all call slots, even where the
+    // producer has not yet populated cached arg1/arg2 links.
+    switch(intermediate_code_table[node->type].arg_cnt) {
+      case IS_0_ARG: arity=0; break;
+      case IS_1_ARG: arity=1; break;
+      case IS_2_ARG: arity=2; break;
+      case IS_V_ARG: arity=node->ic_data; break;
+      default: arity=0;
+    }
+    if(key==31) return arity;
+    ordinal=key-32;
+    if(ordinal>=arity) return 0;
+    arg=cc->ir->node[node->next];
+    while(ordinal-- && arg && arg->idx) arg=ICNext(cc,arg);
+    if(arg) return arg->idx;
+    return 0;
+  }
   switch(key) {
   case 0: return node->idx;
   case 1: return node->arg1;

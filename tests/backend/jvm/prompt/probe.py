@@ -104,6 +104,19 @@ def globals_cases(binary,native,env,argv,options):
     persistent_cases(binary,native,env,argv,options,'prompt-globals',cases,b'session 12 4 0\ndefinitions 7')
 
 
+def discarded_calls(binary,native,env,argv,options):
+    cases=[
+        ('I64 Hits[1];',None), ('U0 Touch(){Hits[0]+=1;}',None),
+        ('I64 RunTouches(I64 n){I64 i;for(i=0;i<n;i++)Touch;return Hits[0];}',None),
+        ('RunTouches(7);',7), ('Hits[0];',7),
+        ('I64 Pick3(I64 a,I64 b,I64 c){return a+b+c;}',None),
+        ('Pick3(1,2,SqrI64(5));',28),
+        ('I64 Drop(I64 n){I64 i;for(i=0;i<n;i++)SqrI64(i);return i;}',None), ('Drop(5);',5),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-discarded-calls',cases,
+                     b'session 4 0 5\ndefinitions 5')
+
+
 def primitive_views(binary,native,env,argv,options):
     cases=[
         ('I64 Values[4];',None), ('Values[1]=0x8000000212345678;',-9223372027959421320),
@@ -374,6 +387,7 @@ def run(binary,boot,jdk,air,out):
     pointer_parameters(binary,native,env,argv,options)
     platform_functions(binary,native,env,argv,options)
     primitive_views(binary,native,env,argv,options)
+    discarded_calls(binary,native,env,argv,options)
     includes(binary,native,env,argv,options)
 
 

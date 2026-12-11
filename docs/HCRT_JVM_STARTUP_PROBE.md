@@ -653,3 +653,9 @@ updates to an addressable array element, and a frame-local array view.
 A statement call keeps its effect but discards a return value with no CIR
 consumer. The test verifies a side-effecting call inside a loop, and a
 nested call whose return is actually consumed as the third argument.
+
+With the kernel type image loaded, the `Fs` and `Gs` bindings return the
+current JVM carrier's actual HolyC task/CPU addresses, with the original
+`CTask *` and `CCPU *` types. The prompt does not substitute a synthetic
+task. The graphical shell's real `Fs->addr==Fs` reads back its own task
+through the managed pointer return and original record metadata.

@@ -35,7 +35,7 @@ public final class PromptHost {
     private record Parameter(long raw,String name,long depth) {}
     private record Field(String name,Parameter type,long offset,long size,long count) {}
     private record RecordType(String name,long size,List<Field> fields) {}
-    private record Definition(AirWordClass.Function prototype,MethodHandle handle,long returnRaw,
+    private record Definition(AirWordClass.Function prototype,MethodHandle handle,Parameter returnType,
                               List<Parameter> parameters,Map<Integer,Long> defaults) {}
     private record Global(String name,long address,long raw,long extent,AirWordClass.Type type) {}
 
@@ -92,12 +92,13 @@ public final class PromptHost {
             try {
                 long i64=(long)typeInfo.invokeExact(0L,19L), f64=(long)typeInfo.invokeExact(0L,18L);
                 registerPlatform(this,"SqrI64",method(lexer,"SqrI64",long.class,1),
-                                 i64,AirWordClass.Type.I64,
+                                 new Parameter(i64,null,0),AirWordClass.Type.I64,
                                  List.of(new Parameter(i64,null,0)),List.of(AirWordClass.Type.I64),Map.of());
                 registerPlatform(this,"Sqrt",MethodHandles.publicLookup().findStatic(Math.class,"sqrt",
-                                 MethodType.methodType(double.class,double.class)),f64,AirWordClass.Type.F64,
+                                 MethodType.methodType(double.class,double.class)),
+                                 new Parameter(f64,null,0),AirWordClass.Type.F64,
                                  List.of(new Parameter(f64,null,0)),List.of(AirWordClass.Type.F64),Map.of());
-                registerGraphics(this,i64,f64);
+
             } catch(ReflectiveOperationException e) {throw e;}
             catch(Throwable failure) {throw new IllegalStateException("Could not register managed HolyC platform math",failure);}
         }
@@ -117,7 +118,7 @@ public final class PromptHost {
 
     /** A managed descriptor and an exact typed method constitute a binding.
      * No native symbol lookup or host address can be supplied by HolyC source. */
-    private static void registerPlatform(Session s,String name,MethodHandle target,long returnRaw,
+    private static void registerPlatform(Session s,String name,MethodHandle target,Parameter returnType,
                                          AirWordClass.Type result,List<Parameter> params,
                                          List<AirWordClass.Type> arguments,Map<Integer,Long> defaults) {
         if(s.platformFunctions.containsKey(name) || s.platformFunctions.size()>=32 ||
@@ -129,8 +130,26 @@ public final class PromptHost {
         if(!signature.equals(target.type()))
             throw new IllegalArgumentException("Wrong managed target descriptor for "+name);
         var prototype=new AirWordClass.Function(name,params.size(),0,List.of(),List.of(),result,arguments,List.of());
-        s.platformFunctions.put(name,new Definition(prototype,target,returnRaw,params,defaults));
+        s.platformFunctions.put(name,new Definition(prototype,target,returnType,params,defaults));
     }
+
+    private static void registerKernelContext(Session s) throws Throwable {
+        try {
+            Class.forName("HolyCKernelTypes",false,s.guest.getClassLoader());
+        } catch(ClassNotFoundException noKernelTypes) {
+            return;
+        }
+        var lookup=MethodHandles.lookup();
+        var result=MethodType.methodType(long.class);
+        long pointer=(long)s.typeInfo.invokeExact(0L,20L);
+        registerPlatform(s,"Fs",lookup.findStatic(PromptHost.class,"currentTask",result),
+                         new Parameter(pointer,"CTask",1),AirWordClass.Type.I64,List.of(),List.of(),Map.of());
+        registerPlatform(s,"Gs",lookup.findStatic(PromptHost.class,"currentCpu",result),
+                         new Parameter(pointer,"CCPU",1),AirWordClass.Type.I64,List.of(),List.of(),Map.of());
+    }
+
+    private static long currentTask() { return TaskContext.load(0,FS); }
+    private static long currentCpu() { return TaskContext.load(1,0xf8); }
 
     private static void registerGraphics(Session s,long i64,long f64) throws Throwable {
         Class<?> raster;
@@ -148,7 +167,7 @@ public final class PromptHost {
         var fp=AirWordClass.Type.F64;
         var integer=new Parameter(i64,null,0);
         var real=new Parameter(f64,null,0);
-        registerPlatform(s,"GrCircle",method,bool,word,
+        registerPlatform(s,"GrCircle",method,new Parameter(bool,null,0),word,
             List.of(new Parameter(pointer,"CDC",1),integer,integer,integer,integer,real,real),
             List.of(word,word,word,word,word,fp,fp),
             Map.of(0,0L,4,1L,5,0L,6,Double.doubleToRawLongBits(2*Math.PI)));
@@ -419,6 +438,11 @@ public final class PromptHost {
     }
 
     private static void bindDefinitions(Session s) throws Throwable {
+        if(s.externalRecordNames.contains("CTask") && !s.platformFunctions.containsKey("Fs")) {
+            long i64=(long)s.typeInfo.invokeExact(0L,19L), f64=(long)s.typeInfo.invokeExact(0L,18L);
+            registerKernelContext(s);
+            registerGraphics(s,i64,f64);
+        }
         bindRecords(s);
         var bind=method(s.guest,"PromptBindSymbol",void.class,5);
         long slot=1;
@@ -429,7 +453,7 @@ public final class PromptHost {
             if(signature==0) throw new OutOfMemoryError("HolyC prompt function signature");
             try {
                 var layout=s.heap.allocation(signature);
-                layout.setAtIndex(LONG,0,definition.returnRaw());
+                layout.setAtIndex(LONG,0,resolveType(s,definition.returnType()));
                 for(int i=0;i<params.size();i++) {
                     layout.setAtIndex(LONG,3L*i+1,resolveType(s,params.get(i)));
                     Long defaultBits=definition.defaults().get(i);
@@ -547,7 +571,7 @@ public final class PromptHost {
         }
         var handle=emit(s,body);
         s.records.putAll(newRecords);
-        s.definitions.put(name,new Definition(prototype,handle,returnRaw,List.copyOf(parameters),Map.of()));
+        s.definitions.put(name,new Definition(prototype,handle,new Parameter(returnRaw,null,0),List.copyOf(parameters),Map.of()));
     }
 
     /** UserTaskCont still owns the queue insertion/removal and repeat decision.

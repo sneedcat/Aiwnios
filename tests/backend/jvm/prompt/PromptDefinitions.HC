@@ -31,7 +31,7 @@ U0 PromptBindSymbol(CCmpCtrl *cc,U8 *name,I64 slot,I64 nargs,I64 floats)
   fn=PrsFunNew;
   fn->str=StrNew(name);
   fn->exe_addr=slot;
-  fn->return_class=cmp.internal_types[*signature-RT_I0];
+  fn->return_class=*signature;
   fn->arg_cnt=fn->member_cnt=nargs;
   for(n=0;n<nargs;n++) {
     arg=MemberLstNew(REG_UNDEF);

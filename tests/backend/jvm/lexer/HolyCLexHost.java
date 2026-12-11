@@ -19,7 +19,7 @@ public final class HolyCLexHost {
     private static long scratchBytes;
     private static long cmpStorage, zeroStorage;
 
-    private static MethodHandle method(Class<?> cls, String name, Class<?> ret, int arity)
+    static MethodHandle method(Class<?> cls, String name, Class<?> ret, int arity)
         throws ReflectiveOperationException {
         Class<?>[] params = new Class<?>[arity];
         java.util.Arrays.fill(params, long.class);
@@ -56,33 +56,46 @@ public final class HolyCLexHost {
         MemorySegment.copy(MemorySegment.ofArray(src), 0, heap.allocation(p), 0, src.length);
         return p;
     }
+    static long prepare(Class<?> cls, DataHeap data, byte[] source) throws Throwable {
+        if(source.length>4*1024*1024) throw new IllegalArgumentException("source exceeds 4 MiB");
+        lex=method(cls,"LexWithScratch",long.class,3);
+        MethodHandle size=method(cls,"LexSize",long.class,1);
+        heap=data;
+        for(String name : new String[]{"alpha_numeric","hex_numeric","dec_numeric","non_eol","non_eol_white_space","printable"}) {
+            try(var in=cls.getResourceAsStream("/lex-tables/"+name+".bin")) {
+                if(in==null) throw new IllegalStateException("missing bitmap: "+name);
+                byte[] bits=in.readAllBytes();
+                if(bits.length!=64) throw new IllegalArgumentException("bad bitmap: "+name);
+                tables.put(name,bytes(bits,0));
+            }
+        }
+        long cc=DataHeap.calloc((long)size.invokeExact(0L),0);
+        long file=DataHeap.calloc((long)size.invokeExact(1L),0);
+        cmpStorage=DataHeap.calloc((long)size.invokeExact(2L),0);
+        scratchBytes=(long)size.invokeExact(3L);
+        zeroStorage=DataHeap.calloc(4,0);
+        method(cls,"CmpFillTables",void.class,0).invokeExact();
+        method(cls,"LexPrepare",void.class,4).invokeExact(cc,file,bytes(source,1),0L);
+        return cc;
+    }
+
+    static void clear() {
+        heap=null;
+        lex=null;
+        tables.clear();
+        scratchBytes=cmpStorage=zeroStorage=0;
+    }
+
     public static void main(String[] args) throws Throwable {
         if(args.length!=1) throw new IllegalArgumentException("expected a HolyC source file");
         byte[] source=Files.readAllBytes(Path.of(args[0]));
-        if(source.length>4*1024*1024) throw new IllegalArgumentException("source exceeds 4 MiB");
         Class<?> cls=Class.forName("HolyCLex");
-        lex=method(cls,"LexWithScratch",long.class,3);
-        MethodHandle size=method(cls,"LexSize",long.class,1), value=method(cls,"LexValue",long.class,1),
+        MethodHandle value=method(cls,"LexValue",long.class,1),
             len=method(cls,"LexLength",long.class,1), text=method(cls,"LexText",long.class,1),
             line=method(cls,"LexLine",long.class,1);
         try(var data=new DataHeap(32L<<20); var scope=data.enter(data.registerHeap());
             var strings=GuestStrings.enter(data); var module=strings.registerModule(cls)) {
-            heap=data;
-            for(String name : new String[]{"alpha_numeric","hex_numeric","dec_numeric","non_eol","non_eol_white_space","printable"}) {
-                try(var in=cls.getResourceAsStream("/lex-tables/"+name+".bin")) {
-                    if(in==null) throw new IllegalStateException("missing bitmap: "+name);
-                    byte[] bits=in.readAllBytes();
-                    if(bits.length!=64) throw new IllegalArgumentException("bad bitmap: "+name);
-                    tables.put(name,bytes(bits,0));
-                }
-            }
-            long cc=DataHeap.calloc((long)size.invokeExact(0L),0);
-            long file=DataHeap.calloc((long)size.invokeExact(1L),0);
-            cmpStorage=DataHeap.calloc((long)size.invokeExact(2L),0);
-            scratchBytes=(long)size.invokeExact(3L);
-            zeroStorage=DataHeap.calloc(4,0);
-            method(cls,"CmpFillTables",void.class,0).invokeExact();
-            method(cls,"LexPrepare",void.class,4).invokeExact(cc,file,bytes(source,1),0L);
+            long cc=prepare(cls,data,source);
             long token;
             do {
                 token=Lex(cc);
@@ -96,6 +109,6 @@ public final class HolyCLexHost {
                 }
                 System.out.println(row);
             } while(token!=0);
-        } finally {heap=null; tables.clear(); cmpStorage=zeroStorage=0;}
+        } finally {clear();}
     }
 }

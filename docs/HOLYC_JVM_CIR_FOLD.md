@@ -26,3 +26,5 @@ python3 tests/backend/jvm/fold/probe.py /path/to/aiwnios /path/to/boot \
 As with the lexer probe, the emitted class uses trusted AIR Unsafe guest
 memory. The Java helper supplies allocation, bounded byte copy, and fixture
 loading, not a second folding implementation.
+
+For live source expressions, see the [combined lexer/parser/folder probe](HOLYC_JVM_EXPRESSIONS.md).

@@ -40,3 +40,5 @@ are live guest data; Java does not implement a replacement tokenizer.
 Beyond this checkpoint, a source-to-class compiler still needs the HCRT
 parser's symbol/type environment, parsing and CIR construction, plus the
 `__HC_*` compiler/CIR-to-AIR services and a JVM-hosted emitter or equivalent.
+
+The independent [CIR-fold probe](HOLYC_JVM_CIR_FOLD.md) runs the original HCRT folder on the JVM, using CIR operations captured separately from the native parser.

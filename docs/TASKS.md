@@ -120,3 +120,5 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 - [x] Run actual HCRT record 615 on the JVM against the same boot task and counters created by earlier records.
 
 - [x] Differentially tokenize live plain HolyC source with the original lexer on a JVM; see [HOLYC_JVM_LEXER.md](HOLYC_JVM_LEXER.md).
+
+- [x] Differentially run original HolyC CIR arena and constant folder on JVM; see [HOLYC_JVM_CIR_FOLD.md](HOLYC_JVM_CIR_FOLD.md).

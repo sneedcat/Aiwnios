@@ -154,6 +154,33 @@ def function_capabilities(binary,native,env,argv,options):
         raise ValueError(f'Guest code token must retire at session EOF: {retired.stdout!r} {retired.stderr!r}')
 
 
+def file_attachments(binary,native,env,argv,options):
+    # Actual DolDoc CDocBin headers and embedded bytes, with a NUL within
+    # one value and an attachment larger than the old 64 KiB literal budget.
+    source=(b'U8 *Assets[2]={$IB,"<1>",BI=1$,$IB,"<2>",BI=2$};\n'
+            b'I64 ReadAsset(){return Assets[0][0]+Assets[0][2]*10+Assets[1][73097]*100;}\n\0')
+    a=b'1\0e'
+    b=bytes(73097)+bytes([146])
+    source+=struct.pack('<IIII',1,0,len(a),1)+a+struct.pack('<IIII',2,0,len(b),1)+b
+    for dest in (native,options['cwd']): (dest/'Assets.HC').write_bytes(source)
+    (native/'AssetsOracle.HC').write_bytes(
+        b'#include "T:/Assets.HC"\n"registry attachment %d\\n",ReadAsset;\nExitAiwnios(0);\n')
+    reference=subprocess.run([binary,'-F','-dc','AssetsOracle.HC'],cwd=native,env=env,
+        stdin=subprocess.DEVNULL,capture_output=True,check=True,timeout=30)
+    if b'registry attachment 15659' not in reference.stdout.splitlines():
+        raise ValueError(f'Native HolyC attachment reference failed: {reference.stdout[-2000:]!r}')
+    (options['cwd']/'BadAssets.HC').write_bytes(source[:-1])
+    (options['cwd']/'MissingAssets.HC').write_bytes(source.replace(b'BI=2$',b'BI=3$'))
+    data=(b'#include "T:/Assets.HC";\nReadAsset;\n#include "T:/BadAssets.HC";\n'
+          b'#include "T:/MissingAssets.HC";\n21*2+9;\n')
+    result=subprocess.run([*argv,'--definitions'],input=data,timeout=30,**options_for_run(options))
+    want=(b'=15659\n>',b'Compiler: Invalid or duplicated DolDoc binary attachment',
+          b'Compiler: Missing DolDoc binary attachment 3',b'=51\n>',b'\nsession 2 2 51\ndefinitions 2\n')
+    if result.returncode or not all(marker in result.stdout for marker in want):
+        raise ValueError(f'Embedded DolDoc bytes or recovery differed: {result.stdout!r} {result.stderr!r}')
+    print('Native/JVM DolDoc binary literals matched, including embedded NUL and size above 64 KiB.')
+
+
 def registry_commands(binary,native,env,argv,options):
     cases=[
         ('RegDft("JvmRegistry/Score","F64 RegistryScore=8.5;\\n");',0),
@@ -520,6 +547,7 @@ def run(binary,boot,jdk,air,out):
     compound_division(binary,native,env,argv,options)
     literal_storage(binary,native,env,argv,options)
     registry_commands(binary,native,env,argv,options)
+    file_attachments(binary,native,env,argv,options)
     function_capabilities(binary,native,env,argv,options)
     includes(binary,native,env,argv,options)
     large_includes(binary,native,env,argv,options)

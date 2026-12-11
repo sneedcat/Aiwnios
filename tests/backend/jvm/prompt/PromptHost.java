@@ -64,6 +64,7 @@ public final class PromptHost {
         long voidType;
         final LinkedHashMap<String,Global> globals=new LinkedHashMap<>();
         final LinkedHashMap<String,RecordType> records=new LinkedHashMap<>();
+        final Map<Long,Map<Integer,Attachment>> sourceAttachments=new LinkedHashMap<>();
         Set<String> externalRecordNames=Set.of();
         Global pendingGlobal;
         long initializedElements;
@@ -141,7 +142,7 @@ public final class PromptHost {
     /** Copy real compiler literal bytes into storage owned by this prompt.
      * Successful functions can retain them after the parser heap is retired. */
     private static final class LiveOperands implements CirLoopLowering.SourceOperands,AutoCloseable {
-        private static final long MAX_LITERAL=64*1024L, MAX_SESSION_LITERAL_BYTES=16*1024*1024L;
+        private static final long MAX_LITERAL=1024*1024L, MAX_SESSION_LITERAL_BYTES=16*1024*1024L;
         private final Session session;
         private final List<Definition> definitions;
         private final ArrayList<Long> pending=new ArrayList<>();
@@ -439,6 +440,72 @@ public final class PromptHost {
         output(s,rendered);
     }
 
+    private record Attachment(int end,byte[] bytes) {}
+    private static final java.util.regex.Pattern INSERT_BIN=java.util.regex.Pattern.compile(
+        "\\$IB(?:[ \t]*,[ \t]*\"[^\"\\r\\n]*\")?[ \t]*,[ \t]*BI[ \t]*=[ \t]*([0-9]{1,10})[ \t]*\\$",
+        java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** A source DolDoc stores raw binary bins after its first NUL. Their
+     * serialized interval is CDocBin.start..end: four little-endian U32
+     * words, followed by size bytes. Source text is never rewritten. */
+    private static Map<Integer,Attachment> sourceAttachments(byte[] source,int text) {
+        var tags=INSERT_BIN.matcher(new String(source,0,text,StandardCharsets.ISO_8859_1));
+        if(!tags.find()) return Map.of();
+        if(text==source.length) throw new SourceFailure("Missing DolDoc binary attachment table");
+        var data=java.nio.ByteBuffer.wrap(source,text+1,source.length-text-1)
+            .slice().order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        var bins=new LinkedHashMap<Integer,byte[]>();
+        while(data.hasRemaining()) {
+            if(data.remaining()<16 || bins.size()>=4096)
+                throw new SourceFailure("Invalid DolDoc binary attachment header");
+            int number=data.getInt();
+            data.getInt(); // flags
+            int size=data.getInt();
+            data.getInt(); // use count
+            if(number==0 || size<0 || size>LiveOperands.MAX_LITERAL || size>data.remaining() || bins.containsKey(number))
+                throw new SourceFailure("Invalid or duplicated DolDoc binary attachment");
+            var bytes=new byte[size];
+            data.get(bytes);
+            bins.put(number,bytes);
+        }
+        var references=new LinkedHashMap<Integer,Attachment>();
+        do {
+            int number;
+            try {number=Integer.parseUnsignedInt(tags.group(1));}
+            catch(NumberFormatException invalid) {throw new SourceFailure("Invalid DolDoc binary attachment number");}
+            var bytes=bins.get(number);
+            if(bytes==null) throw new SourceFailure("Missing DolDoc binary attachment "+Integer.toUnsignedString(number));
+            references.put(tags.start(),new Attachment(tags.end(),bytes));
+        } while(tags.find());
+        return references;
+    }
+
+    /** Return the actual guest token payload when the original lexer is
+     * positioned on a validated binary tag in its current source buffer. */
+    public static long attachmentToken(long cc,long buffer,long cursor,long out) {
+        Session s=ACTIVE.get();
+        if(s==null || s.cc!=cc) return 0;
+        var source=s.sourceAttachments.get(buffer);
+        long offset=cursor-buffer;
+        if(source==null || offset<0 || offset>Integer.MAX_VALUE) return 0;
+        var attachment=source.get((int)offset);
+        if(attachment==null) return 0;
+        int size=attachment.bytes().length;
+        long payload=DataHeap.calloc(size+1L,0);
+        if(payload==0) throw new OutOfMemoryError("HolyC binary attachment token");
+        var packet=s.heap.allocation(out);
+        MemorySegment.copy(MemorySegment.ofArray(attachment.bytes()),0,s.heap.allocation(payload),0,size);
+        packet.setAtIndex(LONG,0,payload);
+        packet.setAtIndex(LONG,1,size);
+        packet.setAtIndex(LONG,2,buffer+attachment.end());
+        return 1;
+    }
+
+    public static void forgetAttachments(long buffer) {
+        Session s=ACTIVE.get();
+        if(s!=null) s.sourceAttachments.remove(buffer);
+    }
+
     public static void readInclude(long cc,long filename,long parent) throws Throwable {
         Session s=current();
         if(s.cc!=cc) throw new IllegalStateException("File inclusion from another compiler context");
@@ -452,6 +519,9 @@ public final class PromptHost {
             throw new SourceFailure(rejected.getMessage());
         }
         byte[] source=file.content();
+        int text=0;
+        while(text<source.length && source[text]!=0) text++;
+        var attachments=sourceAttachments(source,text);
         long bytes=DataHeap.calloc(source.length+1L,0);
         if(bytes==0) throw new OutOfMemoryError("HolyC include buffer");
         long includeName=0;
@@ -459,9 +529,8 @@ public final class PromptHost {
             MemorySegment.copy(MemorySegment.ofArray(source),0,s.heap.allocation(bytes),0,source.length);
             includeName=allocateString(s,file.name());
             method(s.lexer,"LexIncludeStr",void.class,4).invokeExact(cc,includeName,bytes,1L);
+            if(!attachments.isEmpty()) s.sourceAttachments.put(bytes,attachments);
             s.sourceBytes+=source.length;
-            int text=0;
-            while(text<source.length && source[text]!=0) text++;
             s.sourceTextBytes+=text;
             LoopHost.mountedSourceBudget(s.sourceTextBytes);
         } catch(Throwable failure) {
@@ -851,6 +920,7 @@ public final class PromptHost {
             DataHeap.free(s.pendingGlobal.address());
             s.pendingGlobal=null;
         }
+        s.sourceAttachments.clear();
         LoopHost.clearCompiler();
         try {
             if(s.compilerScope!=null) s.compilerScope.close();

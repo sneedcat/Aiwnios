@@ -36,11 +36,31 @@ def build(work, binary, boot, jdk, bindings=None):
     source=work/'LexUnit.HC'
     source_files = bindings and "JvmReadInclude" in bindings
     front = helpers = b""
+    get_char=lex[lex.index(b'I64 LexGetChar('):lex.index(b'U8 *LexFirstRem(')]
     implementation = lex[lex.index(b'I64 LexInStr('):]
     if source_files:
         lib = (ROOT / 'Src/LexLib.HC').read_bytes()
         hashes = (ROOT / 'Src/KHashB.HC').read_bytes()
-        front = b'#define LEX_JVM_SOURCE_FILES 1\nextern U0 JvmReadInclude(CCmpCtrl *,U8 *,U8 *);\n'
+        front = (b'#define LEX_JVM_SOURCE_FILES 1\nextern U0 JvmReadInclude(CCmpCtrl *,U8 *,U8 *);\n'
+                 b'extern Bool JvmLexAttachment(CCmpCtrl *,U8 *,U8 *,I64 *);\n'
+                 b'extern U0 JvmLexForget(U8 *);\n')
+        marker=b"  if (!use_last && !(cc->opts&OPTF_ECHO)) {"
+        if get_char.count(marker)!=1: raise ValueError("Original lexer fast path changed")
+        get_char=get_char.replace(marker,b"""  if (!use_last && !(cc->flags&CCF_IN_QUOTES) &&
+      cc->cur_buf_ptr && *cc->cur_buf_ptr=='$$') {
+    I64 *asset=CAlloc(3*sizeof(I64));
+    if (JvmLexAttachment(cc,cc->lex_include_stk->buf,cc->cur_buf_ptr,asset)) {
+      Free(cc->cur_str);
+      cc->cur_str=asset[0];
+      cc->cur_str_len=asset[1];
+      cc->cur_buf_ptr=asset[2];
+      cc->last_U16=TK_INS_BIN;
+      Free(asset);
+      goto lgc_done;
+    }
+    Free(asset);
+  }
+"""+marker)
         start = implementation.index(b'    fbuf=ExtDft(cc->cur_str,"HC.Z");')
         end = implementation.index(b'\n\t    break;', start)
         implementation = (implementation[:start] +
@@ -48,6 +68,7 @@ def build(work, binary, boot, jdk, bindings=None):
             implementation[end:])
         stack = lex[lex.index(b'CLexFile *LexFilePush('):lex.index(b'CCmpCtrl *CmpCtrlNew(')]
         stack = stack.replace(b'DocDel(tmpf->doc);',b'LexExcept(cc,"DolDoc source frames are not bound");')
+        stack = stack.replace(b'Free(tmpf->buf);;',b'{JvmLexForget(tmpf->buf); Free(tmpf->buf);}')
         push = lex[lex.index(b'U0 LexIncludeStr('):lex.index(b'CDoc *LexDocRead(')]
         push = push.replace(b'  LexBackupLastChar(cc);',
             b'  if (cc->lex_include_stk->depth>=32) LexExcept(cc,"Include or macro nesting exceeds 32");\n  LexBackupLastChar(cc);')
@@ -67,7 +88,7 @@ def build(work, binary, boot, jdk, bindings=None):
         b'extern U8 *LexIncludeFileName(CCmpCtrl *cc,U8 *fbuf);\n'
         b'extern Bool LexSkipIfBody(CCmpCtrl *cc,I64 j,Bool break_on_else);\n'
         +front+helpers
-        +lex[lex.index(b'I64 LexGetChar('):lex.index(b'U8 *LexFirstRem(')]
+        +get_char
         +implementation
         +chars[chars.index(b'U64 ToUpper('):chars.index(b'U8 *LstSub(')]
         +init[init.index(b'U0 CmpFillTables('):init.index(b'//From AsmInit.HC')]
@@ -96,7 +117,7 @@ def build(work, binary, boot, jdk, bindings=None):
     stub=work/'LexUnavailable.java'
     stub.write_text('\n'.join(stubs)+'\n')
     if bindings:
-        if not bindings.keys() <= UNAVAILABLE.keys() | {'LexExcept','JvmReadInclude','JvmLexSourceLink','PrsClassNew','MemberAdd','MemberLstNew'}:
+        if not bindings.keys() <= UNAVAILABLE.keys() | {'LexExcept','JvmReadInclude','JvmLexSourceLink','JvmLexAttachment','JvmLexForget','PrsClassNew','MemberAdd','MemberLstNew'}:
             raise ValueError('only unavailable lexer services and diagnostic hook may be rebound')
         imports.update(bindings)
     if source_files:

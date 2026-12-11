@@ -4,6 +4,7 @@
 //  your backend again when you port to another arch
 //
 #ifdef IMPORT_AIWNIOS_SYMS
+import I64 CL_AirOwnsOptimizations(I64 is_aot);
 import U0 __HC_SetAOTRelocBeforeRIP(U8 *,I64); //See aiwn.h(TAKES number of bytes before current RIP the symbol is located at)
 import U8 *__HC_CmpCtrlDel(U8 *);
 import U0 __HC_ICSetLine(U8*,I64);
@@ -37,6 +38,7 @@ extern U8 *__HC_CodeMiscLabelNew(U8*,U8**);
 extern U8 *__HC_CmpCtrlNew();
 extern U8 *__HC_CodeCtrlPush(U8*);
 extern U0 __HC_CodeCtrlPop(U8*);
+extern I64 CL_AirOwnsOptimizations(I64 is_aot);
 extern U8 *__HC_Compile(U8*,I64 *sz=NULL,U8 **dbg_info=NULL,CHeapCtrl *c);
 extern I64 CL_AotAsmRelocCount();
 extern U0 CL_AotAsmRelocAt(I64 i,U8 **site,U8 **name,I64 *offset,I64 *type);
@@ -199,9 +201,8 @@ I64 VarFRegToReg(I64 r)  {
 }
 
 #endif
-//
-// Replaces IC_CALL_INDIRECT(IC_ADDR_IMPORT) with Short jumps if not import
-//
+// Record a local AOT symbol's short relocation kind and original addend.
+// AIR chooses the actual instruction; this preserves the loader contract.
 U0 AiwniosMakeShortJmps(CCmpCtrl *cc,U8 *cc2) {
   CIRNode *head=cc->coc.coc_ir_head,*cur;
   CCodeMisc *misc,*lbl;
@@ -404,7 +405,6 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info=NULL,Bool byte_
   U8 *new;
   CCodeMisc *misc,**table;
   CMemberLst *mlst,*mlst2;
-  COptMemberVar *mv=NULL;
   CHashImport *h;
   CAOTImportExport *tmpaie;
   CAOTAbsAddr *tmpabs;
@@ -421,6 +421,7 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info=NULL,Bool byte_
   U8 name[STR_LEN],name2[STR_LEN];
   U8 *name_ptr=name,*name2_ptr=name2;
   Bool force_segment=FALSE;
+  Bool air_owns_opt=CL_AirOwnsOptimizations(!!(cc->flags&CCF_AOT_COMPILE));
   I64 statics_sz=0;
   stat_nam=cc->aiwn_stat_nam;
   //Code contexts share one CIRArray per CCmpCtrl: restrict order[] to the
@@ -433,7 +434,9 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info=NULL,Bool byte_
     if(cur->type==IC_LABEL&&cur->ic_dim)
       AiwnAsmBlobAdd(cur->ic_dim(CAiwniosAOTBlob *));
   }
-//Turn all IC_IMM_I64s that are used as F64's to IC_IMM_I64
+  // Preserve the legacy literal rewrite only for backends that need it.
+  // AIR lowers typed integer-to-float conversion itself.
+  if(!air_owns_opt)
   for(oi=arr->n_order-1;oi>=1;oi--) {
     cur=arr->node[arr->order[oi]];
     if(cur->ic_class&&cur->type!=IC_HOLYC_TYPECAST) {
@@ -554,15 +557,9 @@ skip_convert:;
     info[0]->min_line=cc->min_line;
     info[0]->max_line=cc->max_line;
   }
-  //
-  // Step 1,do register allocation stuff by counting the occuraces of IC_FRAME,and making
-  //  sure arent getting the address of said location
-  //
+  // Assign declared frame homes and preserve explicit register bindings.
+  // This is ABI/debug metadata, not automatic register allocation.
   if(cc->htc.fun) {
-  // Keep named hardware register locals (reg R15): the Rust backend pins
-  // them to Cranelift's pinned register with no save/restore, matching the
-  // TempleOS -ffixed-r15 semantics.  Unnamed `reg` and address-taken locals
-  // still use ordinary SSA/frame slots.
   mlst=cc->htc.fun->member_lst_and_root;
   while(mlst) {
     if(!(0<=mlst->reg<REG_NONE))
@@ -574,12 +571,7 @@ skip_convert:;
     if(cc->htc.fun->flags&(1<<Ff_DOT_DOT_DOT)) {
       member_cnt+=2;
     }
-    mv=CAlloc(member_cnt*sizeof(COptMemberVar));
     foff_lookup=CAlloc(member_cnt*sizeof I64);
-    for(idx=0;idx!=member_cnt;idx++) {
-      mv[idx].m=mlst;
-      mlst=mlst->next;
-    }
     
     //In FunRep,the function is assumes to store registers somewhere
     //So i "store" them at the start of the function
@@ -592,15 +584,15 @@ skip_convert:;
 #else
     foff=0;
 #endif
-    for(idx=0;idx!=member_cnt;idx++) {
-      if(mv[idx].m->reg!=REG_NONE) {
-        mv[idx].m->offset=foff;
+    for(mlst=cc->htc.fun->member_lst_and_root;mlst;mlst=mlst->next) {
+      if(mlst->reg!=REG_NONE) {
+        mlst->offset=foff;
         foff+=8;
       }
     }
-    //Assign offsets
-    for(idx=0;idx!=member_cnt;idx++) {
-      mlst=mv[idx].m;
+    // Assign offsets and retain the old offsets for CIR frame references.
+    mlst=cc->htc.fun->member_lst_and_root;
+    for(idx=0;idx!=member_cnt;idx++,mlst=mlst->next) {
 //If spilled(to stack REG_NONE) reuse location  for same vairable
       if(mlst->reg==REG_NONE&&StrOcc(mlst->str,'.')) {
 	StrScan(mlst->str,"%s.",&name_ptr);
@@ -681,22 +673,12 @@ found_offset:;;
       }
   }
   Free(foff_lookup);
-  
-  Free(mv);
-  //
-  // Step 4,OptClassFwd the ic_class'es to reduce to I64 to I64i's etc
-  //
-  // Classes with base type's need to be OptClassFwd'ed to reduce down to thier base type,otherwise
-  //   it is probably an RT_I64
+
+  // Resolve forwarded types and copy the C-contract RT_* in one walk.
   for(oi=1;oi<arr->n_order;oi++) {
     cur=arr->node[arr->order[oi]];
     if(cur->ic_class)
       cur->ic_class=OptClassFwd(cur->ic_class);
-  }
-  // CHashClass.raw_type already holds the C-contract RT_* value: copy it
-  // straight into node->raw, no translation table.
-  for(oi=1;oi<arr->n_order;oi++) {
-    cur=arr->node[arr->order[oi]];
     if(cur->type==HC_C_BASE_PTR) {
       // Finalize the frame-slot raw type here, where the execution successor
       // is known: address-of and pointer slots are generic pointers.
@@ -704,8 +686,6 @@ found_offset:;;
       CHashClass *fc=cur->ic_class;
       if(oi+1<arr->n_order)
         aft=arr->node[arr->order[oi+1]];
-      if(fc)
-        fc=OptClassFwd(fc);
       if(aft&&aft->type==IC_ADDR)
         cur->raw=RT_PTR;
       else if(fc&&fc->ptr_stars_cnt)

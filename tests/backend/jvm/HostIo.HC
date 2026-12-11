@@ -20,3 +20,16 @@ I64 HostIoFrame() {
     Free(data);
     return size;
 }
+
+I64 HostIoTerminal() {
+    U8 *line=CmdLineGetStr("T:/> "),*empty,*eof;
+    if (!line || line[0]!='2' || line[1]!='+' || line[2]!='2' || line[3]!=';' || line[4]) return -1;
+    Free(line);
+    empty=CmdLineGetStr("T:/> ");
+    if (!empty || *empty) return -2;
+    Free(empty);
+    eof=CmdLineGetStr("T:/> ");
+    if (!eof || *eof) return -3;
+    Free(eof);
+    return 3;
+}

@@ -2,7 +2,10 @@ package aiwnios.runtime;
 
 import air.runtime.ModuleBlobs;
 import air.runtime.NativeMemory;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.lang.foreign.MemorySegment;
@@ -77,6 +80,7 @@ public final class GuestHostIO implements AutoCloseable {
     private final Map<Character,Drive> drives = new HashMap<>();
     private final Map<Long,Descriptor> files = new HashMap<>();
     private final List<Class<?>> modules = new ArrayList<>();
+    private final InputStream terminal;
     private final OutputStream console;
     private final Clock wall;
     private final LongSupplier nanoTime;
@@ -89,6 +93,16 @@ public final class GuestHostIO implements AutoCloseable {
     }
 
     public GuestHostIO(OutputStream console, Clock wall, LongSupplier nanoTime) {
+        this(InputStream.nullInputStream(),console,wall,nanoTime);
+    }
+
+    /** The embedding program owns both streams. No standard input is opened implicitly. */
+    public GuestHostIO(InputStream terminal, OutputStream console) {
+        this(terminal,console,Clock.systemUTC(),System::nanoTime);
+    }
+
+    private GuestHostIO(InputStream terminal, OutputStream console, Clock wall, LongSupplier nanoTime) {
+        this.terminal = new BufferedInputStream(Objects.requireNonNull(terminal));
         this.console = Objects.requireNonNull(console);
         this.wall = Objects.requireNonNull(wall);
         this.nanoTime = Objects.requireNonNull(nanoTime);
@@ -312,6 +326,31 @@ public final class GuestHostIO implements AutoCloseable {
             try { task.host.console.write(text); task.host.console.flush(); }
             catch (IOException failure) { throw new UncheckedIOException(failure); }
         }
+    }
+
+    /** The same NUL-terminated guest-heap ownership contract as native CmdLineGetStr. */
+    public static long cmdLineGetStr(long prompt) {
+        Task t=active();
+        byte[] line;
+        synchronized (t.host.terminal) {
+            if(prompt!=0) putS(prompt);
+            var buffer=new ByteArrayOutputStream();
+            try {
+                for(int ch;(ch=t.host.terminal.read())>=0 && ch!='\n';) {
+                    if(buffer.size()==CSTRING_LIMIT-1)
+                        throw new IOException("HolyC terminal line exceeds size limit");
+                    if(ch==0) throw new IOException("NUL in HolyC terminal input");
+                    buffer.write(ch);
+                }
+            } catch(IOException failure) { throw new UncheckedIOException(failure); }
+            line=buffer.toByteArray();
+        }
+        int count=line.length;
+        if(count>0 && line[count-1]=='\r') count--;
+        long result=DataHeap.calloc(count+1L,0);
+        if(result==0) throw new OutOfMemoryError("HolyC terminal line");
+        MemorySegment.copy(MemorySegment.ofArray(line),0,t.heap.allocation(result),0,count);
+        return result;
     }
 
     public static void setDrive(long name) {

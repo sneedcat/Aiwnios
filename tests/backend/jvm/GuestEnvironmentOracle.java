@@ -1,5 +1,6 @@
 package aiwnios.runtime;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
@@ -21,7 +22,7 @@ public final class GuestEnvironmentOracle {
         Path root=Path.of(args[0]);
         Files.writeString(root.resolve("payload.bin"),"AIR");
         var tty=new ByteArrayOutputStream();
-        try(var heap=new DataHeap(4L<<20); var env=new GuestEnvironment(heap,tty,32)) {
+        try(var heap=new DataHeap(4L<<20); var env=new GuestEnvironment(heap,new ByteArrayInputStream("2+2;\r\n\n".getBytes(StandardCharsets.UTF_8)),tty,32)) {
             env.io().mount('T',root,true);
             long handle=heap.registerHeap();
             var task=env.io().newTask(heap,'T');
@@ -30,6 +31,8 @@ public final class GuestEnvironmentOracle {
             try(var scope=heap.enter(handle); var platform=env.enter(task)) {
                 equal((long)guest.getMethod("HostIoFrame").invoke(null),3L);
                 equal(tty.toString(StandardCharsets.UTF_8),"OK\n");
+                equal((long)guest.getMethod("HostIoTerminal").invoke(null),3L);
+                equal(tty.toString(StandardCharsets.UTF_8),"OK\nT:/> T:/> T:/> ");
                 invoke(env,"DrawWindowNew",J0);
                 invoke(env,"__GrPaletteColorSet",J2,1,0xffff00000000L);
                 long pixel=DataHeap.calloc(1,0);

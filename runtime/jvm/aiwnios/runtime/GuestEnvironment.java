@@ -1,5 +1,6 @@
 package aiwnios.runtime;
 
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -20,8 +21,12 @@ public final class GuestEnvironment implements AutoCloseable {
     private final ProgramLinker.Publication platform;
 
     public GuestEnvironment(DataHeap memory,OutputStream console,int inputCapacity) {
+        this(memory,InputStream.nullInputStream(),console,inputCapacity);
+    }
+
+    public GuestEnvironment(DataHeap memory,InputStream terminal,OutputStream console,int inputCapacity) {
         Objects.requireNonNull(memory);
-        io=new GuestHostIO(console);
+        io=new GuestHostIO(terminal,console);
         display=new GuestDisplay(memory,inputCapacity);
         linker=new ProgramLinker();
         try {
@@ -76,6 +81,7 @@ public final class GuestEnvironment implements AutoCloseable {
         Class<?> io=GuestHostIO.class,video=GuestDisplay.class;
         add(table,"PutS",io,"putS",1,false);
         add(table,"PutS2",io,"putS",1,false);
+        add(table,"CmdLineGetStr",io,"cmdLineGetStr",1,true);
         add(table,"DbgPutS",io,"putS",1,false);
         add(table,"__GetTicksHP",io,"ticksMicros",0,true);
         add(table,"__GetTicks",io,"ticksMillis",0,true);

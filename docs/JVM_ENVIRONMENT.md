@@ -43,3 +43,9 @@ those exposed to `VFs`; the guest's current drive and directory are updated
 along with that view. It neither probes physical drives nor emulates RedSea.
 The host I/O oracle now checks setup and directory switching through
 AIR-emitted HolyC against persistent and read-only mounts.
+
+For a terminal frontend, pass its input and output streams to the
+`GuestEnvironment` constructor. The `CmdLineGetStr` import prints the
+prompt to the provided output and returns a NUL-terminated guest-heap line
+like the native terminal import. The embedding program owns the streams.
+This import is a terminal transport, not a HolyC command interpreter.

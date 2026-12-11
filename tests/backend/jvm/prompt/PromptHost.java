@@ -937,7 +937,7 @@ public final class PromptHost {
             java.lang.invoke.MethodType.methodType(body.result()==AirWordClass.Type.F64 ? double.class : long.class,parameters));
     }
 
-    public static void installFunction(long cc,long nameAddress) throws Throwable {
+    public static void installFunction(long cc,long nameAddress,long floatTail) throws Throwable {
         Session s=current();
         if(s.cc!=cc) throw new IllegalStateException("Definition from another compiler context");
         functionSlot(nameAddress);
@@ -959,9 +959,20 @@ public final class PromptHost {
         long count=(long)s.count.invokeExact(cc);
         if((long)s.valid.invokeExact(cc,count)==0) throw new IllegalStateException("Invalid function CIR context");
         int frame=Math.toIntExact((long)signature.invokeExact(cc,4L));
-        var body=compileBody(s,name,nargs,locals,types,result,count,frame);
-        var prototype=new AirWordClass.Function(name,nargs,0,List.of(),List.of(),result,body.function().arguments(),List.of());
         boolean voidReturn=(long)signature.invokeExact(cc,5L)!=0;
+        if(floatTail!=0 && (!voidReturn || result!=AirWordClass.Type.I64))
+            throw new IllegalStateException("Non-void function with a U0 fallthrough");
+        var body=compileBody(s,name,nargs,locals,types,floatTail!=0?AirWordClass.Type.F64:result,count,frame);
+        var handle=body.handle();
+        if(floatTail!=0) {
+            // The final expression executes once as a real double. Both the
+            // direct import and the published code token still expose U0's
+            // word carrier, including negative zero and NaN payload bits.
+            var bits=MethodHandles.publicLookup().findStatic(Double.class,"doubleToRawLongBits",
+                MethodType.methodType(long.class,double.class));
+            handle=MethodHandles.filterReturnValue(handle,bits);
+        }
+        var prototype=new AirWordClass.Function(name,nargs,0,List.of(),List.of(),result,body.function().arguments(),List.of());
         long returnRaw=(long)s.typeInfo.invokeExact(0L,voidReturn?17L:result==AirWordClass.Type.F64?18L:19L);
         var parameters=new ArrayList<Parameter>();
         var newRecords=new LinkedHashMap<String,RecordType>();
@@ -979,11 +990,11 @@ public final class PromptHost {
         for(var arg:prototype.arguments()) carrier.append(arg==AirWordClass.Type.F64?'D':'J');
         carrier.append(':').append(result==AirWordClass.Type.F64?'D':'J');
         var publication=s.program.publish(new ProgramLinker.Definition("prompt.function."+id,
-            Map.of(symbol,new ProgramLinker.Code(body.handle(),carrier.toString())),Map.of()));
+            Map.of(symbol,new ProgramLinker.Code(handle,carrier.toString())),Map.of()));
         long token=publication.exportToken(symbol);
         s.code.add(publication);
         s.records.putAll(newRecords);
-        s.definitions.put(name,new Definition(prototype,body.handle(),new Parameter(returnRaw,null,0),
+        s.definitions.put(name,new Definition(prototype,handle,new Parameter(returnRaw,null,0),
                           List.copyOf(parameters),Map.of(),token));
     }
 

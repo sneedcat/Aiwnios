@@ -318,11 +318,33 @@ def void_functions(binary,native,env,argv,options):
         ('U0 SetImplicit(I64 n){SavedValue=n;}',None), ('U0 SetEmpty(){}',None),
         ('SetIt(42);',0), ('SavedValue;',42), ('SetImplicit(34);',34),
         ('SavedValue;',34), ('SetEmpty;',0),
-        ('U0 NoData;','error'), ('U0 NoFloat(){0.25;}','error'),
+        ('U0 NoData;','error'),
         ('I64 ReadAfter(I64 x){SetIt(x);return SavedValue;}',None), ('ReadAfter(93);',93),
     ]
     persistent_cases(binary,native,env,argv,options,'prompt-void-functions',cases,
-                     b'session 6 2 93\ndefinitions 5')
+                     b'session 6 1 93\ndefinitions 5')
+
+
+def floating_void_tail(binary,native,env,argv,options):
+    # Native PrsFun exposes the last expression through U0's word ABI.
+    # ExePutS2 returns a signed word even for -0.0, unlike a numeric conversion.
+    def word(value):
+        return struct.unpack('>q',struct.pack('>d',value))[0]
+    cases=[
+        ('F64 TailValue;',None),
+        ('U0 LiteralTail(){0.25;}',None), ('LiteralTail;',word(0.25)),
+        ('U0 SetTail(F64 n){TailValue=n;}',None), ('SetTail(-13.25);',word(-13.25)),
+        ('TailValue;',-13.25), ('SetTail(-0.0);',word(-0.0)),
+        ('U0 MathTail(F64 n){TailValue=n*2.5;}',None),
+        ('MathTail(7.5);',word(18.75)), ('TailValue;',18.75),
+        ('U0 CastTail(){TailValue=19;}',None), ('CastTail;',word(19.0)),
+        ('U0 BareReturn(){TailValue=6.75;return;}',None),
+        ('BareReturn;',0), ('TailValue;',6.75),
+        ('1+;','error'),
+        ('I64 LaterTail(){MathTail(3.);return TailValue;}',None), ('LaterTail;',7),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-floating-void-tail',cases,
+                     b'session 10 1 7\ndefinitions 7')
 
 
 def multidimensional_arrays(binary,native,env,argv,options):
@@ -584,6 +606,7 @@ def run(binary,boot,jdk,air,out):
     evaluated_arrays(binary,native,env,argv,options)
     multidimensional_arrays(binary,native,env,argv,options)
     void_functions(binary,native,env,argv,options)
+    floating_void_tail(binary,native,env,argv,options)
     pointer_parameters(binary,native,env,argv,options)
     platform_functions(binary,native,env,argv,options)
     kernel_floating_literals(binary,native,env,argv,options)

@@ -63,7 +63,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
   CMemberLst *arg;
   I64 i,slot,level=cc->stmt_lvl,extent,raw,ptr,width,rank,*signature;
   CArrayDim *axis;
-  Bool initialized,is_float,is_void,is_record;
+  Bool initialized,is_float,is_void,is_record,float_tail=FALSE;
   while(TRUE) {
     decl=CAlloc(sizeof(ManagedDeclScratch));
     decl->klass=saved_tmpc;
@@ -174,8 +174,9 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
       // return convention transports the last expression, or zero.
       if(cc->fun_last_exp) {
         type=AssignRawTypeToNode(cc,cc->ir->node[cc->fun_last_exp]);
-        if(type->raw_type==RT_F64)
-          LexExcept(cc,"A floating result on U0 fallthrough is not bound");
+        // Preserve the F64 expression until the JVM publication boundary.
+        // Native U0 returns its raw bits, not an integer conversion.
+        float_tail=type==cmp.internal_types[RT_F64-RT_I0];
         RPNAddNew(cc,IC_RET,0,type,FALSE);
       } else {
         RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0],FALSE);
@@ -183,7 +184,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
       }
     }
   }
-  PromptInstallFunction(cc,fn->str);
+  PromptInstallFunction(cc,fn->str,float_tail);
   COCPop(cc);
   CirOrderRebuild(cc,cc->coc.coc_ir_head);
   cc->htc.local_var_lst=cc->htc.fun=cc->fun_lex_file=NULL;

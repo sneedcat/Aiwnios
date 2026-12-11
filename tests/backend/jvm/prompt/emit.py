@@ -61,7 +61,7 @@ extern U0 PromptRelease(U8 *code);
 extern I64 PromptInvokeFloat(U8 *code);
 extern Bool PromptTry(CCmpCtrl *cc);
 extern I64 PromptFunctionSlot(U8 *name);
-extern U0 PromptInstallFunction(CCmpCtrl *cc,U8 *name);
+extern U0 PromptInstallFunction(CCmpCtrl *cc,U8 *name,Bool float_tail);
 extern I64 PromptAllocateGlobal(U8 *name,I64 width,I64 extent,I64 raw,Bool f64);
 extern U0 PromptInstallGlobal(CCmpCtrl *cc,Bool initialized);
 extern U0 AOTSwitchSection(CCmpCtrl *cc,I64 section);
@@ -81,7 +81,7 @@ IMPORTS={
     'PromptInvokeFloat':f'{HOST}.invokeFloatStatement:(J)J',
     'PromptTry':f'{HOST}.tryIteration:(J)J',
     'PromptFunctionSlot':f'{HOST}.functionSlot:(J)J',
-    'PromptInstallFunction':f'{HOST}.installFunction:(JJ)V',
+    'PromptInstallFunction':f'{HOST}.installFunction:(JJJ)V',
     'PromptAllocateGlobal':f'{HOST}.allocateGlobal:(JJJJJ)J',
     'PromptArrayExtent':f'{HOST}.arrayExtent:(J)J',
     'PromptInstallGlobal':f'{HOST}.installGlobal:(JJ)V',

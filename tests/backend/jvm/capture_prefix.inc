@@ -1,6 +1,66 @@
 /* Development probe only, built with -DAIWN_JVM_HCRT_PROBE=ON. HCRT still
  * builds normally. The driver matches these live AIR bodies to the native
  * image's first IET_MAIN records by code offset + relocation name + addend. */
+/* IET_MAIN returns are ignored by the native loader. Preserve the actual
+ * TaskInit call (and its return type) but expose this thunk as Java void.
+ * Nothing here defines or emulates the imported TaskInit body. */
+static void hcrt_jvm_emit_task_record(const char *path, unsigned long long rip,
+                                      const AirLower *al) {
+  const AirFunction *f = &al->f;
+  const AirValue *v = f->v;
+  const AirCall *call = &f->calls[0];
+  if (!call->is_short || call->is_vararg || call->ret_f64 ||
+      call->has_vargc_val || call->vargc_imm ||
+      call->nargs != 2 || call->arg_start != 0 || f->ncall_args != 2 ||
+      f->call_args[0].val != 4 || f->call_args[1].val != 3 ||
+      f->call_args[0].is_f64 || f->call_args[1].is_f64 ||
+      v[0].imm || call->short_data_idx != v[0].aux || v[1].op != AIR_DATA_ADDR ||
+      v[1].imm || (unsigned)v[1].aux >= (unsigned)al->ndata ||
+      v[2].op != AIR_LOAD || v[2].a != 1 || v[2].aux != 24 ||
+      v[3].op != AIR_IMM || v[3].imm ||
+      v[4].op != AIR_LOAD || v[4].a != 2 || v[4].aux != 8 ||
+      v[5].op != AIR_CALL || v[5].aux != 0 || v[5].a != 0 ||
+      f->block[0].result == 0) return;
+  const DataItem *d = al->data + v[1].aux;
+  if (d->kind != DK_RELOC || !d->misc || strcmp(CL_RelocName(d->misc), "adam_task") ||
+      CL_RelocAddend(d->misc)) return;
+
+  AirValue values[6];
+  memcpy(values, v, sizeof values);
+  // A short call carries its target in AirCall and then the AIR binding;
+  // the companion address value is dead and must not become a host address.
+  values[0] = (AirValue){.op=AIR_NOP, .type=AIR_I64, .line=v[0].line};
+  // Embedding supplies the existing live relocation cell, not a copied
+  // task pointer. Keep both original loads, the zero and the original call.
+  values[1] = (AirValue){.op=AIR_ARG, .type=AIR_I64, .line=v[1].line};
+  uint8_t param = 0;
+  AirFunction linked = *f;
+  linked.v = values; linked.vcap = linked.nv;
+  linked.argc = linked.param_cap = 1; linked.param_f64 = &param;
+  const AirJvmImport import = {"aiwnios/runtime/HcrtTaskRuntime", "taskInit", "(JJ)J"};
+  const AirJvmBinding binding = {5, 1};
+  const AirJvmMethod method = {.name="run", .function=&linked,
+                               .calls=&binding, .ncalls=1, .returns_void=1};
+  char cls[64], file[4096];
+  snprintf(cls, sizeof cls, "HcrtInit%llx", rip);
+  if (snprintf(file, sizeof file, "%s/%s.class", path, cls) >= (int)sizeof file) return;
+  AirMachineCode code = {0};
+  AirCompileError err = {0};
+  if (!air_compile_jvm_module_linked(cls, &method, 1, NULL, 0, NULL, 0,
+                                    &import, 1, 1, &code, &err)) {
+    fprintf(stderr, "hcrt-jvm: task-record failed %llx: %s\n", rip,
+            err.message ? err.message : "cannot emit");
+    return;
+  }
+  FILE *out = fopen(file, "wbx");
+  if (out) {
+    int ok = fwrite(code.bytes, 1, code.size, out) == code.size;
+    if (fclose(out) || !ok) remove(file);
+    else fprintf(stderr, "hcrt-jvm: task-record %llx adam_task 0 TaskInit (JJ)J\n", rip);
+  } else fprintf(stderr, "hcrt-jvm: duplicate or unwritable task record at %llx\n", rip);
+  free(code.bytes);
+}
+
 static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
                            const AirLower *al) {
   static _Thread_local int checked;
@@ -82,6 +142,8 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
         al->data[v[0].aux].misc && CL_RelocName(al->data[v[0].aux].misc) &&
         !strcmp(CL_RelocName(al->data[v[0].aux].misc), "TaskInit")) {
       fprintf(stderr, "hcrt-jvm: task-init %llx\n", rip);
+      if (aiwn_env_flag("AIWN_HCRT_TASK_RECORD", 1))
+        hcrt_jvm_emit_task_record(path, rip, al);
       return;
     }
     if (f->ncall_args != 1 || f->call_args[0].val != 4 ||

@@ -76,5 +76,4 @@ The original HolyC Seed runs in JVM bytecode, including its locked bit reset.
 The fixture provides owned global regions and the task and drive host
 bindings. These are not an OS bootstrap or a scheduler. The code heap
 contains an initialized descriptor but no executable allocation support.
-This independently verifies TaskInit; the real ordered HCRT probe still
-stops at record 615 rather than calling this host.
+This independently verifies TaskInit. The separate [ordered HCRT probe](HCRT_JVM_STARTUP_PROBE.md) also has an opt-in mode that runs startup record 615.

@@ -14,8 +14,8 @@ class HcrtManagedStartup {
         TaskContext.setGs(pointer);
         return 0;
     }
-    interface Tail { void run(long cpu) throws Exception; }
-    public static void main(String[] args) throws Exception { run(args, cpu -> {}); }
+    interface Tail { void run(long cpu, long counts) throws Exception; }
+    public static void main(String[] args) throws Exception { run(args, (cpu, counts) -> {}); }
     static void run(String[] args, Tail tail) throws Exception {
         calls = 0;
         if (args.length != 12) throw new IllegalArgumentException("Need 12 startup entries");
@@ -23,7 +23,7 @@ class HcrtManagedStartup {
         long oldFs = 19, oldGs = 23; // test markers, never dereferenced
         long fsSlot = 0xf0, gsSlot = 0xf8; // native x86-64 Linux AIR binding keys
         try (var scope = TaskContext.enter(fsSlot, oldFs, gsSlot, oldGs)) {
-            HcrtStartupPrefix.run(storeClasses, () -> {
+            HcrtStartupPrefix.run(storeClasses, counts -> {
                 // In the actual image cpu_structs is a zeroed 64-element CCPU array.
                 long cpu = NativeMemory.allocate(64L * 272);
                 try {
@@ -39,7 +39,7 @@ class HcrtManagedStartup {
                         if (calls != 1 || TaskContext.load(1, gsSlot) != cpu ||
                             TaskContext.load(0, fsSlot) != oldFs)
                             throw new AssertionError("SetGs did not bind CCPU[0] exactly once");
-                        tail.run(cpu);
+                        tail.run(cpu, counts);
                     } finally { NativeMemory.free(cells); }
                 } finally {
                     TaskContext.setGs(oldGs);

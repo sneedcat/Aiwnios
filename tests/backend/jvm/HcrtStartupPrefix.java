@@ -11,8 +11,8 @@ class HcrtStartupPrefix {
         Double.doubleToRawLongBits(5.030), Double.doubleToRawLongBits(30.0),
         1, 0, 2676302000L, 2676302L, 2676302000L, 0, 0, 0, 0
     };
-    interface Tail { void run() throws Exception; }
-    public static void main(String[] args) throws Exception { run(args, () -> {}); }
+    interface Tail { void run(long counts) throws Exception; }
+    public static void main(String[] args) throws Exception { run(args, counts -> {}); }
     static void run(String[] args, Tail tail) throws Exception {
         if (args.length != EXPECTED.length) throw new IllegalArgumentException("Need 11 classes");
         final long[] model = new long[EXPECTED.length + 2];
@@ -45,7 +45,7 @@ class HcrtStartupPrefix {
                                 + " expected=0x" + Long.toHexString(model[w]));
                     }
                 }
-                tail.run(); // subsequent records still see live bootstrap storage
+                tail.run(data + 24); // subsequent records still see live bootstrap storage
             } finally { NativeMemory.free(cell); }
         } finally { NativeMemory.free(data); }
         System.out.println("JVM HCRT initializers: 11/11; globals, CCntsGlbls offsets and canaries OK");

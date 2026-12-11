@@ -1,3 +1,4 @@
+import aiwnios.runtime.HcrtTaskRuntime;
 import air.runtime.NativeCalls;
 import air.runtime.NativeMemory;
 import air.runtime.StaticData;
@@ -18,7 +19,8 @@ class HcrtStaticStartup {
         return 0; // the original HolyC U0 return is ignored
     }
 
-    private static void setTask(StaticData data, long bootCell, String assign, String set) throws Exception {
+    private static void setTask(StaticData data, long bootCell, String assign, String set,
+                                long counts, String taskRecord) throws Exception {
         long bootField = NativeMemory.load(bootCell, 8);
         long task = NativeMemory.load(bootField, 8); // actual earlier CAlloc result
         long adam = data.zeroed(24, 8);
@@ -39,20 +41,30 @@ class HcrtStaticStartup {
             if (setFsCalls != 1 || TaskContext.load(0, FS) != task || TaskContext.load(1, GS) != oldGs ||
                 NativeMemory.load(adam+8, 8) != task || NativeMemory.load(bootField, 8) != task)
                 throw new AssertionError("Error binding adam_task as the current Fs");
+            if (taskRecord != null) {
+                try (var runtime = HcrtTaskRuntime.enter(task, counts, Class.forName("HcrtCompiledTask"))) {
+                    Class.forName(taskRecord).getMethod("run", long.class).invoke(null, adamCell);
+                    runtime.verify();
+                    if (TaskContext.load(0, FS) != task || NativeMemory.load(adam+8, 8) != task)
+                        throw new AssertionError("TaskInit did not preserve the boot task binding");
+                }
+            }
         } finally {
-            // The test stops before TaskInit; restore the old binding before freeing the task.
+            // Restore the old binding before freeing the task.
             TaskContext.setFs(oldFs);
         }
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 17) throw new IllegalArgumentException("Need 14 startup entries, static manifest and 2 task records");
+        if (args.length != 17 && args.length != 18)
+            throw new IllegalArgumentException("Need 14 startup entries, static manifest and 2–3 task records");
+        String taskRecord = args.length == 18 ? args[17] : null;
         Path manifest = Path.of(args[14]);
         try (var data = new StaticData(1 << 20)) {
-            HcrtHeapStartup.run(Arrays.copyOf(args, 14), bootCell ->
+            HcrtHeapStartup.run(Arrays.copyOf(args, 14), (bootCell, counts) ->
                     HcrtLiteralStartup.runTables(manifest, data::blob, () ->
-                        setTask(data, bootCell, args[15], args[16])));
+                        setTask(data, bootCell, args[15], args[16], counts, taskRecord)));
         }
-        HcrtLiteralStartup.report(manifest, 2);
+        HcrtLiteralStartup.report(manifest, taskRecord == null ? 2 : 3);
     }
 }

@@ -10,6 +10,7 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 - [x] **Managed JVM StrNew**: Copy only bounded live guest strings, match native HolyC byte results, and allocate on the registered destination task heap. See [StrNew verification](JVM_DATA_HEAP.md#managed-strnew).
 - [x] [JVM HCRT startup probe](HCRT_JVM_STARTUP_PROBE.md): verify 614 ordered x64 HCRT startup statements on the JVM, including the boot-task allocation, static-data relocations, shared table state, and SetGs/SetFs bindings. TaskInit and full boot remain open.
 - [x] [TaskInit dependency census and queue differential](HCRT_JVM_TASKINIT.md): validate its four original HolyC queue prerequisites on JVM and identify the first unbound heap import without stubbing TaskInit.
+- [x] **HCRT TaskInit dispatch linkage**: capture the real record 615 thunk; verify its direct JVM import and live relocation loads in the [linkage-only oracle](HCRT_JVM_STARTUP_PROBE.md#linkage-only-check-of-record-615). This test does not run the TaskInit body.
 
 ### WebAssembly Core & Correctness
 - [x] **Browser-safe WebGL presentation**: Use Emscripten's fixed-length JS views of shared WASM memory for WebGL uploads. The heap can still grow, and Emscripten refreshes its views after growth. SDL keeps its normal renderer selection; native builds are unchanged.
@@ -114,3 +115,4 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 
 - [x] Run the original TaskInit prefix through both heaps, queues, and the task hash table on the JVM.
 - [x] Run the unchanged TaskInit method under a Java test host and compare three native directory scenarios.
+- [x] Run actual HCRT record 615 on the JVM against the same boot task and counters created by earlier records.

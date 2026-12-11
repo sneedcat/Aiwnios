@@ -99,7 +99,7 @@ class HcrtLiteralStartup {
     public static void main(String[] args) throws Exception {
         if (args.length != 15) throw new IllegalArgumentException("Need 14 startup entries and table manifest");
         Path manifest = Path.of(args[14]);
-        HcrtHeapStartup.run(Arrays.copyOf(args, 14), bootCell -> runTables(manifest, null));
+        HcrtHeapStartup.run(Arrays.copyOf(args, 14), (bootCell, counts) -> runTables(manifest, null));
         report(manifest, 0);
     }
 

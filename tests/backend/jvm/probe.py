@@ -201,7 +201,7 @@ def bootstrap(binary, root, env):
         raise ValueError("native cross-compilation failed:\n"+log[-2500:])
     return log
 
-def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings):
+def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, task_init=False):
     binary = binary.resolve(strict=True)
     env = {k:v for k,v in os.environ.items() if not k.startswith("AIWN_")}
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", AIWN_BLOCK_BACKEND="1",
@@ -216,7 +216,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings):
         task_records = 2 if strings else 0
         if len(wanted_tables)+len(PREFIX)+4+task_records > 1024:
             raise ValueError("startup tables exceed the bounded capture request")
-        baseline_limit = len(PREFIX)+4+len(wanted_tables)+task_records
+        baseline_limit = len(PREFIX)+4+len(wanted_tables)+task_records+int(task_init)
         bootstrap(binary, root, env)
         initial = inventory(root/"HCRT2.BIN", baseline_limit)
         validate(initial)
@@ -226,9 +226,11 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings):
         n_extra = 3 if heap_source or capture_only else int(managed)
         entries = initial[-1][:len(PREFIX) + n_extra + len(wanted_tables) + task_records]
         # Request the first unhandled record too, solely for a controlled diagnosis.
-        capture = initial[-1] if strings else entries
+        capture = initial[-1][:-1] if task_init else initial[-1] if strings else entries
         (out/"request.txt").write_text("".join(f"{entry:x}\n" for entry,_ in capture))
         env["AIWN_HCRT_JVM_PROBE_DIR"] = str(out)
+        if task_init:
+            env["AIWN_HCRT_TASK_RECORD"] = "1"
         log = bootstrap(binary, root, env)
         check = inventory(root/"HCRT2.BIN", baseline_limit)
         validate(check)
@@ -276,10 +278,21 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings):
                         raise ValueError(f"missing task initializer relocations at {entry:#x}: {recorded!r}")
                     expected.append(f"{entry:x} {names[0]} 0 {names[1]} 0")
                     args.append(f"HcrtInit{entry:x}")
-                if ("adam_task", 0, 11) not in refs or not re.search(
-                    rf"^hcrt-jvm: task-init {next_entry:x}$", log, re.M
-                ):
+                task_line = (rf"^hcrt-jvm: task-record {next_entry:x} adam_task 0 TaskInit \(JJ\)J$"
+                             if task_init else rf"^hcrt-jvm: task-init {next_entry:x}$")
+                if ("adam_task", 0, 11) not in refs or not re.search(task_line, log, re.M):
                     raise ValueError(f"unexpected next startup record {count+1}: {refs!r}")
+                if task_init:
+                    name = f"HcrtInit{next_entry:x}"
+                    if not (out / f"{name}.class").is_file():
+                        raise ValueError("the real TaskInit startup record was not emitted")
+                    args.append(name)
+                    from taskinit_full import emit_module
+                    module_env = {k: v for k, v in env.items() if not k.startswith("AIWN_HCRT_")}
+                    emit_module(binary, root, out / "HcrtCompiledTask.class", module_env,
+                                "aiwnios/runtime/HcrtTaskRuntime")
+                    count += 1
+                    next_entry, refs = initial[-1][count]
             elif ("sys_pos_pows_lets", 0, 11) not in refs:
                 raise ValueError(f"unexpected next startup record {count+1}: {refs!r}")
             blob_rows = re.findall(r"^hcrt-jvm: static-data ([0-9a-f]+) ([0-9a-f]+)$", log, re.M)
@@ -324,11 +337,17 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings):
             if strings:
                 main = "HcrtStaticStartup"
                 sources.extend((air/"runtime/java/air/runtime/StaticData.java",
+                                air/"runtime/java/air/runtime/ModuleBlobs.java",
+                                ROOT/"runtime/jvm/aiwnios/runtime/HeapBootstrap.java",
+                                ROOT/"runtime/jvm/aiwnios/runtime/GuestStrings.java",
+                                Path(__file__).parent/"HcrtTaskRuntime.java",
                                 Path(__file__).parent/"HcrtStaticStartup.java"))
             subprocess.run([javac, "-d", out, *sources], check=True, timeout=45)
             # Do not enable native access or load any native Aiwnios library.
             subprocess.run([java,"-Xverify:all","-cp",out,main,*args], check=True, timeout=45)
-        if strings:
+        if task_init:
+            print(f"Stopped before record {count+1} ({next_entry:#x}): relocations {refs!r}; no native fallback.")
+        elif strings:
             print(f"Stopped before record {count+1} ({next_entry:#x}): TaskInit(adam_task,0) needs the real task runtime and both heaps; no native fallback.")
         elif tables:
             print(f"Stopped before record {count+1} ({next_entry:#x}): sys_pos_pows_lets needs a static string address; no native fallback.")
@@ -356,7 +375,10 @@ if __name__ == "__main__":
                         help="AIR source tree providing the Java runtime")
     parser.add_argument("--tables", action="store_true", help="extend the ordered heap run through compiled date/charset tables")
     parser.add_argument("--strings", action="store_true", help="bind the real static data and continue through the later scalar tables")
+    parser.add_argument("--task-init", action="store_true", help="run the actual TaskInit boot record")
     args=parser.parse_args()
+    if args.task_init and not args.strings:
+        parser.error("--task-init needs --strings")
     if args.strings and not args.tables:
         parser.error("--strings needs --tables")
     if args.tables and (not args.run or not args.heap_source):
@@ -368,6 +390,6 @@ if __name__ == "__main__":
         else:
             heap_source = args.heap_source.resolve(strict=True) if args.heap_source else None
             run(args.run,args.jdk,args.managed,args.air_runtime.resolve(strict=True),
-                heap_source,args.capture_heap,args.tables,args.strings)
+                heap_source,args.capture_heap,args.tables,args.strings,args.task_init)
     except (OSError,ValueError,struct.error,subprocess.SubprocessError) as e:
         raise SystemExit(str(e))

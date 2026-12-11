@@ -144,7 +144,48 @@ addresses in records 15–612 run with the boot task still live.
 Record 613 uses the live boot-task relocation from record 13 and copies
 the pointer to `adam_task`. Record 614 uses the existing managed-call
 registry to bind the pointer to the current scoped Fs and leaves Gs unchanged.
-The test stops **before 615, `TaskInit(adam_task,0)`**, a local HolyC call
+By default the test stops **before 615, `TaskInit(adam_task,0)`**, a local HolyC call
 requiring working heap controls (both data and code), task queues,
 hash-table and stack creation. It is not replaced by a stub. This is
 a real ordered x64 bytecode startup prefix, not full Aiwnios boot.
+
+## Linkage-only check of record 615
+
+```sh
+python3 tests/backend/jvm/taskrecord.py --run /path/to/aiwnios \\
+    --jdk /path/to/jdk-27
+```
+
+This separate opt-in check uses `AIWN_HCRT_TASK_RECORD=1` under the developer
+probe build. The fresh HCRT's actual IET_MAIN thunk is captured at record
+615 and its short `TaskInit` call is bound by AIR to the explicit Java
+method `aiwnios/runtime/HcrtTaskRuntime.taskInit:(JJ)J`. The two original
+loads still read the relocation cell and then the pointed-to `adam_task`
+field. Its incoming stack size is the original zero immediate. AIR emits a
+Java `run(long)` method with a void return, since the native IET_MAIN loader
+also discards the original statement's result.
+
+The isolated test uses a call recorder, not a task runtime. It checks the
+direct JVM import and both loads with `javap`, then changes the relocation
+cell and task field independently to verify the exact pointer on three
+invocations. This check does not execute HolyC TaskInit or extend the
+614-record ordered boot result in the default mode.
+
+## Ordered boot through the real TaskInit call
+
+```sh
+python3 tests/backend/jvm/probe.py --run /path/to/aiwnios \
+    --heap --tables --strings --task-init --jdk /path/to/jdk-27
+```
+
+Record 615 now calls the original HolyC `TaskInit` (and `Seed`) compiled by
+AIR in the same Java process. It receives the exact task allocated in record
+13 and assigned to `adam_task` and Fs in records 613–614. `Seed` reads the
+same live `cnts` storage initialized in record 3. The host supplies the
+initially zero `text` and `blkdev` globals and models the pre-drive display
+attribute. Both heap descriptors, 1,046 task/queue/hash state checks, a
+262,144-byte stack allocation, and the `/Home` directory are verified.
+
+This is 615 ordered startup records, not full boot. The probe stops before
+record 616 (`sys_font_std[0]`). It does not switch onto the guest stack,
+provide executable code-heap allocations, or launch a scheduler.

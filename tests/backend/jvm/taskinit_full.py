@@ -39,6 +39,23 @@ def results(output):
     return [l for l in output.splitlines() if l.startswith("task-full ")]
 
 
+def emit_module(aiwnios, boot, destination, env, host):
+    """Emit the unchanged guest bodies with explicitly chosen Java host bindings."""
+    source = destination.with_suffix(".HC")
+    source.write_bytes(EXTERNALS + unchanged())
+    subprocess.run([sys.executable, ROOT / "tools/holyc-to-jvm.py", "--unsafe", "--module",
+                    "--data-import", f"text={host}.text:()J",
+                    "--data-import", f"blkdev={host}.blkdev:()J",
+                    "--data-import", f"cnts={host}.counts:()J",
+                    "--import", f"HeapCtrlInit={host}.heapCtrlInit:(JJJ)J",
+                    "--import", "CAlloc=aiwnios/runtime/DataHeap.calloc:(JJ)J",
+                    "--import", "MAlloc=aiwnios/runtime/DataHeap.malloc:(JJ)J",
+                    "--import", f"DrvTextAttrGet={host}.driveTextAttr:(J)J",
+                    "--import", "StrNew=aiwnios/runtime/GuestStrings.strNew:(JJ)J",
+                    aiwnios, boot, source, METHODS, destination],
+                   env=env, timeout=60, check=True)
+
+
 def run(aiwnios, boot, jdk):
     root, aiwnios = boot.resolve(strict=True), aiwnios.resolve(strict=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("AIWN_")}
@@ -57,19 +74,7 @@ def run(aiwnios, boot, jdk):
         reference = results(native.stdout)
         if len(reference) != 3:
             raise ValueError(f"Native TaskInit did not return in all three cases:\n{native.stdout}\n{native.stderr}")
-        guest_source = d / "GuestTaskInit.HC"
-        guest_source.write_bytes(EXTERNALS + unchanged())
-        subprocess.run([sys.executable, ROOT / "tools/holyc-to-jvm.py", "--unsafe", "--module",
-                        "--data-import", "text=aiwnios/runtime/TaskHost.text:()J",
-                        "--data-import", "blkdev=aiwnios/runtime/TaskHost.blkdev:()J",
-                        "--import", "HeapCtrlInit=aiwnios/runtime/TaskHost.heapCtrlInit:(JJJ)J",
-                        "--import", "CAlloc=aiwnios/runtime/DataHeap.calloc:(JJ)J",
-                        "--import", "MAlloc=aiwnios/runtime/DataHeap.malloc:(JJ)J",
-                        "--import", "DrvTextAttrGet=aiwnios/runtime/TaskHost.driveTextAttr:(J)J",
-                        "--import", "StrNew=aiwnios/runtime/GuestStrings.strNew:(JJ)J",
-                        "--data-import", "cnts=aiwnios/runtime/TaskHost.counts:()J",
-                        aiwnios, root, guest_source, METHODS, d / "KernelTaskHarness.class"],
-                       env=env, timeout=60, check=True)
+        emit_module(aiwnios, root, d / "KernelTaskHarness.class", env, "aiwnios/runtime/TaskHost")
         host = ROOT / "runtime/jvm/aiwnios/runtime"
         air = ROOT / "vendor/air/runtime/java/air/runtime"
         java = jdk / "bin/java"

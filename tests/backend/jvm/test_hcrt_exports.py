@@ -138,6 +138,36 @@ BIT_CASES = [
     ("1+;", "error"), ("51;", 51),
 ]
 
+
+GEOMETRY_CASES = [
+    ("Saw(2.25,1.);", 0.25), ("Saw(-0.25,1.);", 0.75), ("Saw(3.,0.);", 0.0),
+    ("FullSaw(-0.25,1.);", 0.5), ("FullSaw(3.,0.);", 0.0), ("Caw(-0.25,1.);", 0.25),
+    ("FullCaw(0.75,1.);", -0.5), ("Caw(2.,0.);", 1.0),
+    ("Tri(-0.75,1.);", 0.5), ("Tri(0.5,1.);", 1.0), ("Tri(3.,0.);", 0.0),
+    ("FullTri(-0.25,1.);", -1.0), ("FullTri(0.25,1.);", 1.0),
+    ("tS>=0.;", 1), ("tS<=tS;", 1), ("Blink(0.);", 0), ("0<=Blink<=1;", 1),
+    ("BCnt(-1);", 64), ("BCnt(0x10201);", 3),
+    ("EndianU16(0x1234);", 0x3412), ("EndianU32(0x12345678);", 0x78563412),
+    ("EndianI64(0x0102030405060708);", 0x0807060504030201),
+    ("I64 Swaps(I64 n){I64 a=12;SwapI64(&n,&a);SwapI64(&a,&a);return n*100+a;}", None),
+    ("Swaps(51);", 1251), ("Swaps(-3);", 1197),
+    ("U8 b[16];", None),
+    ("I64 SmallSwaps(){b[1]=7;b[9]=42;SwapU8(b+1,b+9);return b[1]*100+b[9];}", None),
+    ("SmallSwaps;", 4207),
+    ("I64 Wider(){SwapU16(b+1,b+3);SwapU32(b+9,b+5);return b[3]*100+b[5];}", None),
+    ("Wider;", 4207),
+    ("CDC context;", None), ("DCSymmetrySet(&context,1,1,1,1);", 0),
+    ("DCSymmetrySet(&context,3,2,3,4);", 1), ("context.sym.snx;", 1 << 32),
+    ("context.sym.sx;", 3),
+    ("I64 Reflect(){I64 x=2,y=3,z=1;DCReflect(&context,&x,&y,&z);return 100*x+10*y+z;}", None),
+    ("Reflect;", 431),
+    ("I64 Clip(I64 x,I64 y,I64 a,I64 b){if(!ClipLine(&x,&y,&a,&b,0,0,9,9))"
+     "return -1;return 1000*x+100*y+10*a+b;}", None),
+    ("Clip(-2,3,11,3);", 393), ("Clip(1,1,8,7);", 1187), ("Clip(-5,3,-4,2);", -1),
+    ("1+;", "error"), ("51;", 51),
+]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jar", type=Path)
@@ -159,11 +189,14 @@ def main():
         isolate.mkdir()
         jar = args.jar.resolve()
         subprocess.run([jdk / "javac", "--release", "24", "-cp", jar, "-d", isolate,
-                        HERE / "prompt/PromptOracle.java"], check=True, timeout=60)
+                        HERE / "prompt/PromptOracle.java", HERE / "prompt/StorageExportOracle.java"],
+                       check=True, timeout=60)
         java = [jdk / "java", "-Xverify:all", "--illegal-native-access=deny",
                 "-cp", os.pathsep.join(map(str, (isolate, jar))), "aiwnios.runtime.PromptOracle"]
         options = dict(cwd=isolate, env={"PATH": "", "LC_ALL": "C"},
                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        subprocess.run([*java[:-1], "aiwnios.runtime.StorageExportOracle"], cwd=isolate,
+                       env=options["env"], check=True, timeout=30)
         persistent_cases(args.native.resolve(), native, env, java, options,
                          "matrix-exports", CASES, b"session 36 1 51\ndefinitions 15")
         persistent_cases(args.native.resolve(), native, env, java, options,
@@ -172,6 +205,8 @@ def main():
                          "queue-exports", QUEUE_CASES, b"session 12 1 51\ndefinitions 11")
         persistent_cases(args.native.resolve(), native, env, java, options,
                          "bit-exports", BIT_CASES, b"session 16 1 51\ndefinitions 1")
+        persistent_cases(args.native.resolve(), native, env, java, options,
+                         "geometry-exports", GEOMETRY_CASES, b"session 35 1 51\ndefinitions 7")
 
 
 if __name__ == "__main__":

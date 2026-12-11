@@ -112,6 +112,38 @@ final class KernelExports {
         return address;
     }
 
+    private static long optionalRecord(long size, long address) {
+        return address == 0 ? 0 : record(size, address);
+    }
+
+    private static MethodHandle storage(Prototype fn, MethodHandle handle) throws ReflectiveOperationException {
+        // This is a fixed list of reviewed shapes, not a generic permission
+        // to expose arbitrary startup methods by matching their names.
+        long[] widths = switch (fn.name()) {
+            case "SwapU8" -> new long[]{1, 1};
+            case "SwapU16" -> new long[]{2, 2};
+            case "SwapU32" -> new long[]{4, 4};
+            case "SwapI64" -> new long[]{8, 8};
+            case "DCSymmetrySet" -> new long[]{KernelTypes.recordBytes("CDC"), 0, 0, 0, 0};
+            case "DCReflect" -> new long[]{KernelTypes.recordBytes("CDC"), 8, 8, 8};
+            case "ClipLine" -> new long[]{8, 8, 8, 8, 0, 0, 0, 0};
+            default -> throw new IllegalStateException("Unknown HCRT storage ABI: " + fn.name());
+        };
+        if (fn.args().size() != widths.length)
+            throw new IllegalStateException("Wrong HCRT storage arity: " + fn.name());
+        for (int i = 0; i < widths.length; i++) {
+            var arg = fn.args().get(i);
+            if (arg.depth() != (widths[i] == 0 ? 0 : 1))
+                throw new IllegalStateException("Wrong HCRT storage type: " + fn.name());
+            if (widths[i] == 0) continue;
+            var check = MethodHandles.lookup().findStatic(KernelExports.class,
+                arg.zeroDefault() ? "optionalRecord" : "record",
+                MethodType.methodType(long.class, long.class, long.class));
+            handle = MethodHandles.filterArguments(handle, i, MethodHandles.insertArguments(check, 0, widths[i]));
+        }
+        return handle;
+    }
+
     private static MethodHandle vector(Prototype fn, MethodHandle handle) throws ReflectiveOperationException {
         var check = MethodHandles.lookup().findStatic(KernelExports.class, "record",
             MethodType.methodType(long.class, long.class, long.class));
@@ -131,7 +163,7 @@ final class KernelExports {
         var lookup = MethodHandles.publicLookup();
         var check = lookup.findStatic(Class.forName("aiwnios.runtime.HcrtMatrix", false, loader), "checked",
                 MethodType.methodType(MethodHandle.class, String.class, MethodHandle.class));
-        for (String owner : List.of("HcrtMatrixRotation", "HcrtMatrixProduct", "HcrtGameMath", "HcrtVectorMath")) {
+        for (String owner : List.of("HcrtMatrixRotation", "HcrtMatrixProduct", "HcrtGameMath", "HcrtGameStorage", "HcrtVectorMath")) {
             for (var m : Class.forName(owner, false, loader).getDeclaredMethods()) {
                 var name = m.getName();
                 if (!Modifier.isPublic(m.getModifiers()) || !Modifier.isStatic(m.getModifiers()) ||
@@ -139,6 +171,8 @@ final class KernelExports {
                 var h = lookup.unreflect(m);
                 if (owner.startsWith("HcrtMatrix"))
                     h = (MethodHandle) check.invokeExact(name, h);
+                else if (owner.equals("HcrtGameStorage"))
+                    h = storage(signature(name), h);
                 else if (owner.equals("HcrtVectorMath"))
                     h = vector(signature(name), h);
                 else {
@@ -170,6 +204,8 @@ final class KernelExports {
             };
             result.add(target(name, lookup.findStatic(Math.class, method, signature(name).descriptor())));
         }
+        result.add(target("BCnt", lookup.findStatic(Long.class, "bitCount",
+            MethodType.methodType(int.class, long.class)).asType(signature("BCnt").descriptor())));
         result.add(target("ToBool", MethodHandles.lookup().findStatic(KernelExports.class,
             "wordTruth", signature("ToBool").descriptor())));
         for (String name : List.of("ToF64", "ToI64")) {

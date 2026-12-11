@@ -320,6 +320,12 @@ public final class PromptHost {
         var fp=AirWordClass.Type.F64;
         var integer=new Parameter(i64,null,0);
         var real=new Parameter(f64,null,0);
+        var clock=Class.forName("HcrtGameClock",false,s.guest.getClassLoader());
+        registerExport(s,KernelExports.target("tS",lookup.findStatic(clock,"tS",
+            KernelExports.signature("tS").descriptor())));
+        registerPlatform(s,"Blink",lookup.findStatic(clock,"Blink",
+            KernelExports.signature("Blink").descriptor()),new Parameter(bool,null,0),word,
+            List.of(real),List.of(fp),Map.of(0,Double.doubleToRawLongBits(2.5)));
         registerPlatform(s,"Wrap",lookup.findStatic(raster,"Wrap",
             MethodType.methodType(double.class,double.class,double.class)),real,fp,List.of(real,real),
             List.of(fp,fp),Map.of(1,Double.doubleToRawLongBits(-Math.PI)));

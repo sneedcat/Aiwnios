@@ -53,8 +53,37 @@ def prepare(binary, root, out, env):
             body("KMath.HC", b"I64 DistSqrI64(", b"public U0 R2P("),
             body("KMath.HC", b"F64 Trunc(", b"//on aarch64"),
             body("KMath.HC", b"F64 Sqr(F64 a)", b"#endif"),
+            body("ASnd.HC", b"public F64 Saw(", b"#help_index"),
+            body("KMisc.HC", b"U16 EndianU16(", b"I64 BCnt("),
          ), "Clamp,ClampU64,Min,Max,FloorU64,CeilU64,RoundI64,FloorI64,CeilI64,"
-            "AbsI64,ClampI64,DistSqrI64,Trunc,SignI64,Sign,Sqr", {})
+            "AbsI64,ClampI64,DistSqrI64,Trunc,SignI64,Sign,Sqr,"
+            "Saw,FullSaw,Caw,FullCaw,Tri,FullTri,EndianU16,EndianU32,EndianI64",
+         {"Abs": "HcrtGamePrimitives.Abs:(D)D"})
+
+    # Native Yield snapshots __GetTicks into cnts.jiffies. An isolated
+    # terminal has the same guest clock but no window manager or cnts cell;
+    # sample that clock directly instead of borrowing the desktop's globals.
+    blink = body("KMisc.HC", b"Bool Blink(", b"U0 SleepUntil(")
+    assert blink.count(b"cnts.jiffies") == 1
+    emit("HcrtGameClock", (
+            body("KMisc.HC", b"F64 tS(", b"Bool Blink("),
+            blink.replace(b"cnts.jiffies", b"__GetTicks"),
+         ), "tS,Blink", {
+             "__GetTicksHP": "aiwnios/runtime/GuestHostIO.ticksMicros:()J",
+             "__GetTicks": "aiwnios/runtime/GuestHostIO.ticksMillis:()J",
+         })
+
+    # These methods touch only their immediate pointer arguments. Check each
+    # full operand before entry, including the two ends of an unaligned swap.
+    emit("HcrtGameStorage", (
+            graphics,
+            body("FULL_PACKAGE.HC", b"U0 SwapU8(", b'#include "CQue.HC"'),
+            body("GrMath.HC", b"public Bool DCSymmetrySet(", b"public Bool DCSymmetry3Set("),
+            body("GrMath.HC", b"public U0 DCReflect(", b"#help_index"),
+            body("GrMath.HC", b"public Bool ClipLine("),
+         ), "SwapU8,SwapU16,SwapU32,SwapI64,DCSymmetrySet,DCReflect,ClipLine",
+         {"SqrI64": "HcrtCompiledGraphics.SqrI64:(J)J"},
+         "--data-import", "gr=aiwnios/runtime/HcrtGraphics.graphics:()J")
 
     emit("HcrtVectorMath", (
             body("KMath.HC", b"F64 D3Norm("),

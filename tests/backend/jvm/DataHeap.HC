@@ -9,3 +9,10 @@ U64 HeapMetadata(CMemUnused *p,U64 caller1,U64 caller2) {
   p[-1].caller2=caller2(U8 *);
   return p[-1].hc(U64);
 }
+U64 HeapTaskLink(CTask *task,CHeapCtrl *heap) {
+  task->data_heap=heap;
+  return task->data_heap(U64);
+}
+U64 HeapTaskField() {
+  return offset(CTask.data_heap);
+}

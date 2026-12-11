@@ -16,10 +16,14 @@ public final class DataHeap implements AutoCloseable {
     private static final long SIZE = 48, HEAP = 16;
     private static final long CTRL_BYTES = 1096, CTRL_SIGNATURE = 8, CTRL_USED = 32;
     private static final long SMALL_TOTAL = 1024;
+    // The guest CTask in Src/KernelA.HH is not the native CTask in aiwn_mem.h.
+    private static final long TASK_SIGNATURE = 8, TASK_DATA_HEAP = 40;
+    private static final long TASK_PREFIX = TASK_DATA_HEAP + Long.BYTES;
     private static final ThreadLocal<Scope> current = new ThreadLocal<>();
     private final Arena controls;
     private final Map<Long, Heap> heaps = new HashMap<>();
     private final Map<Long, Block> blocks = new HashMap<>();
+    private final Map<Long, TaskBinding> tasks = new HashMap<>();
     private final Thread owner = Thread.currentThread();
     private final long limit;
     private long committed;
@@ -38,7 +42,7 @@ public final class DataHeap implements AutoCloseable {
         }
     }
 
-    private record Block(Arena arena, Heap heap, long total) {}
+    private record Block(Arena arena, MemorySegment payload, Heap heap, long total) {}
 
     /** Bound live allocation memory, including alignment and heap handles. */
     public DataHeap(long maxBytes) {
@@ -56,6 +60,60 @@ public final class DataHeap implements AutoCloseable {
         heaps.put(control.address(), new Heap(control));
         committed += CTRL_BYTES;
         return control.address();
+    }
+
+    // Checked segment for the same-package bootstrap host, never a reinterpretation.
+    MemorySegment control(long handle) {
+        checkOpen();
+        Heap heap = heaps.get(handle);
+        if (heap == null) throw new IllegalArgumentException("Unregistered Aiwnios data heap");
+        return heap.control;
+    }
+
+    // Checked payload extent for bootstrap setup. Its arena closes on Free.
+    MemorySegment allocation(long pointer) {
+        checkOpen();
+        return lookup(pointer).payload;
+    }
+
+    /**
+     * Allow the ordinary CTask* route for a live guest allocation in this
+     * owner. The guest must separately set CTask.data_heap to the same
+     * registered handle before allocating through that task. Does not
+     * initialize a task, touch code_heap, or make it the default task.
+     */
+    public TaskBinding bindTask(long task, long heapHandle) {
+        checkOpen();
+        Heap heap = heaps.get(heapHandle);
+        if (heap == null) throw new IllegalArgumentException("Unregistered Aiwnios task data heap");
+        MemorySegment guest = allocation(task);
+        if (guest.byteSize() < TASK_PREFIX)
+            throw new IllegalArgumentException("Aiwnios task has no data_heap field");
+        TaskBinding binding = new TaskBinding(this, task, heap, guest);
+        if (tasks.putIfAbsent(task, binding) != null)
+            throw new IllegalArgumentException("Aiwnios task already has a data-heap binding");
+        return binding;
+    }
+
+    /** Unbind before reassigning the task heap; freeing the task also unbinds it. */
+    public static final class TaskBinding implements AutoCloseable {
+        private final DataHeap owner;
+        private final long address;
+        private final Heap heap;
+        private final MemorySegment guest;
+
+        private TaskBinding(DataHeap owner, long address, Heap heap, MemorySegment guest) {
+            this.owner = owner;
+            this.address = address;
+            this.heap = heap;
+            this.guest = guest;
+        }
+
+        @Override public void close() {
+            if (Thread.currentThread() != owner.owner)
+                throw new IllegalStateException("Aiwnios task must unbind on its owner thread");
+            owner.tasks.remove(address, this);
+        }
     }
 
     /** Establish the registered heap that native t=0 would get from Fs. */
@@ -98,9 +156,20 @@ public final class DataHeap implements AutoCloseable {
         return scope;
     }
 
-    private long allocate(long bytes, long handle) {
-        Heap heap = heaps.get(handle);
-        if (heap == null) throw new IllegalArgumentException("Unregistered Aiwnios data heap");
+    private Heap selectHeap(long selector) {
+        Heap heap = heaps.get(selector);
+        if (heap != null) return heap;
+        TaskBinding binding = tasks.get(selector);
+        if (binding == null)
+            throw new IllegalArgumentException("Unregistered Aiwnios data heap or task");
+        if (binding.guest.get(ValueLayout.JAVA_BYTE, TASK_SIGNATURE) == 'H' ||
+            binding.guest.get(ValueLayout.JAVA_LONG, TASK_DATA_HEAP) != binding.heap.control.address())
+            throw new IllegalStateException("Guest Aiwnios task does not point to its registered data heap");
+        return binding.heap;
+    }
+
+    private long allocate(long bytes, long selector) {
+        Heap heap = selectHeap(selector);
         if (bytes < 0) throw new IllegalArgumentException("Negative Aiwnios allocation size");
         if (bytes > Long.MAX_VALUE - ALIGNED_HEADER) return 0;
         long total = bytes + HEADER;
@@ -116,10 +185,10 @@ public final class DataHeap implements AutoCloseable {
             // unspecified. Keep the payload 16-byte aligned, prefix contiguous.
             MemorySegment raw = arena.allocate(reserved, 16);
             MemorySegment header = raw.asSlice(ALIGNED_HEADER - HEADER, HEADER);
-            header.set(ValueLayout.JAVA_LONG, HEAP, handle);
+            header.set(ValueLayout.JAVA_LONG, HEAP, heap.control.address());
             header.set(ValueLayout.JAVA_LONG, SIZE, total);
             ptr = raw.address() + ALIGNED_HEADER;
-            blocks.put(ptr, new Block(arena, heap, total));
+            blocks.put(ptr, new Block(arena, raw.asSlice(ALIGNED_HEADER, bytes), heap, total));
             heap.account(total);
             committed += reserved;
             return ptr;
@@ -130,14 +199,14 @@ public final class DataHeap implements AutoCloseable {
         }
     }
 
-    public static long malloc(long bytes, long handle) {
+    public static long malloc(long bytes, long heapOrTask) {
         if (bytes == 0) return 0;
         Scope scope = active();
-        return scope.owner.allocate(bytes, handle == 0 ? scope.defaultHeap : handle);
+        return scope.owner.allocate(bytes, heapOrTask == 0 ? scope.defaultHeap : heapOrTask);
     }
 
-    public static long calloc(long bytes, long handle) {
-        return malloc(bytes, handle); // MemorySegment allocations are zeroed.
+    public static long calloc(long bytes, long heapOrTask) {
+        return malloc(bytes, heapOrTask); // MemorySegment allocations are zeroed.
     }
 
     private Block lookup(long ptr) {
@@ -155,6 +224,7 @@ public final class DataHeap implements AutoCloseable {
         if (ptr == 0) return 0;
         DataHeap owner = active().owner;
         Block block = owner.lookup(ptr);
+        owner.tasks.remove(ptr); // revoke the route before its guest storage is reclaimed
         block.arena.close();
         owner.blocks.remove(ptr);
         block.heap.account(-block.total);
@@ -166,6 +236,7 @@ public final class DataHeap implements AutoCloseable {
     @Override public void close() {
         checkOpen();
         if (scopes != 0) throw new IllegalStateException("Close active data-heap scopes first");
+        tasks.clear();
         for (Block block : blocks.values()) block.arena.close();
         controls.close();
         blocks.clear();

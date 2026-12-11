@@ -2723,6 +2723,7 @@ static unsigned air_jit_inline_leaves(AirFunction *f, unsigned count) {
 
 #if AIWN_BLOCK_NATIVE && defined(AIWN_JVM_HCRT_PROBE)
 #include "../../tests/backend/jvm/capture_prefix.inc"
+#include "../../tests/backend/jvm/task_census.inc"
 #endif
 static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
                              int64_t *size, char **dbg, CHeapCtrl *heap,
@@ -2794,6 +2795,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
 #if AIWN_BLOCK_NATIVE
 #ifdef AIWN_JVM_HCRT_PROBE
   hcrt_jvm_probe(cc, info, al);
+  hcrt_task_census(cc, ir, info, al);
 #endif
   if (jvm) air_jvm_export(jvm, cc, info, &al->f, al->data, (unsigned)al->ndata);
 #endif

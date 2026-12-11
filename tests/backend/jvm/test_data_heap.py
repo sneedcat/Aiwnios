@@ -42,7 +42,7 @@ def main():
             ROOT / "c/mem.c", ROOT / "c/cque.c", HERE / "data_heap_native.c", "-o", oracle)
         with (work / "native.tsv").open("w") as out:
             run(oracle, stdout=out)
-        for method in ("HeapAllocCall", "HeapUnaryCall", "HeapMetadata"):
+        for method in ("HeapAllocCall", "HeapUnaryCall", "HeapMetadata", "HeapTaskLink", "HeapTaskField"):
             run(sys.executable, ROOT / "tools/holyc-to-jvm.py", "--unsafe", native, boot,
                 HERE / "DataHeap.HC", method, work / (method + ".class"))
         run(javac, "--release", "22", "-cp", work, "-d", work,

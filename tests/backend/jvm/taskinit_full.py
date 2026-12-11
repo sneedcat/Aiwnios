@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Compare standalone execution of the unchanged HolyC TaskInit on native and JVM."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from probe import ROOT
+
+
+HERE = Path(__file__).resolve().parent
+METHODS = "TaskInit,JobCtrlInit,QueInit,HashTableNew,Layout,TaskInspect,ExpectedCount"
+EXTERNALS = b"extern CBlkDevGlbls blkdev;\nextern CTextGlbls text;\n"
+
+
+def unchanged():
+    src = ROOT / "Src"
+
+    def body(file, start, end):
+        contents = (src / file).read_bytes()
+        first = contents.index(start)
+        return contents[first:contents.index(end, first)]
+
+    return b"\n".join([
+        (src / "CQue.HC").read_bytes(),
+        body("Job.HC", b"U0 JobCtrlInit(", b"\nU0 TaskRst"),
+        body("KHashB.HC", b"CHashTable *HashTableNew(", b"\nU0 HashDel("),
+        body("KTask.HC", b"I64 TaskInit(", b"\nU0 CallPooPoo()"),
+        (HERE / "TaskFullLayout.HC").read_bytes(),
+        (HERE / "TaskPrefixChecks.HC").read_bytes(),
+    ])
+
+
+def results(output):
+    return [l for l in output.splitlines() if l.startswith("task-full ")]
+
+
+def run(aiwnios, boot, jdk):
+    root, aiwnios = boot.resolve(strict=True), aiwnios.resolve(strict=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AIWN_")}
+    env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", AIWN_BLOCK_STRICT="1",
+               AIWN_BLOCK_BACKEND="1")
+    with tempfile.TemporaryDirectory(prefix="holyc-jvm-task-full-") as work:
+        d = Path(work)
+        for name in ("Src", "Doc", "God", "HCRT2.BIN", "HCRT2.DBG.Z"):
+            (d / name).symlink_to(root / name)
+        native_source = d / "TaskFullWithChecks.HC"
+        native_source.write_bytes(unchanged())
+        (d / "Main.HC").write_bytes((HERE / "TaskFullNative.HC").read_bytes())
+        native = subprocess.run([aiwnios, "-F", "-dc", "Main.HC"], cwd=d, env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, timeout=60, check=True)
+        reference = results(native.stdout)
+        if len(reference) != 3:
+            raise ValueError(f"Native TaskInit did not return in all three cases:\n{native.stdout}\n{native.stderr}")
+        guest_source = d / "GuestTaskInit.HC"
+        guest_source.write_bytes(EXTERNALS + unchanged())
+        subprocess.run([sys.executable, ROOT / "tools/holyc-to-jvm.py", "--unsafe", "--module",
+                        "--data-import", "text=aiwnios/runtime/TaskHost.text:()J",
+                        "--data-import", "blkdev=aiwnios/runtime/TaskHost.blkdev:()J",
+                        "--import", "HeapCtrlInit=aiwnios/runtime/TaskHost.heapCtrlInit:(JJJ)J",
+                        "--import", "CAlloc=aiwnios/runtime/DataHeap.calloc:(JJ)J",
+                        "--import", "MAlloc=aiwnios/runtime/DataHeap.malloc:(JJ)J",
+                        "--import", "DrvTextAttrGet=aiwnios/runtime/TaskHost.driveTextAttr:(J)J",
+                        "--import", "StrNew=aiwnios/runtime/GuestStrings.strNew:(JJ)J",
+                        "--import", "Seed=aiwnios/runtime/TaskHost.seed:(JJ)J",
+                        aiwnios, root, guest_source, METHODS, d / "KernelTaskHarness.class"],
+                       env=env, timeout=60, check=True)
+        host = ROOT / "runtime/jvm/aiwnios/runtime"
+        air = ROOT / "vendor/air/runtime/java/air/runtime"
+        java = jdk / "bin/java"
+        subprocess.run([jdk / "bin/javac", "--release", "22", "-cp", d, "-d", d,
+                        *(host / (n+".java") for n in ("DataHeap", "HeapBootstrap", "GuestStrings")),
+                        *(air / (n+".java") for n in ("NativeMemory", "StaticData", "ModuleBlobs", "TaskContext")),
+                        HERE / "TaskHost.java"],
+                       timeout=60, check=True)
+        deny = ["--illegal-native-access=deny"]
+        if subprocess.run([java, *deny, "-version"], capture_output=True, timeout=10).returncode:
+            deny = []
+        jvm = subprocess.run([java, *deny, "-Xverify:all", "-cp", d, "aiwnios.runtime.TaskHost"],
+                             timeout=60, text=True, stdout=subprocess.PIPE, check=True)
+        if results(jvm.stdout) != reference:
+            raise ValueError(f"TaskInit native/JVM mismatch:\n{reference!r}\n{jvm.stdout}")
+        print(jvm.stdout, end="")
+        print("Unchanged standalone TaskInit matched native output in all 3 cases; HCRT boot not run.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("aiwnios", type=Path)
+    parser.add_argument("boot_dir", type=Path)
+    parser.add_argument("--jdk", type=Path, required=True, help="JDK home (22+)")
+    args = parser.parse_args()
+    run(args.aiwnios, args.boot_dir, args.jdk)

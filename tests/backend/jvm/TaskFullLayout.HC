@@ -1,0 +1,23 @@
+I64 Layout(I64 n) {
+  switch(n) {
+  case 0: return sizeof(CTask);
+  case 1: return sizeof(CTextGlbls);
+  case 2: return sizeof(CBlkDevGlbls);
+  case 3: return offset(CTextGlbls.cols);
+  case 4: return offset(CTextGlbls.rows);
+  case 5: return offset(CBlkDevGlbls.boot_drv_let);
+  case 6: return offset(CTask.rand_seed);
+  case 7: return offset(CTask.task_flags);
+  case 8: return offset(CTask.stk);
+  case 9: return offset(CTask.border_attr);
+  case 10: return offset(CTask.win_right);
+  case 11: return offset(CTask.win_bottom);
+  case 12: return offset(CTask.cur_dir);
+  case 13: return offset(CTask.cur_dv);
+  case 14: return offset(CBlkDevGlbls.home_dir);
+  case 15: return offset(CBlkDevGlbls.let_to_drv);
+  case 16: return MEM_DFT_STK;
+  case 17: return TASKf_NONTIMER_RAND;
+  default: return -1;
+  }
+}

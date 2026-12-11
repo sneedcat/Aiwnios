@@ -113,3 +113,4 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 3. `git status` — No stray binaries (`aiwnios`, `*.wasm`, `HCRT2.BIN`, `*.log`, `*.png`).
 
 - [x] Run the original TaskInit prefix through both heaps, queues, and the task hash table on the JVM.
+- [x] Run the unchanged TaskInit method under a Java test host and compare three native directory scenarios.

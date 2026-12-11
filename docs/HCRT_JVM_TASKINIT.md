@@ -62,3 +62,18 @@ renames the function, and adds a return at that boundary. The original HolyC
 the two heap controls and task-owned allocations call explicit Java imports.
 The native and JVM runs pass the same 1,046 task, queue, and hash-table checks.
 The probe stops before stack allocation. It does not complete TaskInit.
+
+## The complete method runs with an explicit JVM host
+
+Run `taskinit_full.py /path/to/aiwnios /path/to/boot --jdk /path/to/jdk-27`.
+This extracts the unchanged `Src/KTask.HC` body, not the truncated prefix.
+Identical native and JVM result rows cover the default `/Home`, an inherited
+current directory, and a configured drive/home. Each covers 1,046 task,
+queue, and hash-table checks, plus stack size, display and current directory.
+The Java fixture also checks the drive pointer and deterministic seed update.
+
+The fixture provides owned global regions and the task/drive/seed host
+bindings. These are not an OS bootstrap or a scheduler. The code heap
+contains an initialized descriptor but no executable allocation support.
+This independently verifies TaskInit; the real ordered HCRT probe still
+stops at record 615 rather than calling this host.

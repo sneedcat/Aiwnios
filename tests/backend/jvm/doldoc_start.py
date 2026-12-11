@@ -139,6 +139,16 @@ def export(binary, root, out, env, markup=False):
         end=parser.index(b"  } catch {")
         parser=parser[:end]+b"  }\n  return doc_e;\n}\n"
         parser=parser.replace(b"  try {",b"  {",1)
+        parser=parser.replace(b"      j=PrsDocFlags(cc,&doc_e->de_flags,&doc_e->type);",
+                              b"      j=PrsDocFlags(cc,&doc_e->de_flags,&doc_e->type);"
+                              b"\n      JvmDocViewerFlags(st,i,doc_e->de_flags);")
+        parser=parser.replace(b"j=PrsDocFlagSingle(cc,&doc_e->de_flags,&doc_e->type,TRUE);",
+                              b"j=PrsDocFlagSingle(cc,&doc_e->de_flags,&doc_e->type,TRUE);"
+                              b"\n\tJvmDocViewerFlags(st,i,doc_e->de_flags);")
+        parser=parser.replace(b"    } else {\npd_err:",
+                              b"      JvmDocViewerBounds(st,doc_e);\n    } else {\npd_err:")
+        parser=(b"extern U0 JvmDocViewerFlags(U8 *,I64,I64);"
+                b" extern U0 JvmDocViewerBounds(U8 *,CDocEntry *);\n")+parser
         parser=parser.replace(b"Bsf(de_flags)",b"JvmDocBsf(de_flags)")
         parser=re.sub(rb'MStrPrint\("[^"]+",st2\)',b'JvmUnsupportedDocString',parser)
         parser=body("DocPlain.HC",b"I64 PrsDocFlagSingle(",b"U8 *Doc2PlainText(")+parser
@@ -244,10 +254,11 @@ def export(binary, root, out, env, markup=False):
     })
     if markup:
         imports.pop("PrsDollarCmd")
-        methods.extend(("JvmDocReadWelcome","JvmDocMarkupTables","JvmDocFreeMarkupTables","PrsDollarCmd","PrsDocFlags","PrsDocFlagSingle",
+        methods.extend(("JvmDocReadOnly","JvmDocViewerFlags","JvmDocViewerBounds","JvmDocMarkupTables","JvmDocFreeMarkupTables","PrsDollarCmd","PrsDocFlags","PrsDocFlagSingle",
                         "LexExtStr","DocLoad","DocRead","JvmDocLiteral","JvmDocReleaseLex","JvmDocAssertNoBins","JvmDocVerifyRead","JvmDocWelcomeHash"))
         imports.update({
             "CmpCtrlNew":f"{HOST}.newLex:(JJJ)J","CmpCtrlDel":f"{HOST}.closeLex:(J)V",
+            "JvmDocRejectedMarkup":f"{HOST}.rejectedMarkup:(J)V",
             "JvmDocBsf":f"{HOST}.firstBit:(J)J","Lex":f"{HOST}.lex:(J)J","LexGetChar":"HolyCLex.LexGetChar:(J)J",
             "LexExpressionI64":f"{HOST}.literal:(J)J","LexExpression":f"{HOST}.literal:(J)J",
             "DefineMatch":f"{HOST}.unsupported3J:(JJJ)J","DocBinPtrRst":f"{HOST}.unsupported2J:(JJ)J",

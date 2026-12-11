@@ -1,6 +1,7 @@
 import aiwnios.runtime.GuestEnvironment;
 import aiwnios.runtime.HcrtKernel;
 import aiwnios.runtime.HcrtGraphics;
+import aiwnios.runtime.HcrtDolDoc;
 import aiwnios.runtime.HcrtTerminal;
 import aiwnios.runtime.HcrtTaskRuntime;
 import aiwnios.runtime.HcrtKeyboard;
@@ -94,7 +95,7 @@ class HcrtStaticStartup {
                              var legacyDisplay = keyRecord == null || kmain ? null : runtime.createDisplay();
                              var displayScope = legacyDisplay == null ? null : legacyDisplay.enter()) {
                             var display = environment == null ? legacyDisplay : environment.display();
-                            if (environment != null) environment.io().mount('T',Path.of("."),false);
+                            if (environment != null) environment.io().mount('T',HcrtDolDoc.bootDriveRoot(),false);
                             var adamIo=environment == null ? null : environment.io().newTask(runtime.data(),'T');
                             try (var environmentScope = environment == null ? null : environment.enter(adamIo);
                                  var keyboard = keyRecord == null ? null : new HcrtKeyboard(task,counts,globals.addresses(),display)) {

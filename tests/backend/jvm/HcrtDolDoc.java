@@ -2,6 +2,7 @@ package aiwnios.runtime;
 
 import air.runtime.ModuleBlobs;
 import air.runtime.NativeCalls;
+import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -9,14 +10,21 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.Locale;
 
-/** Bounded, plain DolDoc over the live Java task and virtual drive environment. */
+/** Bounded DolDoc over the live Java task and virtual drive environment. */
 public final class HcrtDolDoc implements AutoCloseable {
     private static final ThreadLocal<HcrtDolDoc> ACTIVE=new ThreadLocal<>();
+    private static final String DOCUMENT_PATH="R:/Doc/Viewer.DD";
+    private static final int MAX_DOCUMENT_BYTES=64*1024;
+    private static final ThreadLocal<LocalFile> LOCAL_FILE=new ThreadLocal<>();
     private static final ValueLayout.OfByte BYTE=ValueLayout.JAVA_BYTE;
     private final Arena arena=Arena.ofShared();
     private final Class<?> guest=Class.forName("HcrtCompiledDolDoc");
@@ -24,6 +32,7 @@ public final class HcrtDolDoc implements AutoCloseable {
     private final MemorySegment state;
     private final MemorySegment[] bitmaps=new MemorySegment[7];
     private final long diskAddress;
+    private final FormattedSource formatted;
     private final NativeCalls.Registration link;
     private long completedWrites;
     private long tokenCtrl;
@@ -31,7 +40,8 @@ public final class HcrtDolDoc implements AutoCloseable {
     private final java.util.ArrayList<Long> tokenAllocations=new java.util.ArrayList<>();
     private ShellSession shell;
 
-    private HcrtDolDoc(HcrtTaskRuntime task) throws Exception {
+    private HcrtDolDoc(HcrtTaskRuntime task,FormattedSource formatted) throws Exception {
+        this.formatted=formatted;
         diskAddress=task.blkdevSegment().address();
         try {
             var layout=guest.getMethod("JvmDocLayout",long.class);
@@ -58,7 +68,7 @@ public final class HcrtDolDoc implements AutoCloseable {
             var destination=directory.resolve("save.txt");
             Files.writeString(destination,"pre-existing data that is longer than the edited file\n".repeat(4));
             try (var mount=environment.io().mountTemporary('J',directory,true);
-                 var doc=new HcrtDolDoc(task); var strings=task.stringScope().registerModule(doc.guest);
+                 var doc=new HcrtDolDoc(task,null); var strings=task.stringScope().registerModule(doc.guest);
                  var blobs=compiler.registerModuleBlobs(doc.guest)) {
                 if (ACTIVE.get()!=null) throw new IllegalStateException("Nested plain DolDoc probe");
                 ACTIVE.set(doc);
@@ -84,8 +94,79 @@ public final class HcrtDolDoc implements AutoCloseable {
         }
     }
 
+    record FormattedSource(String title,byte[] content,boolean bundled) {}
+    private record LocalFile(FormattedSource source,Path bootRoot) {}
+
+    /** Snapshot exactly one regular file before starting the guest. The caller's
+     * path (and its parent directory) are never exposed to guest code. */
+    public static AutoCloseable openLocalFile(Path path) throws IOException {
+        if (LOCAL_FILE.get()!=null) throw new IllegalStateException("A DolDoc file is already open");
+        Path name=path.getFileName();
+        if (name==null || !name.toString().toUpperCase(Locale.ROOT).endsWith(".DD"))
+            throw new IllegalArgumentException("DolDoc viewer requires a local .DD file");
+        var attrs=Files.readAttributes(path,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
+        if (!attrs.isRegularFile())
+            throw new IllegalArgumentException("DolDoc viewer requires a regular .DD file, not a directory or link");
+        if (attrs.size()>MAX_DOCUMENT_BYTES)
+            throw new IllegalArgumentException("DolDoc file exceeds 64 KiB");
+        byte[] content;
+        try (var in=Files.newInputStream(path,StandardOpenOption.READ,LinkOption.NOFOLLOW_LINKS)) {
+            content=in.readNBytes(MAX_DOCUMENT_BYTES+1);
+        }
+        checkSource(content);
+        Path empty=Files.createTempDirectory("aiwn-jvm-viewer-");
+        try {
+            // KMain enters Compiler at startup; give it no host media.
+            Files.createDirectory(empty.resolve("Compiler"));
+            LOCAL_FILE.set(new LocalFile(new FormattedSource("Aiwnios "+name,content,false),empty));
+        } catch (Exception | Error failure) {
+            try {Files.deleteIfExists(empty.resolve("Compiler")); Files.deleteIfExists(empty);}
+            catch(IOException cleanup) {failure.addSuppressed(cleanup);}
+            throw failure;
+        }
+        return () -> {
+            LOCAL_FILE.remove();
+            Files.delete(empty.resolve("Compiler"));
+            Files.delete(empty);
+        };
+    }
+
+    private static void checkSource(byte[] content) {
+        if (content.length==0 || content.length>MAX_DOCUMENT_BYTES)
+            throw new IllegalArgumentException("DolDoc file must contain 1..65536 bytes");
+        // A terminal zero is ordinary DolDoc; bytes after it are binary media.
+        boolean open=false;
+        for(int i=0;i<content.length;i++) {
+            if(content[i]==0 && i+1<content.length)
+                throw new IllegalArgumentException("DolDoc binary attachments are not supported");
+            // DocPutS treats each pair of dollar delimiters as a command,
+            // including the empty command for a literal dollar.
+            if(content[i]=='$') open=!open;
+        }
+        if(open) throw new IllegalArgumentException("Unterminated DolDoc command");
+    }
+
+    public static Path bootDriveRoot() {
+        var file=LOCAL_FILE.get();
+        return file==null?Path.of("."):file.bootRoot();
+    }
+
+    static FormattedSource localSource() {
+        var file=LOCAL_FILE.get();
+        return file==null?null:file.source();
+    }
+
+    static FormattedSource bundledWelcome() throws IOException {
+        try(var in=HcrtDolDoc.class.getResourceAsStream("/boot/Start.DD")) {
+            if(in==null) throw new IOException("Boot image is missing the original Start.DD");
+            byte[] content=in.readNBytes(MAX_DOCUMENT_BYTES+1);
+            checkSource(content);
+            return new FormattedSource("Aiwnios Start.DD",content,true);
+        }
+    }
+
     static void verifyWelcome(HcrtTaskRuntime task,HcrtCompilerStartup compiler,GuestEnvironment environment) throws Exception {
-        try(var session=new EditorSession(task,compiler,environment,true);
+        try(var session=new EditorSession(task,compiler,environment,bundledWelcome());
             var active=session.enter()) {
             try {session.attach();}
             finally {session.detach();}
@@ -121,32 +202,26 @@ public final class HcrtDolDoc implements AutoCloseable {
         return address;
     }
 
-    /** An actual guest plaintext editor bound to the scheduled foreground task. */
+    /** A guest document bound to the scheduled foreground task. */
     static final class EditorSession implements AutoCloseable {
-        private final Path directory=Files.createTempDirectory("aiwn-jvm-editor-");
+        private final Path directory;
         private final java.util.ArrayDeque<AutoCloseable> scopes=new java.util.ArrayDeque<>();
         private final HcrtDolDoc host;
         private long document;
         private boolean saved;
-        private final boolean welcome;
+        private final FormattedSource formatted;
 
         EditorSession(HcrtTaskRuntime task,HcrtCompilerStartup compiler,GuestEnvironment environment,
-                      boolean welcome) throws Exception {
-            this.welcome=welcome;
+                      FormattedSource formatted) throws Exception {
+            this.formatted=formatted;
+            directory=formatted==null?Files.createTempDirectory("aiwn-jvm-editor-"):null;
             try {
-                if(welcome) {
-                    Files.createDirectory(directory.resolve("Doc"));
-                    try(var input=HcrtDolDoc.class.getResourceAsStream("/boot/Start.DD")) {
-                        if(input==null) throw new IllegalStateException("Boot image is missing the original Start.DD");
-                        Files.copy(input,directory.resolve("Doc/Start.DD"));
-                    }
-                    scopes.push(environment.io().mountTemporary('R',directory,false));
-                } else scopes.push(environment.io().mountTemporary('J',directory,true));
-                host=new HcrtDolDoc(task);
+                if(directory!=null) scopes.push(environment.io().mountTemporary('J',directory,true));
+                host=new HcrtDolDoc(task,formatted);
                 scopes.push(host);
                 scopes.push(task.stringScope().registerModule(host.guest));
                 scopes.push(compiler.registerModuleBlobs(host.guest));
-                if(!welcome) Files.writeString(directory.resolve("save.txt"),"old longer content\n".repeat(12));
+                if(directory!=null) Files.writeString(directory.resolve("save.txt"),"old longer content\n".repeat(12));
             } catch (Exception | Error failure) {
                 try { close(); } catch(Exception cleanup) { failure.addSuppressed(cleanup); }
                 throw failure;
@@ -170,13 +245,15 @@ public final class HcrtDolDoc implements AutoCloseable {
 
         void attach() throws Exception {
             host.initialize();
-            if(welcome) {
+            if(formatted!=null) {
                 host.guest.getMethod("JvmDocMarkupTables").invoke(null);
-                long path=host.allocate("R:/Doc/Start.DD");
+                long path=host.allocate(DOCUMENT_PATH);
                 try {
-                    document=(long)host.guest.getMethod("JvmDocReadWelcome",long.class).invoke(null,path);
+                    document=(long)host.guest.getMethod("JvmDocReadOnly",long.class).invoke(null,path);
                     long decoded=(long)host.guest.getMethod("JvmDocVerifyRead",long.class).invoke(null,document);
-                    if (decoded==0 || decoded>>>32!=3) throw new AssertionError("Original Start.DD did not parse with three links: "+decoded);
+                    if (decoded<0) throw new IllegalArgumentException("Malformed DolDoc markup");
+                    if (formatted.bundled() && decoded>>>32!=3)
+                        throw new AssertionError("Original Start.DD did not parse with three links: "+decoded);
                     long hash=(long)host.guest.getMethod("JvmDocWelcomeHash",long.class).invoke(null,document);
                     System.out.printf("boot-doldoc-open %d %d %016X%n",decoded&0xffffffffL,decoded>>>32,hash);
                 } finally {free(path);}
@@ -201,7 +278,7 @@ public final class HcrtDolDoc implements AutoCloseable {
         }
 
         void deliver(long code,long key,long scan) throws Exception {
-            if (document==0 || welcome) return;
+            if (document==0 || formatted!=null) return;
             long old=host.completedWrites;
             host.guest.getMethod("JvmDocMessage",long.class,long.class,long.class,long.class)
                 .invoke(null,code,key,scan,document);
@@ -213,7 +290,7 @@ public final class HcrtDolDoc implements AutoCloseable {
                 host.guest.getMethod("JvmDocDetach",long.class).invoke(null,document);
                 document=0;
             }
-            if(welcome) {
+            if(formatted!=null) {
                 if(host.tokenCtrl!=0) closeLex(host.tokenCtrl);
                 host.guest.getMethod("JvmDocFreeMarkupTables").invoke(null);
             }
@@ -225,7 +302,7 @@ public final class HcrtDolDoc implements AutoCloseable {
             catch(Exception cleanup) {
                 if (failure==null) failure=cleanup; else failure.addSuppressed(cleanup);
             }
-            try {
+            if(directory!=null) try {
                 Path output=directory.resolve("save.txt");
                 if(saved) {
                     byte[] data=Files.readAllBytes(output);
@@ -233,10 +310,6 @@ public final class HcrtDolDoc implements AutoCloseable {
                           digest(data));
                 }
                 Files.deleteIfExists(output);
-                if(welcome) {
-                    Files.deleteIfExists(directory.resolve("Doc/Start.DD"));
-                    Files.deleteIfExists(directory.resolve("Doc"));
-                }
                 Files.deleteIfExists(directory);
             } catch(Exception cleanup) {
                 if (failure==null) failure=cleanup; else failure.addSuppressed(cleanup);
@@ -290,23 +363,47 @@ public final class HcrtDolDoc implements AutoCloseable {
     }
 
     public static long firstBit(long value) {return value!=0?Long.numberOfTrailingZeros(value):-1;}
-    public static long readonlyPath(long path,long flags) {
+    private static HcrtDolDoc requireViewerPath(long path,long flags) {
         var doc=scope();
         String name=new String(doc.cString(path),StandardCharsets.US_ASCII);
-        if (!name.equals("R:/Doc/Start.DD") || flags!=0) throw new IllegalArgumentException("Unexpected DolDoc media path");
-        return doc.allocate(name);
+        if (doc.formatted==null || !name.equals(DOCUMENT_PATH) || flags!=0)
+            throw new IllegalArgumentException("DolDoc viewer cannot read another guest path");
+        return doc;
     }
+
+    public static long readonlyPath(long path,long flags) {
+        return requireViewerPath(path,flags).allocate(DOCUMENT_PATH);
+    }
+
     public static long readMarkup(long path,long length,long attributes) {
-        var tail=scope().heap.allocationTail(attributes);
-        if (tail==null || tail.byteSize()<Long.BYTES) throw new IllegalStateException("Unowned DolDoc attributes");
-        tail.set(ValueLayout.JAVA_LONG_UNALIGNED,0,0L);
-        return GuestHostIO.read(path,length);
+        var doc=requireViewerPath(path,0);
+        byte[] content=doc.formatted.content();
+        var size=doc.heap.allocationTail(length);
+        var attr=doc.heap.allocationTail(attributes);
+        if (size==null || size.byteSize()<Long.BYTES || attr==null || attr.byteSize()<Long.BYTES)
+            throw new IllegalStateException("Unowned DolDoc read metadata");
+        long copy=DataHeap.calloc(content.length+1L,0);
+        if(copy==0) throw new OutOfMemoryError("DolDoc viewer input");
+        MemorySegment.copy(MemorySegment.ofArray(content),0,doc.heap.allocation(copy),0,content.length);
+        size.set(ValueLayout.JAVA_LONG_UNALIGNED,0,(long)content.length);
+        attr.set(ValueLayout.JAVA_LONG_UNALIGNED,0,0L);
+        return copy;
     }
+
     public static long noHighlight(long name,long mask,long flags) {
-        byte[] path=scope().cString(name);
-        String s=new String(path,StandardCharsets.US_ASCII);
-        if(s.equals("R:/Doc/Start.DD") && flags==0) return 0;
-        throw unsupported();
+        requireViewerPath(name,flags);
+        return 0;
+    }
+
+    public static void rejectedMarkup(long source) {
+        // Do not display user-provided macro source or control characters in errors.
+        byte[] command=scope().cString(source);
+        int n=0;
+        while (n<command.length && n<20 &&
+            (command[n]>='A' && command[n]<='Z' || command[n]>='a' && command[n]<='z' ||
+             command[n]>='0' && command[n]<='9' || command[n]=='_')) n++;
+        throw new IllegalArgumentException("Unsupported DolDoc viewer tag or flags" +
+            (n==0?"":": "+new String(command,0,n,StandardCharsets.US_ASCII)));
     }
     public static void checkNoBinary(long doc) throws Exception {
         scope().guest.getMethod("JvmDocAssertNoBins",long.class).invoke(null,doc);
@@ -321,7 +418,7 @@ public final class HcrtDolDoc implements AutoCloseable {
 
         ShellSession(HcrtTaskRuntime task,java.util.function.BooleanSupplier open) throws Exception {
             this.open=open;
-            host=new HcrtDolDoc(task);
+            host=new HcrtDolDoc(task,null);
             host.shell=this;
             newline=host.arena.allocateFrom("\n");
         }
@@ -479,6 +576,7 @@ public final class HcrtDolDoc implements AutoCloseable {
         return count;
     }
     public static long write(long path,long data,long size,long date,long attr) {
+        if (scope().formatted!=null) throw new IllegalStateException("DolDoc viewer is read-only");
         if (date!=0 || attr!=0) throw unsupported();
         long result=GuestHostIO.replaceFile(path,data,size);
         if (result!=0) scope().completedWrites++;
@@ -487,7 +585,10 @@ public final class HcrtDolDoc implements AutoCloseable {
     private static UnsupportedOperationException unsupported() {
         return new UnsupportedOperationException("Plain DolDoc checkpoint does not support this rich editor operation");
     }
-    public static long unsupportedLink(long a,long b) {throw unsupported();}
+    public static long unsupportedLink(long a,long b) {
+        if (scope().formatted!=null) return 0;
+        throw unsupported();
+    }
     public static long unsupported0J() {throw unsupported();}
     public static void unsupported0V() {throw unsupported();}
     public static long unsupported1J(long a) {throw unsupported();}

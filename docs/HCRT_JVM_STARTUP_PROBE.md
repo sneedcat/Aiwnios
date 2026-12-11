@@ -545,18 +545,41 @@ geometry. The live editor still accepts only its bound plaintext mode:
 rich document parsing, full editor commands and other layout modes
 remain outside this checkpoint.
 
-### Open the original Start.DD in the live JVM window
+### Open a formatted DolDoc in the live JVM window
 
-Build the image with `--graphics --doldoc --welcome` and launch it with
-`java --illegal-native-access=deny -Xverify:all -jar AiwniosWelcome.jar
---guest-desktop-start`. The original repository file is mounted read-only
-and parsed from live bytes by HolyC DocRead, DocLoad, DocPutS, PrsDollarCmd
-and the generated HolyC lexer. The native oracle compares entry types,
-attributes, geometry, link labels and link targets. The window oracle
-requires the centered welcome glyphs on the actual original framebuffer.
+Use an image built with `--graphics --doldoc --welcome`. To open the original
+bundled welcome screen or select a local standalone file:
 
-This mode opens the bundled Start.DD only. It has no general file picker,
-source include support, live link execution or binary attachment support.
-Command arguments in this mode are integer or character literals.
-The writable plaintext editor remains available separately with
-`--guest-desktop-doldoc`; the welcome never modifies the bundled file.
+```sh
+java --illegal-native-access=deny -Xverify:all -jar Aiwnios.jar --guest-desktop-start
+java --illegal-native-access=deny -Xverify:all -jar Aiwnios.jar --guest-desktop-open "./Doc/CompilerOverview.DD"
+```
+
+The JVM snapshots only the selected regular `.DD` file (1–65,536 bytes),
+without mounting its directory. The guest sees one private read-only file and
+an empty boot drive. HolyC `DocRead`, `DocLoad`, `DocPutS`, `PrsDollarCmd` and
+the generated HolyC lexer parse the bytes. The original guest window manager
+and DolDoc layout render the resulting text, colors, alignment and link labels.
+Links are inert and Ctrl+S cannot write to the source file.
+
+The viewer covers static text markup, not a general file picker or rich editor.
+Numeric markup arguments must be bounded integer or character literals.
+Binary attachments, compressed `.DD.Z` files, code and callbacks, live
+forms, sprites and audio are outside the viewer's supported format. It reports
+unsupported markup instead of executing it. The separate plaintext editor
+remains available with `--guest-desktop-doldoc`.
+
+Use an X11 display or Xvfb for the live differential oracle:
+
+```sh
+xvfb-run -a -s '-screen 0 1024x768x24 -extension GLX +extension XTEST' \
+  python3 tests/backend/jvm/doldoc_file_probe.py --native ./build-native/aiwnios \
+  --jdk "$JAVA_HOME" --jar ./Aiwnios.jar
+```
+
+The fixture is the unmodified repository `Doc/CompilerOverview.DD`: the
+native and JVM results agree on all 25 document entries, six links and
+307,136 RGB pixels. The single 8×8 tile occupied by the live mouse pointer
+is excluded. The oracle also clicks a link and sends Ctrl+S, checks that
+the file and its neighbors are unchanged, rejects invalid media, and
+reopens the bundled welcome screen.

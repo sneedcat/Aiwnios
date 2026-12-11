@@ -1,3 +1,4 @@
+import aiwnios.runtime.HcrtDolDoc;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -20,16 +21,17 @@ public final class HcrtImageMain {
         boolean combined = args.length == 1 && args[0].equals("--guest-desktop-complete");
         boolean welcome = combined || args.length == 1 && args[0].equals("--guest-desktop-start");
         boolean shell = combined || args.length == 1 && args[0].equals("--guest-desktop-shell");
-        boolean graphicsWindow = welcome || shell || editor || args.length == 1 && args[0].equals("--guest-desktop");
+        boolean localFile = args.length == 2 && args[0].equals("--guest-desktop-open");
+        boolean graphicsWindow = localFile || welcome || shell || editor || args.length == 1 && args[0].equals("--guest-desktop");
         if (args.length != 0 && !prompt && !desktop && !terminalTest && !graphicsWindow)
-            throw new IllegalArgumentException("Expected --prompt, --desktop, --terminal-test, --guest-desktop, --guest-desktop-doldoc, --guest-desktop-start, --guest-desktop-shell, or --guest-desktop-complete");
+            throw new IllegalArgumentException("Expected --prompt, --desktop, --terminal-test, --guest-desktop, --guest-desktop-doldoc, --guest-desktop-start, --guest-desktop-shell, --guest-desktop-complete, or --guest-desktop-open PATH.DD");
         if (graphicsWindow && HcrtImageMain.class.getResource("/boot/graphics") == null)
             throw new IllegalArgumentException("This image has no compiled HolyC graphics");
         if (shell && HcrtImageMain.class.getResource("/boot/guest-shell")==null)
             throw new IllegalArgumentException("This image has no compiled HolyC desktop shell");
-        if (welcome && HcrtImageMain.class.getResource("/boot/Start.DD")==null)
-            throw new IllegalArgumentException("This image has no compiled Start.DD reader");
-        if ((editor || welcome || shell) && HcrtImageMain.class.getResource("/boot/doldoc")==null)
+        if ((welcome || localFile) && HcrtImageMain.class.getResource("/boot/Start.DD")==null)
+            throw new IllegalArgumentException("This image has no compiled formatted DolDoc reader; build with --welcome");
+        if ((editor || welcome || shell || localFile) && HcrtImageMain.class.getResource("/boot/doldoc")==null)
             throw new IllegalArgumentException("This image has no compiled DolDoc");
         System.setProperty("hcrt.graphicsWindow",Boolean.toString(graphicsWindow));
         System.setProperty("hcrt.graphicsDoc",Boolean.toString(editor));
@@ -66,7 +68,7 @@ public final class HcrtImageMain {
         System.setProperty("hcrt.doldoc",Boolean.toString(args.length==0 &&
                 HcrtImageMain.class.getResource("/boot/doldoc")!=null));
         Path manifest = Files.createTempFile("aiwnios-jvm-image-", ".txt");
-        try {
+        try (var viewer=localFile?HcrtDolDoc.openLocalFile(Path.of(args[1])):null) {
             Files.write(manifest, read("tables.txt"));
             entry[14] = manifest.toString();
             HcrtStaticStartup.main(entry);

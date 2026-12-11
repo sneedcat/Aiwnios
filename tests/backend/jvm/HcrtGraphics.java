@@ -132,11 +132,12 @@ public final class HcrtGraphics implements AutoCloseable {
                     boolean opening=Boolean.getBoolean("hcrt.graphicsWelcome");
                     if (!opening && Boolean.getBoolean("hcrt.doldocWelcomeProof"))
                         HcrtDolDoc.verifyWelcome(task,compiler,environment);
-                    boolean editing=opening || Boolean.getBoolean("hcrt.graphicsDoc");
+                    var reader=opening?HcrtDolDoc.bundledWelcome():HcrtDolDoc.localSource();
+                    boolean editing=reader!=null || Boolean.getBoolean("hcrt.graphicsDoc");
                     boolean shell=Boolean.getBoolean("hcrt.graphicsShell");
                     try (var window = Boolean.getBoolean("hcrt.graphicsWindow")
-                            ? GuestWindow.open(environment.display(),shell?"Aiwnios HolyC shell":opening?"Aiwnios Start.DD":editing?"Aiwnios HolyC DolDoc":"Aiwnios native HolyC frame") : null;
-                         var editor = editing?new HcrtDolDoc.EditorSession(task,compiler,environment,opening):null;
+                            ? GuestWindow.open(environment.display(),shell?"Aiwnios HolyC shell":reader!=null?reader.title():editing?"Aiwnios HolyC DolDoc":"Aiwnios native HolyC frame") : null;
+                         var editor = editing?new HcrtDolDoc.EditorSession(task,compiler,environment,reader):null;
                          var terminal = shell && window!=null
                              ? new HcrtDolDoc.ShellSession(task,()->!window.closeRequested()) : null) {
                         g.editor=editor;

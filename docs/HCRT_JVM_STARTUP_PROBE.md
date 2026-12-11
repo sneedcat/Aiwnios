@@ -452,3 +452,27 @@ javac -cp AiwniosJvmDesktop.jar -d /tmp/desktop-oracle \
 xvfb-run -a java --illegal-native-access=deny -Xverify:all \
     -cp /tmp/desktop-oracle:AiwniosJvmDesktop.jar DesktopTerminalOracle
 ```
+
+### Original HolyC graphics frame checkpoint
+
+Add `--graphics` to the `--kmain` build, without `--prompt` or `--terminal`.
+This mode runs the single-CPU path of the original `InitCPUs`, then
+`GrInit1`, `GrInit2`, `GrSetUpTables`, and the original `GrUpdateScrn` as
+AIR-emitted JVM bytecode. The Java host provides the display surface and
+palette sink; it does not draw the guest glyphs, borders or framebuffer.
+
+The frame fixture configures matching window geometry through the original
+`WinHorz`/`WinVert` and `WinZBufUpdate` code, and draws a sample through the
+original text layer. Both native and JVM paths join the `KBCb` keyboard FIFO
+with `CheckForKBData` and the original Ctrl+Alt+F font callback. The test
+compares identical SHA-256 digests for two distinct complete 640×480 PAL8
+frames and verifies that the Java RGB surface presented every pixel with
+its guest palette. Native Aiwnios contributes only the offline compiler
+and differential oracle; the standalone JAR reruns both frames with native
+access denied.
+
+This checkpoint renders on Adam's task and stops after two frames. It does
+not run the permanent `WinMgrTask`/DolDoc application loop, or start native
+multicore, screen recording and ODE services. The JVM fixture fails if it
+reaches an unbound DolDoc or nonempty ODE path; it does not substitute a
+Java drawing implementation for those services.

@@ -1,5 +1,6 @@
 import aiwnios.runtime.GuestEnvironment;
 import aiwnios.runtime.HcrtKernel;
+import aiwnios.runtime.HcrtGraphics;
 import aiwnios.runtime.HcrtTerminal;
 import aiwnios.runtime.HcrtTaskRuntime;
 import aiwnios.runtime.HcrtKeyboard;
@@ -107,6 +108,8 @@ class HcrtStaticStartup {
                                         if (keyboard != null) keyboard.exercise();
                                         if (mouse != null) mouse.exercise();
                                         if (environment != null && keyboard != null) keyboard.verifyFontShortcut();
+                                        if (Boolean.getBoolean("hcrt.graphics"))
+                                            HcrtGraphics.run(runtime,startup,environment,keyboard);
                                         if (desktopInput != null)
                                             HcrtTerminal.run(runtime,environment,adamIo,keyboard,mouse,desktopInput,desktopConsole,terminal.equals("desktop"));
                                         else if (environment != null && Boolean.getBoolean("hcrt.prompt")) runPrompt(environment);

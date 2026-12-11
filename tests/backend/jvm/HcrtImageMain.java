@@ -42,6 +42,8 @@ public final class HcrtImageMain {
         }
         System.setProperty("hcrt.kmain", Boolean.toString(
                 HcrtImageMain.class.getResource("/boot/kmain") != null));
+        System.setProperty("hcrt.graphics",Boolean.toString(
+                HcrtImageMain.class.getResource("/boot/graphics") != null));
         Path manifest = Files.createTempFile("aiwnios-jvm-image-", ".txt");
         try {
             Files.write(manifest, read("tables.txt"));

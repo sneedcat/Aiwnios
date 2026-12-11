@@ -17,6 +17,7 @@ public final class HcrtCompilerStartup implements AutoCloseable {
     private static final StackWalker WALKER = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
     private record Site(Class<?> owner, String method, String descriptor, int bytecodeOffset) {}
     private Class<?> kernelGuest;
+    private final List<Class<?>> extraModules = new ArrayList<>();
     private final Map<Site, Long> addresses = new HashMap<>();
     private final Map<Long, Site> symbols = new HashMap<>();
     private final Class<?> guest;
@@ -106,6 +107,8 @@ public final class HcrtCompilerStartup implements AutoCloseable {
         else {
             byte[] copy = ModuleBlobs.readBytes(c.guest, src, n);
             if (copy == null && c.kernelGuest != null) copy = ModuleBlobs.readBytes(c.kernelGuest,src,n);
+            for (int i=0;copy==null && i<c.extraModules.size();i++)
+                copy=ModuleBlobs.readBytes(c.extraModules.get(i),src,n);
             if (copy == null) throw new IllegalArgumentException("Unregistered MemCpy source");
             MemorySegment.copy(copy, 0, target, ValueLayout.JAVA_BYTE, 0, n);
         }
@@ -116,6 +119,16 @@ public final class HcrtCompilerStartup implements AutoCloseable {
         if ((owner == null) == (kernelGuest == null) || current() != this)
             throw new IllegalStateException("Kernel string owner mismatch");
         kernelGuest = owner;
+    }
+
+    public AutoCloseable registerModuleBlobs(Class<?> module) {
+        if (current()!=this || module==null || extraModules.contains(module))
+            throw new IllegalStateException("Invalid extra boot module");
+        extraModules.add(module);
+        return () -> {
+            if (current()!=this || !extraModules.remove(module))
+                throw new IllegalStateException("Mismatched extra boot module");
+        };
     }
 
     /** KMain's original SysDefinesLoad calls the same linked HolyC routine on Adam. */

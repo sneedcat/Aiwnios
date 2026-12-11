@@ -1,0 +1,239 @@
+package aiwnios.runtime;
+
+import air.runtime.ModuleBlobs;
+import air.runtime.NativeCalls;
+import air.runtime.NativeMemory;
+import air.runtime.TaskContext;
+import java.awt.image.DataBufferInt;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.invoke.VarHandle;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+
+/** Java host for the original HolyC graphics code, not a desktop renderer. */
+public final class HcrtGraphics implements AutoCloseable {
+    private static final ValueLayout.OfLong LONG=ValueLayout.JAVA_LONG_UNALIGNED;
+    private static final ValueLayout.OfInt INT=ValueLayout.JAVA_INT_UNALIGNED;
+    private static final ValueLayout.OfShort SHORT=ValueLayout.JAVA_SHORT_UNALIGNED;
+    private static final ValueLayout.OfByte BYTE=ValueLayout.JAVA_BYTE;
+    private static final int WIDTH=640,HEIGHT=480;
+    private static final ThreadLocal<HcrtGraphics> ACTIVE=new ThreadLocal<>();
+    private final Arena arena=Arena.ofConfined();
+    private final Class<?> guest=Class.forName("HcrtCompiledGraphics");
+    private final DataHeap heap=DataHeap.currentOwner();
+    private final MemorySegment gr,winmgr,stdPalette,currentPalette,manager,drawTask,ode,setPalette;
+    private final List<NativeCalls.Registration> registrations=new ArrayList<>();
+    private final long cpuBytes;
+
+    private HcrtGraphics() throws Exception {
+        try {
+            var bytes=guest.getMethod("GraphicsBytes",long.class);
+            gr=arena.allocate((long)bytes.invoke(null,0L),8);
+            winmgr=arena.allocate((long)bytes.invoke(null,1L),8);
+            long paletteBytes=(long)bytes.invoke(null,2L);
+            if (paletteBytes!=128) throw new IllegalStateException("Unexpected HolyC palette ABI");
+            stdPalette=arena.allocate(paletteBytes,8);
+            currentPalette=arena.allocate(paletteBytes,8);
+            manager=arena.allocate(8,8);
+            drawTask=arena.allocate(8,8);
+            ode=arena.allocate(8,8);
+            setPalette=arena.allocate(8,8);
+            cpuBytes=(long)bytes.invoke(null,3L);
+            if (cpuBytes!=64L*272) throw new IllegalStateException("Unexpected HolyC CPU ABI");
+            register("PaletteSetStd",0);
+            register("DCTransform",4);
+            register("DCLighting",5);
+            register("SCRoutine",1);
+        } catch (Exception | Error failure) {
+            close();
+            throw failure;
+        }
+    }
+
+    private void register(String name,int arity) throws ReflectiveOperationException {
+        Class<?>[] in=new Class<?>[arity];
+        Arrays.fill(in,long.class);
+        var target=MethodHandles.publicLookup().findStatic(guest,name,MethodType.methodType(void.class,in));
+        registrations.add(NativeCalls.registerManaged(MethodHandles.filterReturnValue(target,
+            MethodHandles.constant(long.class,0L)),"J".repeat(arity)+":J"));
+    }
+
+    private static HcrtGraphics active() {
+        HcrtGraphics g=ACTIVE.get();
+        if (g==null || DataHeap.currentOwner()!=g.heap)
+            throw new IllegalStateException("No bound HolyC graphics host");
+        return g;
+    }
+
+    private void invoke(String method) throws Exception { guest.getMethod(method).invoke(null); }
+    private long inspect(long field) throws Exception {
+        return (long)guest.getMethod("GraphicsInspect",long.class).invoke(null,field);
+    }
+
+    public static void run(HcrtTaskRuntime task,HcrtCompilerStartup compiler,GuestEnvironment environment,
+                           HcrtKeyboard keyboard) throws Exception {
+        if (ACTIVE.get()!=null) throw new IllegalStateException("Nested HolyC graphics host");
+        try (var g=new HcrtGraphics();
+             var strings=task.stringScope().registerModule(g.guest);
+             var sources=compiler.registerModuleBlobs(g.guest)) {
+            ACTIVE.set(g);
+            try {
+                g.invoke("InitCPUs");
+                g.invoke("GraphicsLoadPalette");
+                g.invoke("GrInit1");
+                g.invoke("GrInit2");
+                g.invoke("GrSetUpTables");
+                g.guest.getMethod("GraphicsInitManager",long.class).invoke(null,TaskContext.load(0,0xf0));
+                g.invoke("GraphicsOpen");
+                g.invoke("PaletteSetStd");
+                String first=g.frame(environment.display());
+                g.toggleFont(environment.display(),keyboard);
+                try {
+                    String second=g.frame(environment.display());
+                    if (first.equals(second)) throw new AssertionError("Guest font input did not change actual pixels");
+                    System.out.printf("boot-graphics-frame 0 %s%nboot-graphics-frame 1 %s%n",first,second);
+                } finally { g.toggleFont(environment.display(),keyboard); }
+                for (long i=0;i<9;i++)
+                    System.out.printf("boot-graphics %d %d%n",i,g.inspect(i));
+                if (g.inspect(11)!=1) throw new AssertionError("Graphics ran without original InitCPUs state");
+            } finally { ACTIVE.remove(); }
+        }
+    }
+
+    private void toggleFont(GuestDisplay display,HcrtKeyboard keyboard) throws Exception {
+        long prior=HcrtKernel.currentFont();
+        long scan=keyboard.keyScan('f',true);
+        if (!display.postKey('f',scan) || display.drainInput(1)!=1)
+            throw new IllegalStateException("Could not deliver the real font event");
+        keyboard.pump();
+        long word=DataHeap.calloc(8,0);
+        if (word==0) throw new OutOfMemoryError("Graphics key result");
+        try {
+            if (keyboard.routeKeys(word,ignored->{})!=1 || HcrtKernel.currentFont()==prior)
+                throw new AssertionError("HolyC keyboard did not swap the guest font");
+        } finally { DataHeap.free(word); }
+    }
+
+    private String frame(GuestDisplay display) throws Exception {
+        invoke("GraphicsWriteSample");
+        long old=display.frameNumber();
+        long drawn=(long)guest.getMethod("GrUpdateScrn").invoke(null);
+        if (drawn!=1 || display.frameNumber()!=old+1)
+            throw new IllegalStateException("Original GrUpdateScrn did not present a frame");
+        byte[] paletteIndices=heap.allocation(inspect(9)).asSlice(0L,WIDTH*HEIGHT).toArray(BYTE);
+        int[] presented=((DataBufferInt)display.image().getRaster().getDataBuffer()).getData();
+        for (int i=0;i<presented.length;i++) {
+            long color=currentPalette.getAtIndex(LONG,paletteIndices[i]&15);
+            int rgb=(int)((color>>>32)&65535)/257<<16 | (int)((color>>>16)&65535)/257<<8 | (int)(color&65535)/257;
+            if (rgb!=presented[i]) throw new AssertionError("Presented color differs at pixel "+i);
+        }
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(paletteIndices));
+    }
+
+    // Only graphics-owned storage and scoped DataHeap blocks can enter these host APIs.
+    private MemorySegment span(long address) {
+        for (MemorySegment s : new MemorySegment[]{gr,winmgr,stdPalette,currentPalette,manager,drawTask,ode,setPalette}) {
+            long off=address-s.address();
+            if (Long.compareUnsigned(off,s.byteSize())<0) return s.asSlice(off);
+        }
+        return heap.allocationTail(address);
+    }
+
+    private MemorySegment required(long address,long size) {
+        var s=span(address);
+        if (s==null) throw new IllegalArgumentException("Unowned guest graphics address");
+        return s.asSlice(0,size);
+    }
+
+    private byte[] cString(long address) {
+        var blob=ModuleBlobs.readCString(guest,address);
+        if (blob!=null) return blob;
+        var span=span(address);
+        if (span!=null) {
+            for (long i=0,n=Math.min(span.byteSize(),1L<<20);i<n;i++)
+                if (span.get(BYTE,i)==0) return span.asSlice(0,i).toArray(BYTE);
+        }
+        throw new IllegalArgumentException("Invalid guest graphics string");
+    }
+
+    public static long graphics() { return active().gr.address(); }
+    public static long winmgr() { return active().winmgr.address(); }
+    public static long stdPalette() { return active().stdPalette.address(); }
+    public static long currentPalette() { return active().currentPalette.address(); }
+    public static long manager() { return active().manager.address(); }
+    public static long drawingTask() { return active().drawTask.address(); }
+    public static long odeFactor() { return active().ode.address(); }
+    public static long setStdPalette() { return active().setPalette.address(); }
+    public static long PaletteSetStd() { return active().registrations.get(0).handle(); }
+    public static long DCTransform() { return active().registrations.get(1).handle(); }
+    public static long DCLighting() { return active().registrations.get(2).handle(); }
+    public static long SCRoutine() { return active().registrations.get(3).handle(); }
+
+    // The ordered startup probe holds target_fps immediately before cnts.
+    public static long targetFps() { return HcrtKeyboard.counts()-Long.BYTES; }
+    public static long defineList(long name,long data) throws Exception { return HcrtCompilerStartup.defineList(name,data); }
+    public static long isValidPtr(long address) {
+        return address!=0 && active().heap.allocationTail(address)!=null ? 1 : 0;
+    }
+    public static void free(long address) { if(address!=0) DataHeap.free(address); }
+    public static long memSet(long dst,long value,long size) {
+        var g=active();
+        if (dst==HcrtKeyboard.cpu() && size==g.cpuBytes && value==0) {
+            for (long at=0;at<size;at+=8) NativeMemory.store(dst+at,0,8);
+        } else g.required(dst,size).fill((byte)value);
+        return dst;
+    }
+    public static long memSetU16(long dst,long value,long count) {
+        var s=active().required(dst,Math.multiplyExact(count,2));
+        for(long i=0;i<count;i++) s.setAtIndex(SHORT,i,(short)value);
+        return dst;
+    }
+    public static long memSetU32(long dst,long value,long count) {
+        var s=active().required(dst,Math.multiplyExact(count,4));
+        for(long i=0;i<count;i++) s.setAtIndex(INT,i,(int)value);
+        return dst;
+    }
+    public static long memCpy(long dst,long src,long count) {
+        var g=active();
+        var target=g.required(dst,count);
+        var source=g.span(src);
+        if (source!=null) MemorySegment.copy(source,0,target,0,count);
+        else {
+            var bytes=ModuleBlobs.readBytes(g.guest,src,Math.toIntExact(count));
+            if (bytes==null) throw new IllegalArgumentException("Unowned guest graphics MemCpy source");
+            MemorySegment.copy(MemorySegment.ofArray(bytes),0,target,0,count);
+        }
+        return dst;
+    }
+    public static long strCmp(long a,long b) {
+        var g=active();
+        return Arrays.compareUnsigned(g.cString(a),g.cString(b));
+    }
+    public static double seconds() { return GuestHostIO.ticksMicros()/1_000_000.0; }
+    public static double lowPass(double rate,double prior,double sample,double dt) {
+        double f=Math.exp(-rate*dt);
+        return prior*f+sample*(1.0-f);
+    }
+    public static void pause() { VarHandle.fullFence(); Thread.onSpinWait(); }
+    public static long isCmdLineMode2() { return 0; }
+    public static void termSize(long cols,long rows) { textMode(); }
+    public static void setTerminalSize(long cols,long rows) { textMode(); }
+    public static void textMode() { throw new UnsupportedOperationException("Native TUI presenter not used in Java graphics"); }
+    public static void unsupportedDocument(long task) { throw new UnsupportedOperationException("DolDoc graphics not loaded"); }
+    public static void unsupportedOde(long task) { throw new UnsupportedOperationException("Nonempty guest ODEs not loaded"); }
+    public static void unsupportedCpu(long callback,long cpu,long index) {
+        throw new UnsupportedOperationException("This Java guest has only CPU zero");
+    }
+    public static void fail(long tag,long noLog) { throw new IllegalStateException("HolyC graphics exception "+Long.toHexString(tag)); }
+    @Override public void close() {
+        for (var registration:registrations) registration.close();
+        arena.close();
+    }
+}

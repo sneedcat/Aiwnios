@@ -29,9 +29,9 @@ METHODS=(
     'PushOpers','PrsPush','PrsPush2','PrsPush3','PrsPop','PrsPop2','PrsPop3',
     'PrsExpression','ExpressionSize','ExpressionTypes','ExpressionEOF',
     'ExpressionCount','ExpressionNode','ExpressionOpcode',
-    'PrsClass','PrsMembers','PrsClassNew','LoopDataType','LoopBind','LoopOpcode','LoopData','COCInit','COCMiscNew','COCGoToLabelFind','QueInit','QueIns',
+    'PrsClass','PrsMembers','PrsClassNew','LoopDataType','LoopBind','LoopExceptBuiltin','LoopExceptionLayout','LoopOpcode','LoopData','COCInit','COCMiscNew','COCGoToLabelFind','QueInit','QueIns',
     'HashStr','HashMix','HashIdx','HashFind','HashAdd','HashAddAfter','HashTableNew','CmpAddKw',
-    'MemberFind','OptClassFwd','PrsKeyWord','PrsWhile','PrsIf','PrsFor','PrsStmtNext','PrsStmt','COCPush','COCPop','COCPopNoFree','COCAppend','PrsFunJoin','PrsFunNew','PrsType','PrsVarLst',
+    'MemberFind','OptClassFwd','PrsKeyWord','PrsTryBlk','PrsWhile','PrsIf','PrsFor','PrsStmtNext','PrsStmt','COCPush','COCPop','COCPopNoFree','COCAppend','PrsFunJoin','PrsFunNew','PrsType','PrsVarLst',
     'LexBackupLastChar','LexPush','LexPopRestore','LexPopNoRestore','MemberAdd','MemberLstNew',
     'MemberClassBaseFind','ManagedArrayDims','LoopFunction','LoopSignature','LoopVariable',
     'HashSingleTableFind','ImplicitFunCall',
@@ -41,7 +41,7 @@ UNAVAILABLE={
     'throw':'JJ:V','PrsOffsetOf':'J:V',
     'PrsSizeOf':'J:V',
     'PrsAsmBlk':'JJ','LexExpressionI64':'J','PrsNoWarn':'J:V','PrsPutStr':'J:V',
-    'PrsDoWhile':'JJ:V','PrsSwitch':'JJ:V','PrsTryBlk':'JJ:V',
+    'PrsDoWhile':'JJ:V','PrsSwitch':'JJ:V',
     'PrsGlblVarLst':'JJJJJ:V','LexWarn':'JJ:V',
     'AOTStoreCodeU64':'JJ:V','AOTSwitchSection':'JJ:V','PrsDotDotDot':'JJJ:V','PrsStaticInit':'JJJ:V',
     'LexExtStr':'JJJ','DefineMatch':'JJJ','LexExpression':'J','ClassMemberLstDel':'J:V',
@@ -89,6 +89,24 @@ def build(work,binary,boot,jdk,prompt=False):
         b'CPrsStk *stk=CAlloc(sizeof(CPrsStk)),*old;')
     if_body=if_body.replace(b'FALSE,&stk)',b'FALSE,stk)').replace(b'cc->ps=&stk;',b'cc->ps=stk;')
     if_body=replace_one(if_body,b'cc->ps=old;\n',b'cc->ps=old;\n  Free(stk);\n')
+    # Project the real try/catch parser's platform-dependent setjmp/longjmp
+    # plumbing to CIR ranges. Native PrsStmt and PrsTryBlk stay untouched.
+    tr=chunk(stmt,b'U0 PrsTryBlk(',b'I64 PrsStmtNext(')
+    tr_header=chunk(tr,b'  CCodeMisc',b'  lb_catch=COCMiscNew')
+    tr=replace_one(tr,tr_header,b'  CCodeMisc *lb_catch,*lb_done,*lb_begin,*lb_check;\n')
+    tr=replace_one(tr,chunk(tr,b'  lb_untry=COCMiscNew',b'  PrsStmt(cc,try_cnt+1);'),
+        b'  lb_begin=COCMiscNew(cc,CMT_LABEL);\n'
+        b'  lb_check=COCMiscNew(cc,CMT_LABEL);\n'
+        b'  lb_begin->hi=1; lb_begin->lo=lb_catch;\n'
+        b'  lb_check->hi=2;\n'
+        b'  RPNAddNew(cc,IC_LABEL,lb_begin,0,FALSE);\n')
+    tr=replace_one(tr,chunk(tr,b'  RPNAddNew(cc,IC_LABEL,lb_untry',b'  RPNAddNew(cc,IC_JMP,lb_done'),
+        b'')
+    tr=replace_one(tr,chunk(tr,b'  RPNAddNew(cc,IC_ADDR_IMPORT,tmp_end_catch',b'  RPNAddNew(cc,IC_LABEL,lb_done'),
+        b'  RPNAddNew(cc,IC_LABEL,lb_check,0,FALSE);\n')
+    ss=stmt[stmt.index(b'I64 PrsStmtNext('):]
+    ss=replace_one(ss,chunk(ss,b'\t\t  if (try_cnt) {',b"\t\t  if (Lex(cc)!=';')"),
+        b'') # JVM frame/handler unwinding needs no explicit SysUntry on return.
     kh=(ROOT/'Src/KHashA.HC').read_bytes()
     lxl=(ROOT/'Src/LexLib.HC').read_bytes()
     prs_var=(ROOT/'Src/PrsVar.HC').read_bytes()
@@ -170,7 +188,7 @@ def build(work,binary,boot,jdk,prompt=False):
         if_body,
         chunk(stmt,b'U0 PrsWhile(',b'U0 PrsDoWhile('),
         chunk(stmt,b'U0 PrsFor(',b'class CSubSwitch'),
-        stmt[stmt.index(b'I64 PrsStmtNext('):],
+        tr, ss,
         chunk(kh,b'I64 HashStr(',b'CHash **HashBucketFind('),
         chunk(kh,b'U0 HashAdd(',b'extern U0 HashDel('),
         kh[kh.index(b'U0 HashAddAfter('):],
@@ -230,8 +248,9 @@ def build(work,binary,boot,jdk,prompt=False):
         binary,boot,guest,','.join(methods),work/'HolyCLoop.class')
     runtime=ROOT/'runtime/jvm/aiwnios/runtime'
     run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,stub,HERE/'LoopHost.java',HERE/'LiveDataMemory.java',
+        (ROOT/'runtime/jvm/aiwnios/runtime/GuestExceptions.java'),
         HERE/'CirLoopLowering.java',HERE.parent/'expression/CirWordLowering.java',
-        HERE/'LiveCompilerTaskOracle.java',HERE/'LiveArrayOracle.java',HERE/'LiveRecordOracle.java',HERE/'LiveImportsOracle.java',HERE/'LiveFloatOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
+        HERE/'LiveCompilerTaskOracle.java',HERE/'LiveArrayOracle.java',HERE/'LiveRecordOracle.java',HERE/'LiveImportsOracle.java',HERE/'LiveFloatOracle.java',HERE/'LiveExceptionOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
         runtime/'ProgramLinker.java',
         AIR_ROOT/'runtime/java/air/runtime/TaskContext.java',
         AIR_ROOT/'runtime/java22/air/runtime/NativeCalls.java',
@@ -241,6 +260,40 @@ def build(work,binary,boot,jdk,prompt=False):
         p=HERE.parent/'prompt'
         run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,p/'PromptHost.java',p/'PromptOracle.java',
             *(runtime/(n+'.java') for n in ('GuestEnvironment','GuestHostIO','GuestDisplay','GuestWindow')))
+
+
+def compare_exceptions(work,binary,boot,jdk):
+    native=work/'native-exceptions'
+    native.mkdir()
+    for name in ('Src','Doc','God','HCRT2.BIN','HCRT2.DBG.Z'):
+        (native/name).symlink_to(boot/name)
+    source=(HERE/'Exceptions.HC').read_bytes()
+    checks={'Nested':(1,-1,-2,7),'Early':(9,-1,0),'Relay':(2,4),'CatchOther':(-1,3),'HostTrap':(2,)}
+    oracle=''.join(f'"exception {name} {arg} %d\\n",{name}({arg});\n'
+                   for name,args in checks.items() for arg in args)
+    (native/'NativeExceptions.HC').write_bytes(source+oracle.encode()+b'ExitAiwnios(0);\n')
+    env={k:v for k,v in os.environ.items() if not k.startswith('AIWN_')}
+    env.update(SDL_VIDEODRIVER='dummy',SDL_AUDIODRIVER='dummy',AIWN_BLOCK_BACKEND='1',AIWN_BLOCK_STRICT='1')
+    expected=[l for l in run(binary,'-F','-dc','NativeExceptions.HC',cwd=native,env=env,
+        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE).stdout.splitlines() if l.startswith(b'exception ')]
+    if len(expected)!=sum(map(len,checks.values())):
+        raise ValueError(f'Native exception differential did not complete: {expected!r}')
+    isolate=work/'runtime-exceptions'
+    isolate.mkdir()
+    with subprocess.Popen([jdk/'bin/java','-Xverify:all','--illegal-native-access=deny','-cp',work,
+                           'aiwnios.runtime.LiveExceptionOracle'],cwd=isolate,env={'PATH':'','LC_ALL':'C'},
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as jvm:
+        try:
+            if not select.select([jvm.stdout],[],[],10)[0] or jvm.stdout.readline()!=b'ready\n':
+                raise ValueError('Live exception JVM was not ready')
+            rows,err=jvm.communicate(source,timeout=10)
+        except BaseException:
+            jvm.kill()
+            raise
+        if jvm.returncode or rows.splitlines()!=[*expected,b'exception-state verified']:
+            raise ValueError(f'Live JVM exception mismatch: {rows!r} vs {expected!r}; {err!r}')
+    print(f'{len(expected)} native/JVM exception results matched: early return, nested handler, explicit/implicit rethrow, and direct calls.')
+    print('Uncaught payload, non-guest Java exceptions, and two independent Fs exception states verified.')
 
 
 def compare(work,binary,boot,jdk):
@@ -473,3 +526,4 @@ if __name__=='__main__':
         b=a.aiwnios.resolve(strict=True); boot=a.boot.resolve(strict=True); jdk=a.jdk.resolve(strict=True)
         build(work,b,boot,jdk)
         compare(work,b,boot,jdk)
+        compare_exceptions(work,b,boot,jdk)

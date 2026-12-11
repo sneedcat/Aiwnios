@@ -13,6 +13,8 @@ import static air.runtime.AirWordClass.Op.*;
 import static air.runtime.AirWordClass.Type.*;
 
 final class CirLoopLowering {
+    static final int ANY_BUILTIN=24, EXCEPTION_END=26;
+    private static final java.lang.constant.ClassDesc EXCEPTION=GuestExceptions.Thrown.class.describeConstable().orElseThrow();
     private static final AirWordClass.Op[] OPS={
         IMM,NEG,BNOT,ZERO,ADD,SUB,MUL,SDIV,SMOD,AND,OR,XOR,SHL,SAR,EQ,NE,SLT,SLE,SGT,SGE
     };
@@ -88,6 +90,7 @@ final class CirLoopLowering {
         update.put((long)control.invokeExact(13L),SUB);
         update.put((long)control.invokeExact(14L),SUB);
         var labels=new HashMap<Long,Integer>();
+        var handlers=new HashMap<Long,Long>();
         var expr=new ArrayDeque<Operand>();
         var pending=new ArrayList<Pending>();
         var values=new ArrayList<AirWordClass.Value>();
@@ -102,6 +105,12 @@ final class CirLoopLowering {
                 if(labels.put(bits,pending.size())!=null) throw new IllegalArgumentException("duplicate CIR label");
                 values=new ArrayList<>();
                 expr.clear();
+                long kind=(long)detail.invokeExact(cc,i,10L);
+                if(kind==1) handlers.put(bits,(long)detail.invokeExact(cc,i,11L));
+                if(kind==2) {
+                    add(values,CALL,0,0,calls.size());
+                    calls.add(new AirWordClass.Call(EXCEPTION_END,List.of()));
+                }
             } else if(op==jump || op==branch || op==ret) {
                 int value=0;
                 if(op!=jump) {
@@ -185,7 +194,8 @@ final class CirLoopLowering {
                 var resultType=(long)detail.invokeExact(cc,i,8L)!=0 ? F64 : I64;
                 if(!typedAbi && resultType==F64)
                     throw new UnsupportedOperationException("The legacy prompt does not publish an F64 ABI");
-                expr.push(new Operand(add(values,CALL,0,0,calls.size()),resultType));
+                int result=add(values,CALL,0,0,calls.size());
+                if(target<ANY_BUILTIN) expr.push(new Operand(result,resultType));
                 calls.add(new AirWordClass.Call(target,inputs));
             } else {
                 AirWordClass.Op air=ops.get(op);
@@ -196,8 +206,9 @@ final class CirLoopLowering {
                 case IMM -> {
                     long meta=(long)detail.invokeExact(cc,i,6L);
                     if(meta==0x4B43414CL) { // HolyC KCAL: this is a bound function reference.
-                        if(bits<=0 || bits>24) throw new IllegalArgumentException("Invalid function slot");
-                        expr.push(new Operand(-1,-1,(int)bits-1));
+                        if(bits==0 || bits>24 || bits< -2) throw new IllegalArgumentException("Invalid function slot");
+                        int target=bits>0 ? (int)bits-1 : ANY_BUILTIN-(int)bits-1;
+                        expr.push(new Operand(-1,-1,target));
                         continue;
                     }
                 }
@@ -245,9 +256,14 @@ final class CirLoopLowering {
             }
             blocks.add(new AirWordClass.Block(p.code(),p.exit(),p.value(),target,i+1));
         }
-        verifyInitialized(blocks,variables.size());
+        var ranges=new ArrayList<AirWordClass.ExceptionRegion>();
+        for(var e:handlers.entrySet()) {
+            int begin=labels.get(e.getKey()), landing=labels.get(e.getValue());
+            ranges.add(new AirWordClass.ExceptionRegion(begin,landing,landing,EXCEPTION));
+        }
+        verifyInitialized(blocks,variables.size(),ranges);
         return new AirWordClass.Function(name,argc,variables.size(),blocks,calls,
-                                         returnType,types.subList(0,argc),types);
+                                         returnType,types.subList(0,argc),types,ranges);
     }
 
     private static boolean relational(AirWordClass.Op op) {
@@ -255,7 +271,8 @@ final class CirLoopLowering {
     }
     /** A local must have been set along every reachable path before its read.
      * AIR variables start at zero but an uninitialized HolyC local doesn't. */
-    private static void verifyInitialized(List<AirWordClass.Block> blocks,int variables) {
+    private static void verifyInitialized(List<AirWordClass.Block> blocks,int variables,
+                                          List<AirWordClass.ExceptionRegion> ranges) {
         if(blocks.isEmpty()) throw new IllegalArgumentException("Empty CIR control flow");
         var in=new BitSet[blocks.size()];
         var work=new ArrayDeque<Integer>();
@@ -265,7 +282,17 @@ final class CirLoopLowering {
             int id=work.pop();
             var out=(BitSet)in[id].clone();
             var block=blocks.get(id);
-            for(var v:block.code()) if(v.op()==VSET) out.set(Math.toIntExact(v.imm()));
+            // Only a call can throw the declared guest exception type. At
+            // each call use locals assigned before the potentially taken edge.
+            int landing=-1, span=Integer.MAX_VALUE;
+            for(var r:ranges) if(r.first()<=id && id<r.end() && r.end()-r.first()<span) {
+                landing=r.target();
+                span=r.end()-r.first();
+            }
+            for(var v:block.code()) {
+                if(v.op()==CALL && landing>=0) join(landing,out,in,work);
+                if(v.op()==VSET) out.set(Math.toIntExact(v.imm()));
+            }
             switch(block.exit()) {
             case RET -> {}
             case JUMP -> join(block.target(),out,in,work);

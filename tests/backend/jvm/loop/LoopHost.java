@@ -287,7 +287,43 @@ public final class LoopHost {
         if(imports.size()!=bindings.size()) throw new IllegalArgumentException("Undeclared HolyC import binding");
         if(exports.isEmpty()) throw new IllegalArgumentException("No function definitions in HolyC module");
         String name="LiveHolyC"+NEXT_CLASS.getAndIncrement();
+        var generated=emit(name,functions,importSlots,bindings);
+        return new CompiledModule(generated.type(),generated.bytes(),exports);
+    }
+
+    record Generated(Class<?> type,byte[] bytes) {}
+
+    /** Bind Aiwnios's exception services using the generic AIR method slots. */
+    static Generated emit(String name,List<AirWordClass.Function> input,
+                          List<Integer> imported,List<MethodHandle> handles) throws Throwable {
         ClassDesc memory=LiveDataMemory.class.describeConstable().orElseThrow();
+        var functions=new ArrayList<>(input);
+        var importSlots=new ArrayList<>(imported);
+        var bindings=new ArrayList<>(handles);
+        String[] names={"raise","put","end"};
+        int[] arities={2,1,0};
+        int[] slots={-1,-1,-1};
+        for(int i=0;i<input.size();i++) {
+            var f=input.get(i);
+            var calls=new ArrayList<AirWordClass.Call>();
+            boolean changed=false;
+            for(var call:f.calls()) {
+                int target=call.target();
+                if(target>=CirLoopLowering.ANY_BUILTIN) {
+                    int builtin=target-CirLoopLowering.ANY_BUILTIN;
+                    if(slots[builtin]<0) {
+                        slots[builtin]=functions.size();
+                        importSlots.add(slots[builtin]);
+                        bindings.add(method(GuestExceptions.class,names[builtin],long.class,arities[builtin]));
+                        functions.add(new AirWordClass.Function("$"+names[builtin],arities[builtin],0,List.of(),List.of()));
+                    }
+                    target=slots[builtin];
+                    changed=true;
+                }
+                calls.add(new AirWordClass.Call(target,call.args()));
+            }
+            if(changed) functions.set(i,new AirWordClass.Function(f.name(),f.argc(),f.variables(),f.blocks(),calls,f.result(),f.arguments(),f.locals(),f.exceptions()));
+        }
         byte[] bytes;
         Class<?> compiled;
         if(bindings.isEmpty()) {
@@ -300,7 +336,7 @@ public final class LoopHost {
             bytes=AirWordClass.emitModule(owner,functions,memory,importSlots);
             compiled=MethodHandles.lookup().defineHiddenClassWithClassData(bytes,List.copyOf(bindings),true).lookupClass();
         }
-        return new CompiledModule(compiled,bytes,exports);
+        return new Generated(compiled,bytes);
     }
 
     public static void main(String[] args) throws Throwable {

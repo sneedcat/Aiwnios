@@ -1,0 +1,63 @@
+I64 MayFail(I64 x) {
+  if (x<0) throw('bad');
+  return x*3+9;
+}
+I64 Nested(I64 x) {
+  I64 n=1;
+  try {
+    try {
+      n=MayFail(x);
+    } catch {
+      n=31;
+      if (x==-1) PutExcept;
+    }
+  } catch {
+    PutExcept;
+    n=67;
+  }
+  return n;
+}
+I64 Early(I64 x) {
+  try {
+    if (x>0) return 7;
+    x=MayFail(x);
+  } catch {
+    PutExcept;
+    x=42;
+  }
+  return x;
+}
+I64 Relay(I64 x) {
+  try {
+    x=MayFail(x);
+  } catch {
+    PutExcept(0); // EndCatch must propagate even after PutExcept was called.
+  }
+  return x;
+}
+I64 CatchRelay(I64 x) {
+  try {
+    x=Relay(x);
+  } catch {
+    throw('other',1);
+  }
+  return x;
+}
+I64 CatchOther(I64 x) {
+  try {
+    x=CatchRelay(x);
+  } catch {
+    PutExcept;
+    x=45;
+  }
+  return x;
+}
+I64 HostTrap(I64 x) {
+  try {
+    x=10/x;
+  } catch {
+    PutExcept;
+    x=73;
+  }
+  return x;
+}

@@ -20,6 +20,27 @@ U0 ManagedArrayDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim) {
   dim->total_cnt=n;
 }
 
+// A known platform function signature in the real compiler hash table.
+// Its negative KCAL slot is never a host or guest machine address.
+U0 LoopExceptBuiltin(CHashTable *table,CHashClass *word,U8 *name,I64 slot,I64 nargs,I64 dft) {
+  CHashFun *fn=PrsFunNew;
+  CMemberLst *arg;
+  I64 n;
+  fn->str=StrNew(name);
+  fn->exe_addr=slot;
+  fn->return_class=word; // JVM word carrier; callers discard these U0 results.
+  fn->arg_cnt=fn->member_cnt=nargs;
+  for(n=0;n<nargs;n++) {
+    arg=MemberLstNew(REG_UNDEF);
+    arg->member_class=word;
+    arg->flags=MLF_DFT_AVAILABLE;
+    if(n==nargs-1) arg->dft_val=dft;
+    *fn->last_in_member_lst=arg;
+    fn->last_in_member_lst=&arg->next;
+  }
+  HashAdd(fn,table);
+}
+
 U0 LoopBind(CCmpCtrl *cc) {
   CHashTable *h=HashTableNew(64);
   CHashClass *i=PrsClassNew,*byte_type=PrsClassNew;
@@ -44,6 +65,10 @@ U0 LoopBind(CCmpCtrl *cc) {
   CmpAddKw(h,"else",KW_ELSE);
   CmpAddKw(h,"break",KW_BREAK);
   CmpAddKw(h,"return",KW_RETURN);
+  CmpAddKw(h,"try",KW_TRY);
+  CmpAddKw(h,"catch",KW_CATCH);
+  LoopExceptBuiltin(h,i,"throw",-1,2,FALSE);
+  LoopExceptBuiltin(h,i,"PutExcept",-2,1,TRUE);
   Lex(cc);
 }
 // Value slots are signed words or single pointers. Class layout/member
@@ -188,6 +213,18 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
     return 0;
   case 8: return node->ic_class==cmp.internal_types[RT_F64-RT_I0];
   case 9: return node->ic_dim!=NULL;
+  case 10: if(node->type==IC_LABEL) return node->ic_data(CCodeMisc*)->hi; return 0;
+  case 11: if(node->type==IC_LABEL) return node->ic_data(CCodeMisc*)->lo; return 0;
+  }
+  return 0;
+}
+
+I64 LoopExceptionLayout(I64 field) {
+  switch(field) {
+  case 0: return sizeof(CTask);
+  case 1: return offset(CTask.except_ch);
+  case 2: return offset(CTask.catch_except);
+  case 3: return sizeof(Bool);
   }
   return 0;
 }

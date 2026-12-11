@@ -18,7 +18,7 @@ def verify_smoke(stdout):
 RESOURCES = ("expression-argc.bin", "prompt-bitmap.bin")
 CLASSES = {
     "HolyCLex", "HolyCLoop", "AirWordClass", "PromptHost", "LoopHost",
-    "LiveDataMemory", "LoopUnavailable", "LexUnavailable", "HolyCLexHost", "CirLoopLowering", "CirWordLowering",
+    "LiveDataMemory", "LoopUnavailable", "GuestExceptions", "LexUnavailable", "HolyCLexHost", "CirLoopLowering", "CirWordLowering",
 }
 
 

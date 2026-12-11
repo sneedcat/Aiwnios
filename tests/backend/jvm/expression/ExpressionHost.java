@@ -1,5 +1,6 @@
 package aiwnios.runtime;
 
+import air.runtime.AirWordClass;
 import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -37,8 +38,16 @@ public final class ExpressionHost {
     }
     private static long alloc(long n) { return DataHeap.calloc(n,0); }
 
+    private static Class<?> load(byte[] bytes) {
+        return new ClassLoader(ExpressionHost.class.getClassLoader()) {
+            Class<?> loadBytes() { return defineClass(null,bytes,0,bytes.length); }
+        }.loadBytes();
+    }
+
     public static void main(String[] args) throws Throwable {
-        if(args.length!=1) throw new IllegalArgumentException("expected a file with one expression per line");
+        boolean compile=args.length==2 && args[1].equals("--compile");
+        if(args.length!=1 && !compile)
+            throw new IllegalArgumentException("expected a file with one expression per line and optional --compile");
         Class<?> lexer=Class.forName("HolyCLex"), expr=Class.forName("HolyCExpression");
         var size=method(expr,"ExpressionSize",long.class,1);
         var prs=method(expr,"PrsExpression",long.class,4);
@@ -47,6 +56,7 @@ public final class ExpressionHost {
         var valid=method(expr,"FoldArenaOK",long.class,2);
         var eof=method(expr,"ExpressionEOF",long.class,1);
         var count=method(expr,"ExpressionCount",long.class,1);
+        var opCode=method(expr,"ExpressionOpcode",long.class,1);
         var node=method(expr,"ExpressionNode",long.class,3);
         var evaluate=method(expr,"LexConstFold",long.class,3);
         long clsSize=(long)size.invokeExact(0L), stkSize=(long)size.invokeExact(1L);
@@ -83,6 +93,12 @@ public final class ExpressionHost {
                     long nodes=(long)count.invokeExact(cc);
                     if((long)valid.invokeExact(cc,nodes)==0)
                         throw new AssertionError("CIR list and execution order disagree");
+                    if(compile) {
+                        var air=CirWordLowering.expression(cc,nodes,opCode,node);
+                        byte[] bytes=AirWordClass.emit("LiveHolyC"+id++,"run",0,0,air);
+                        System.out.println(load(bytes).getMethod("run").invoke(null));
+                        continue;
+                    }
                     System.out.println("start "+id++);
                     for(long i=1;i<=nodes;i++) {
                         long opcode=(long)node.invokeExact(cc,i,0L), bits=(long)node.invokeExact(cc,i,1L);

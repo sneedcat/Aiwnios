@@ -13,6 +13,7 @@ import tempfile
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[3]
+AIR_ROOT=ROOT/'vendor/air'
 HOST='aiwnios/runtime/ExpressionHost'
 LEX='aiwnios/runtime/HolyCLexHost'
 HEAP='aiwnios/runtime/DataHeap'
@@ -26,7 +27,7 @@ METHODS=(
     'AddrOfType','RPNPtrWidth','AssignRawTypeToNode','ICNext','RPNAdd','RPNAddNew',
     'PushOpers','PrsPush','PrsPush2','PrsPush3','PrsPop','PrsPop2','PrsPop3',
     'PrsExpression','ExpressionSize','ExpressionTypes','ExpressionEOF',
-    'ExpressionCount','ExpressionNode',
+    'ExpressionCount','ExpressionNode','ExpressionOpcode',
 )
 UNAVAILABLE={
     'AiwnAddrImportFinish': 'JJ:V', 'COCMiscNew':'JJ', 'CodeMiscHashNew':'JJ',
@@ -113,7 +114,8 @@ def build(work,binary,boot,jdk):
         flags+=['--data-import',f'{name}={HOST}.{name}:()J']
     run(sys.executable,ROOT/'tools/holyc-to-jvm.py','--module','--unsafe',*flags,
         binary,boot,guest,','.join(METHODS),work/'HolyCExpression.class')
-    run(jdk/'bin/javac','--release','22','-cp',work,'-d',work,stub,HERE/'ExpressionHost.java')
+    run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,stub,HERE/'ExpressionHost.java',
+        HERE/'CirWordLowering.java',AIR_ROOT/'runtime/java24/air/runtime/AirWordClass.java')
 
 
 def compare(work,binary,boot,jdk):
@@ -160,6 +162,31 @@ def compare(work,binary,boot,jdk):
         result=subprocess.run(java,cwd=separate,env={'PATH':'','LC_ALL':'C'},capture_output=True,timeout=10)
         if result.returncode==0 or error not in result.stderr:
             raise ValueError(f'plain expression rejected incorrectly: {source!r}, {result.stderr[-500:]!r}')
+    # The emission path never calls the constant folder. Compare the newly
+    # defined methods against native compiled functions from the same atoms.
+    # Mixed relational chains have specific HolyC semantics and are not yet
+    # supported by the word-CIR adapter. Include them only in parse/fold tests.
+    integer_cases=[c for c in cases if b'.' not in c and c!=b'1/0'
+                   and len(re.findall(rb'<=|>=|(?<!<)<(?!<)|(?<!>)>(?!>)',c))<2]
+    integer_cases.extend([b'21*2+9',b'(-225)/14',b'1<<33 | 2',b'(-9)>>2'])
+    (native/'NativeCode.HC').write_bytes(b''.join(
+        f'I64 Test{i}() {{return '.encode()+c+b';}\n' for i,c in enumerate(integer_cases))+
+        b''.join(f'"output %d\\n",Test{i};\n'.encode() for i in range(len(integer_cases)))+
+        b'ExitAiwnios(0);\n')
+    native_eval=run(binary,'-F','-dc','NativeCode.HC',cwd=native,env=env,stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT).stdout
+    expected_values=[l.split()[1] for l in native_eval.splitlines() if l.startswith(b'output ')]
+    if len(expected_values)!=len(integer_cases):
+        raise ValueError(f'native code oracle missing values: {native_eval[-1500:]!r}')
+    live.write_bytes(b'\n'.join(integer_cases)+b'\n')
+    compiled=run(*java,'--compile',cwd=separate,env={'PATH':'','LC_ALL':'C'},
+                 stdout=subprocess.PIPE).stdout.splitlines()
+    if compiled!=expected_values:
+        i=next((i for i,(a,b) in enumerate(zip(compiled,expected_values)) if a!=b),
+               min(len(compiled),len(expected_values)))
+        raise ValueError(f'native/JVM emitted expression mismatch at {i}: {compiled[i:i+1]} vs '
+                         f'{expected_values[i:i+1]} ({integer_cases[i:i+1]!r})')
+    print(f'{len(compiled)} expressions compiled and class-loaded live, matching native code.')
     live.write_bytes(b'\n'.join(cases)+b'\n')
     print(f'{len(cases)} live source expressions, {sum(r.startswith(b"node ") for r in got)} '
           f'CIR nodes and {sum(r.startswith(b"result 0 ") for r in got)} nonfoldable results matched native.')
@@ -171,7 +198,9 @@ if __name__=='__main__':
     p.add_argument('boot',type=Path)
     p.add_argument('--jdk',type=Path,required=True,help='JDK 24+')
     p.add_argument('--output',type=Path,help='keep runnable classpath in a new directory')
+    p.add_argument('--air-runtime',type=Path,default=AIR_ROOT)
     a=p.parse_args()
+    AIR_ROOT=a.air_runtime.resolve(strict=True)
     with tempfile.TemporaryDirectory() as tmp:
         work=Path(tmp) if a.output is None else a.output.resolve()
         if a.output is not None: work.mkdir()

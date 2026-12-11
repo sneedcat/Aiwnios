@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Compile fresh HolyC function files with loops in an already running JVM."""
+import argparse
+import importlib.util
+import os
+from pathlib import Path
+import random
+import re
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE=Path(__file__).resolve().parent
+ROOT=HERE.parents[3]
+AIR_ROOT=ROOT/'vendor/air'
+HOST='aiwnios/runtime/LoopHost'
+LEX='aiwnios/runtime/HolyCLexHost'
+HEAP='aiwnios/runtime/DataHeap'
+METHODS=(
+    'CirAt','CirAddChunk','CirChunkAlloc','CirInit','CirOrderEnsure','CirEmit',
+    'CirOrderInsert','CirOrderRemove','CirOrderRebuild','CirNew','CirNewHead',
+    'CirArg1Cls','CirSetArg1Cls','CirArg2Cls','CirSetArg2Cls','CirInsAfter',
+    'CirInsBefore','CirRem','CirFreeAll','LexConstFold','FoldSize','FoldStringOp',
+    'FoldBegin','FoldPush','FoldArenaOK','CirPush2','CirPush3','CirPop2','RpnAlloc',
+    'NewImmI64','NewImmI64Raw','IsPtrNode','RpnArenaFreeAll','RPNDel','DerefType',
+    'AddrOfType','RPNPtrWidth','AssignRawTypeToNode','ICNext','RPNAdd','RPNAddNew',
+    'PushOpers','PrsPush','PrsPush2','PrsPush3','PrsPop','PrsPop2','PrsPop3',
+    'PrsExpression','ExpressionSize','ExpressionTypes','ExpressionEOF',
+    'ExpressionCount','ExpressionNode','ExpressionOpcode',
+    'LoopBind','LoopOpcode','LoopData','COCInit','COCMiscNew','COCGoToLabelFind','QueInit','QueIns',
+    'HashStr','HashMix','HashIdx','HashFind','HashAdd','HashAddAfter','HashTableNew','CmpAddKw',
+    'MemberFind','OptClassFwd','PrsKeyWord','PrsWhile','PrsIf','PrsFor','PrsStmtNext','PrsStmt','COCPush','COCPop','COCPopNoFree','COCAppend','PrsFunJoin','PrsFunNew','PrsType','PrsVarLst',
+    'LexBackupLastChar','LexPush','LexPopRestore','LexPopNoRestore','MemberAdd','MemberLstNew',
+    'MemberClassBaseFind','ManagedScalarDims','LoopFunction','LoopSignature','LoopVariable',
+    'HashSingleTableFind','ImplicitFunCall',
+)
+UNAVAILABLE={
+    'AiwnAddrImportFinish': 'JJ:V', 'CodeMiscHashNew':'JJ',
+    'throw':'JJ:V','PrsMembers':'J:V','PrsOffsetOf':'J:V',
+    'PrsSizeOf':'J:V',
+    'PrsAsmBlk':'JJ','LexExpressionI64':'J','PrsNoWarn':'J:V','PrsPutStr':'J:V',
+    'PrsDoWhile':'JJ:V','PrsSwitch':'JJ:V','PrsTryBlk':'JJ:V',
+    'PrsClass':'JJJJ','PrsGlblVarLst':'JJJJJ:V','LexWarn':'JJ:V',
+    'AOTStoreCodeU64':'JJ:V','AOTSwitchSection':'JJ:V','PrsDotDotDot':'JJJ:V','PrsStaticInit':'JJJ:V',
+    'LexExtStr':'JJJ','DefineMatch':'JJJ','LexExpression':'J','ClassMemberLstDel':'J:V',
+    'UnusedExternWarning':'JJ:V','GetOption':'J','MemberLstDel':'J:V','MemberLstCmp':'JJJ',
+    'MissingType':'J','MissingString':'J',
+}
+
+
+def run(*cmd,**kwargs):
+    return subprocess.run(cmd, check=True, timeout=90, **kwargs)
+
+
+def chunk(data,start,end):
+    return data[data.index(start):data.index(end,data.index(start))]
+
+
+def replace_one(src, old, new):
+    if src.count(old)!=1:
+        raise ValueError(f'JVM scalar profile needs updating: {old!r}')
+    return src.replace(old,new)
+
+
+def build(work,binary,boot,jdk):
+    # Reuse the same source lexer and bitmap preparation as the lexer oracle.
+    spec=importlib.util.spec_from_file_location('lexer_probe',HERE.parent/'lexer/probe.py')
+    lexer=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lexer)
+    lexer.build(work,binary,boot,jdk,bindings={
+        'MemberFind': f'{HOST}.MemberFind:(JJ)J', 'HashFind': f'{HOST}.HashFind:(JJJJ)J',
+    })
+    source=(ROOT/'Src/AIWNIOS_PrsExp.HC').read_bytes()
+    header=(ROOT/'Src/CompilerA.HH').read_bytes()
+    stack=(ROOT/'Src/PrsLib.HC').read_bytes()
+    stmt=(ROOT/'Src/PrsStmt.HC').read_bytes()
+    if_body=chunk(stmt,b'U0 PrsIf(',b'U0 PrsWhile(')
+    if_body=replace_one(if_body,b'CPrsStk stk,*old; //IC_BR_ZERO consumes an item\n  stk.ptr=0,stk.ptr2=0,stk.ptr3=0;',
+        b'CPrsStk *stk=CAlloc(sizeof(CPrsStk)),*old;')
+    if_body=if_body.replace(b'FALSE,&stk)',b'FALSE,stk)').replace(b'cc->ps=&stk;',b'cc->ps=stk;')
+    if_body=replace_one(if_body,b'cc->ps=old;\n',b'cc->ps=old;\n  Free(stk);\n')
+    kh=(ROOT/'Src/KHashA.HC').read_bytes()
+    lxl=(ROOT/'Src/LexLib.HC').read_bytes()
+    prs_var=(ROOT/'Src/PrsVar.HC').read_bytes()
+    var=prs_var[prs_var.index(b'U0 PrsVarLst('):]
+    var=replace_one(var,b'''tmpm->member_class=PrsType(cc,&tmpc1,&mode,tmpm,&tmpm->str,
+	    &tmpm->fun_ptr,NULL,&tmpm->dim,0);''',b'''ManagedDeclScratch *scratch=CAlloc(sizeof(ManagedDeclScratch));
+      scratch->klass=tmpc1; scratch->mode=mode;
+      tmpm->member_class=PrsType(cc,&scratch->klass,&scratch->mode,tmpm,&tmpm->str,
+            &tmpm->fun_ptr,NULL,&tmpm->dim,0);
+      tmpc1=scratch->klass; mode=scratch->mode;
+      Free(scratch);''')
+    a=var.index(b'machine_code=LexExpression2Bin(cc,&type);')
+    b=var.index(b'cc->flags|=old_flags2&CCF_HAS_MISC_DATA;',a)
+    var=var[:a]+b'LexExcept(cc,"Source default arguments not bound in the scalar JVM profile");\n'+var[b:]
+    join=chunk(stmt,b'CHashFun *PrsFunJoin(',b'U0 PrsFun(')
+    if join.count(b'&UndefinedExtern')!=2:
+        raise ValueError('function join linkage sites changed')
+    join=join.replace(b'&UndefinedExtern',b'0')
+    fun=replace_one(chunk(stack,b'CHashFun *PrsFunNew(',b'U0 COCInit('),b',Fs)',b',NULL)')
+    pt=replace_one(chunk(prs_var,b'CHashClass *PrsType(',b'U0 PrsDotDotDot('),
+        b'PrsArrayDims(cc,mode,tmpad);',b'ManagedScalarDims(cc,mode,tmpad);')
+    pt=replace_one(pt,b'ptr_stars_cnt=0;\n  while (cc->token',
+        b"if(cc->token=='*'||cc->token=='(') LexExcept(cc,\"Pointer declarators not bound in the scalar JVM profile\");"
+        b'\n  ptr_stars_cnt=0;\n  while (cc->token')
+    stack_prefix=stack[:stack.index(b'CHashFun *PrsFunNew(')]
+    # Guard the original fixed 255-entry guest stacks. Each buffer counts from
+    # one, with entry zero reserved; never write into the next guest field.
+    for suffix in (b'',b'2',b'3'):
+        push=b'ps->stk'+suffix+b'[++ps->ptr'+suffix+b']=val;'
+        pop=b'return ps->stk'+suffix+b'[ps->ptr'+suffix+b'--];'
+        stack_prefix=replace_one(stack_prefix,push,
+            b"if(ps->ptr"+suffix+b">=254) throw('Compiler'); "+push)
+        stack_prefix=replace_one(stack_prefix,pop,
+            b"if(ps->ptr"+suffix+b"<1) throw('Compiler'); "+pop)
+    parser=chunk(source,b'Bool PrsExpression(',b'U0 ParserTest(')
+    # This profile does not bind source strings or cast/type parsing. In these
+    # two branches replace the entire unsupported call with a nonreturning stub,
+    # so the JVM never needs to pass private-frame scratch to another method.
+    # Require exact anchors; a frontend edit must not silently change the slice.
+    for original,stub in [
+        (b'tmpc=PrsType(cc,&tmpc,&mode,NULL,NULL,&ic_fun,NULL,&tmpad,0);',b'tmpc=MissingType(cc);'),
+        (b'misc->str=LexExtStr(cc,&str_len);',b'misc->str=MissingString(cc);'),
+    ]:
+        if parser.count(original)!=1:
+            raise ValueError(f'plain-expression profile needs updating: {original!r}')
+        parser=parser.replace(original,stub)
+    guest=work/'LoopCompiler.HC'
+    guest.write_bytes(b'\n'.join([
+        b'extern CPrsStk *prs_stk_free;\nextern I64 aiwn_static_cnt;'
+        b'\nextern U0 AiwnAddrImportFinish(CCmpCtrl *cc,CIRNode *n);',
+        chunk(header,b'class CIntermediateStruct',b'extern CHashClass *PrsClassNew('),
+        b'extern CIntermediateStruct intermediate_code_table[IC_ICS_NUM];',
+        chunk(header,b'class CIRChunk {',b'//Added by Nroot\nextern U0 RPNDel'),
+        b'\n'.join(l for l in header.splitlines() if l.startswith(b'#define PEF_')),
+        stack_prefix,
+        chunk(source,b'U0 CirInsAfter(',b'U0 PrsOffsetOf('),
+        chunk(source,b'CIRNode *ICNext(',b'static I64 aiwn_static_cnt'),
+        chunk(source,b'U0 RPNAdd(CCmpCtrl *cc',b'//start_idx is the first argument'),
+        chunk(source,b'I64 ImplicitFunCall(',b'CCodeMisc *CodeMiscHashNew('),
+        chunk(source,b'Bool LexConstFold(',b'U8 *LexExpression2BinEx('),
+        b'extern CHashClass *MissingType(CCmpCtrl *cc); extern U8 *MissingString(CCmpCtrl *cc);',
+        parser,
+        (HERE.parent/'fold/FoldState.HC').read_bytes(),
+        (HERE.parent/'expression/ExpressionState.HC').read_bytes(),
+        (ROOT/'Src/CQue.HC').read_bytes(),
+        chunk(stack,b'U0 COCInit(',b'CCodeMisc *COCMiscNew('),
+        chunk(stack,b'CCodeMisc *COCMiscNew(',b'I64 COCFloatConstFind('),
+        if_body,
+        chunk(stmt,b'U0 PrsWhile(',b'U0 PrsDoWhile('),
+        chunk(stmt,b'U0 PrsFor(',b'class CSubSwitch'),
+        stmt[stmt.index(b'I64 PrsStmtNext('):],
+        chunk(kh,b'I64 HashStr(',b'CHash **HashBucketFind('),
+        chunk(kh,b'U0 HashAdd(',b'extern U0 HashDel('),
+        kh[kh.index(b'U0 HashAddAfter('):],
+        chunk((ROOT/'Src/KHashB.HC').read_bytes(),b'CHashTable *HashTableNew(',b'U0 HashDel('),
+        chunk((ROOT/'Src/CInit.HC').read_bytes(),b'U0 CmpAddKw(',b'U0 CmpLoadDefines('),
+        chunk((ROOT/'Src/LexLib.HC').read_bytes(),b'CMemberLst *MemberFind(',b'CMemberLst *MemberClassBaseFind('),
+        chunk((ROOT/'Src/OptLib.HC').read_bytes(),b'CHashClass *OptClassFwd(',b'\n}\n')+b"\n}\n",
+        (HERE/'LoopDecl.HH').read_bytes(),
+        b'extern U0 ManagedScalarDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim);',
+        b'extern U0 AOTSwitchSection(CCmpCtrl *cc,I64 section);',
+        fun, join, pt, var,
+        chunk(lxl,b'U0 LexBackupLastChar(',b'I64 MemberMetaData('),
+        chunk(lxl,b'CMemberLst *MemberClassBaseFind(',b'Bool  MemberLstCmp('),
+        (HERE/'LoopState.HC').read_bytes(),
+    ]))
+    init=(ROOT/'Src/CInit.HC').read_bytes()
+    table=chunk(init,b'CIntermediateStruct intermediate_code_table[',b'\n};')
+    counts=re.findall(rb'^\s*\{IS_([012V])_ARG,',table,re.M)
+    (work/'expression-argc.bin').write_bytes(bytes(3 if b==b'V' else int(b) for b in counts))
+    imports={
+        'StrCmp': f'{HOST}.compare:(JJ)J', 'StrLen': f'{HOST}.length:(J)J',
+        'MAllocIdent': f'{HOST}.cloneAllocation:(JJ)J',
+        'HashSrcFileSet': f'{HOST}.sourceLink:(JJJ)V',
+        'AOTStoreCodeU8At':f'{HOST}.unsupportedBytes:(JJ[J)V',
+        'PrintWarn':f'{HOST}.unsupportedWarning:(J[J)V',
+        'CAlloc': f'{HEAP}.calloc:(JJ)J', '__CAlloc': f'{HEAP}.calloc:(JJ)J',
+        'MAlloc': f'{HEAP}.malloc:(JJ)J', 'Free': f'{LEX}.free:(J)V',
+        'MemCpy': f'{LEX}.copy:(JJJ)J', 'MemSet': f'{HOST}.fill:(JJJ)J',
+        'Lex': f'{HOST}.Lex:(J)J', 'LexExcept': f'{HOST}.LexExcept:(JJ)V',
+        'MStrPrint': f'{HOST}.unsupportedFormat:(J[J)J',
+        'StrNew':'aiwnios/runtime/GuestStrings.strNew:(JJ)J',
+    }
+    stubs=['package aiwnios.runtime;','public final class LoopUnavailable {']
+    for name,sig in UNAVAILABLE.items():
+        args,_,ret=sig.partition(':')
+        ret=ret or 'J'
+        java_name='throw_' if name=='throw' else name
+        imports[name]=f'aiwnios/runtime/LoopUnavailable.{java_name}:({args}){ret}'
+        params=', '.join(f'long a{i}' for i in range(len(args)))
+        stubs.append(f'  public static {"long" if ret=="J" else "void"} {java_name}({params}) '
+                     f'{{ throw new UnsupportedOperationException("plain function: {name}"); }}')
+    stubs.append('}')
+    stub=work/'LoopUnavailable.java'
+    stub.write_text('\n'.join(stubs)+'\n')
+    flags=[x for n,t in imports.items() for x in ('--import',f'{n}={t}')]
+    flags+=['--data-import',f'cmp={LEX}.cmp:()J']
+    for name in ('intermediate_code_table','prs_stk_free','aiwn_asm_sym_name','aiwn_static_cnt'):
+        flags+=['--data-import',f'{name}={HOST}.{name}:()J']
+    run(sys.executable,ROOT/'tools/holyc-to-jvm.py','--module','--unsafe',*flags,
+        binary,boot,guest,','.join(METHODS),work/'HolyCLoop.class')
+    runtime=ROOT/'runtime/jvm/aiwnios/runtime'
+    run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,stub,HERE/'LoopHost.java',
+        HERE/'CirLoopLowering.java',HERE.parent/'expression/CirWordLowering.java',
+        HERE/'LiveCompilerTaskOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
+        AIR_ROOT/'runtime/java/air/runtime/TaskContext.java',
+        AIR_ROOT/'runtime/java22/air/runtime/NativeCalls.java',
+        AIR_ROOT/'runtime/java24/air/runtime/AirWordClass.java')
+
+
+def compare(work,binary,boot,jdk):
+    # Compile an offline native oracle for the same source. The JVM never
+    # sees the oracle program/results and receives files only after readiness.
+    native=work/'native-reference'
+    native.mkdir()
+    for name in ('Src','Doc','God','HCRT2.BIN','HCRT2.DBG.Z'):
+        (native/name).symlink_to(boot/name)
+    cases=[
+        ('TakeDown','I64 TakeDown(I64 m) {\n while(m>7) m=m-3;\n return m;\n}\n'),
+        ('CountUp','I64 CountUp(I64 x) {\n while(x<31) {x=x+4;}\n return x*2;\n}\n'),
+        ('Twice','I64 Twice(I64 p) {\n while(p>10) p=p-3;\n while(p<1) p=p+2;\n return p;\n}\n'),
+        ('NoLoop','I64 NoLoop(I64 arg) {return (arg*3)+9;}\n'),
+    ]
+    rng=random.Random(741029)
+    for i in range(12):
+        name=f'Recur{i}'
+        var=f'value{i}'
+        lo,step,scale,bias=[rng.randrange(2,20) for _ in range(4)]
+        cases.append((name,f'I64 {name}(I64 {var}) {{\n'
+                     f' /* ordinary live source */ while({var}>{lo}) {{ {var}={var}-{step}; }}\n'
+                     f' return {var}*{scale}-{bias};\n}}\n'))
+    units=[(name,source,[(name,1)]) for name,source in cases]
+    sample=(ROOT/'examples/holyc-jvm/live/NumberTools.HC').read_text()
+    units.append(('NumberTools',sample,[('Gcd',2),('ScoredGcd',3),('WeightedSum',2),
+                                        ('RecursiveCount',1),('WindowSize',0)]))
+    values=(-5,0,6,7,8,10,12,100,999)
+    functions=[(name,arity) for _,_,exports in units for name,arity in exports]
+    def call(name,n,arity):
+        args=','.join(str(n+2*i) for i in range(arity))
+        return f'"loop {name} {n} %d\\n",{name}({args});\n'
+    native_src='\n'.join(source for _,source,_ in units)+'\n'+''.join(
+        call(name,n,arity) for name,arity in functions for n in values)
+    (native/'NativeLoops.HC').write_text(native_src+'ExitAiwnios(0);\n')
+    env={k:v for k,v in os.environ.items() if not k.startswith('AIWN_')}
+    env.update(SDL_VIDEODRIVER='dummy',SDL_AUDIODRIVER='dummy',AIWN_BLOCK_BACKEND='1',AIWN_BLOCK_STRICT='1')
+    ref=run(binary,'-F','-dc','NativeLoops.HC',cwd=native,env=env,stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,stderr=subprocess.STDOUT).stdout
+    expected=[l for l in ref.splitlines() if l.startswith(b'loop ')]
+    if len(expected)!=len(functions)*len(values):
+        raise ValueError(f'native compiler did not run all loops: {ref[-2500:]!r}')
+    separate=work/'runtime-only'
+    separate.mkdir()
+    java=[jdk/'bin/java','-Xverify:all','--illegal-native-access=deny','-cp',work,
+          'aiwnios.runtime.LoopHost']
+    runtime_env={'PATH':'','LC_ALL':'C'}
+    with subprocess.Popen([*java,'--stdin'],cwd=separate,env=runtime_env,
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE) as jvm:
+        try:
+            if not select.select([jvm.stdout],[],[],15)[0] or jvm.stdout.readline()!=b'jvm-compiler-ready\n':
+                raise ValueError('running JVM did not request input')
+            paths=[]
+            for name,source,_ in units:
+                file=separate/f'{name}.HC'
+                file.write_text(source)
+                paths.append(str(file))
+            got,_=jvm.communicate('\n'.join(paths).encode()+b'\n',timeout=30)
+        except BaseException:
+            jvm.kill()
+            raise
+        if jvm.returncode:
+            raise ValueError(f'JVM compiler exited: {jvm.returncode}')
+    got=got.splitlines()
+    if got!=expected:
+        i=next((i for i,(a,b) in enumerate(zip(got,expected)) if a!=b),min(len(got),len(expected)))
+        raise ValueError(f'native/JVM loop mismatch at {i}: {expected[i:i+1]} vs {got[i:i+1]}')
+    invalid=separate/'Rejected.HC'
+    for source in [b'I64 Broken(I64 n) { while(n>8) n=n-2; }',
+                   b'I64 Helper(I64 a,I64 b){return a+b;} I64 Broken(I64 n){return Helper(n);}',
+                   b'I64 Broken(I64 n) {I64 k; while(n>8) {k=n; n=n-2;} return k;}',
+                   b'I64 Broken(I64 *n) {return 0;}',
+                   b'I64 Broken(I64 n) {return &n;}',
+                   b'I64 Broken(I64 n) {return n;}\0 trailing source']:
+        invalid.write_bytes(source)
+        result=subprocess.run([*java,invalid],cwd=separate,env=runtime_env,capture_output=True,timeout=10)
+        if result.returncode==0 or b'loop ' in result.stdout:
+            raise ValueError(f'unsupported source was run: {source!r}')
+    taskjava=[*java[:-1],'aiwnios.runtime.LiveCompilerTaskOracle']
+    with subprocess.Popen(taskjava,cwd=separate,env=runtime_env,
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE) as jvm:
+        try:
+            if not select.select([jvm.stdout],[],[],15)[0] or jvm.stdout.readline()!=b'jvm-task-compiler-ready\n':
+                raise ValueError('running managed compiler task did not request input')
+            file=separate/'TaskNumberTools.HC'
+            file.write_text(sample)
+            task_result,_=jvm.communicate(str(file).encode()+b'\n',timeout=30)
+        except BaseException:
+            jvm.kill()
+            raise
+        if jvm.returncode or b'invoked in its peer; Fs/Gs/heap restored.' not in task_result:
+            raise ValueError(f'JVM managed task compiler failed: {task_result!r}')
+    print(task_result.decode(),end='')
+    print(f'{len(units)} fresh .HC files / {len(functions)} functions compiled in a running JVM; '
+          f'{len(got)} results matched native HCRT (locals, direct calls, recursion, if/while/for).')
+
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('aiwnios',type=Path)
+    p.add_argument('boot',type=Path)
+    p.add_argument('--jdk',type=Path,required=True,help='JDK 24+')
+    p.add_argument('--output',type=Path,help='keep runnable classpath in a new directory')
+    p.add_argument('--air-runtime',type=Path,default=AIR_ROOT)
+    a=p.parse_args()
+    AIR_ROOT=a.air_runtime.resolve(strict=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        work=Path(tmp) if a.output is None else a.output.resolve()
+        if a.output is not None: work.mkdir()
+        b=a.aiwnios.resolve(strict=True); boot=a.boot.resolve(strict=True); jdk=a.jdk.resolve(strict=True)
+        build(work,b,boot,jdk)
+        compare(work,b,boot,jdk)

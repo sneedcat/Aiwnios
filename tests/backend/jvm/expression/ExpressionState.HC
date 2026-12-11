@@ -23,3 +23,30 @@ I64 ExpressionNode(CCmpCtrl *cc,I64 i,Bool want_bits) {
   if(want_bits) return node->imm_i64;
   return node->type;
 }
+
+// Fetch the actual opcode definitions used to construct the live CIR nodes.
+I64 ExpressionOpcode(I64 n) {
+  switch(n) {
+  case 0: return IC_IMM_I64;
+  case 1: return IC_UNARY_MINUS;
+  case 2: return IC_COM;
+  case 3: return IC_NOT;
+  case 4: return IC_ADD;
+  case 5: return IC_SUB;
+  case 6: return IC_MUL;
+  case 7: return IC_DIV;
+  case 8: return IC_MOD;
+  case 9: return IC_AND;
+  case 10: return IC_OR;
+  case 11: return IC_XOR;
+  case 12: return IC_SHL;
+  case 13: return IC_SHR;
+  case 14: return IC_EQU_EQU;
+  case 15: return IC_NOT_EQU;
+  case 16: return IC_LESS;
+  case 17: return IC_LESS_EQU;
+  case 18: return IC_GREATER;
+  case 19: return IC_GREATER_EQU;
+  }
+  return -1;
+}

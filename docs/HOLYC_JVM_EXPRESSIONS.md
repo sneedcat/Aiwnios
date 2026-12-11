@@ -36,3 +36,20 @@ guest memory, not a sandbox for untrusted source.
 
 This is source-to-CIR and optional constant folding. It does not implement
 JVM-resident CIR-to-AIR lowering or emit a new classfile at run time.
+
+## Runtime class emission for signed-word expressions
+
+The same probe can pass supported live CIR to a JVM-resident i64 AIR
+compiler. It lowers operations to AIR instead of calling the constant
+folder, then asks AIR's JDK Class-File backend to generate and load a new
+class. The native oracle separately compiles the corresponding integer
+expressions to native code and compares the values. Chained comparisons
+are not yet lowered, and the emitter profile does not support floating
+point, full function definitions or calls.
+
+```sh
+"$JAVA_HOME/bin/java" -Xverify:all --illegal-native-access=deny \
+    -cp /tmp/holyc-expressions aiwnios.runtime.ExpressionHost my-expressions.HC --compile
+```
+
+For a function with loops and runtime class emission, see [HOLYC_JVM_LIVE_COMPILER.md](HOLYC_JVM_LIVE_COMPILER.md).

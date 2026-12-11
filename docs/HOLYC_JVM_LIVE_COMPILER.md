@@ -1,0 +1,80 @@
+# Compile fresh HolyC in a running JVM
+
+This trusted-source profile accepts a source file containing signed-word
+HolyC functions with up to 16 `I64` parameters per function. It runs the
+original HolyC declarator, variable, statement, and expression parsers;
+maintains and validates the real CIR arena; lowers supported CIR into AIR;
+and lets AIR emit a class, which the JVM then verifies and defines.
+
+[NumberTools.HC](../examples/holyc-jvm/live/NumberTools.HC) is a runnable
+module using Euclid's algorithm, local initialization, direct calls,
+recursion, arithmetic, `if`, `while`, `for`, `break`, and standalone
+increment/compound-assignment statements. No native compiler library,
+subprocess, JNI, FFM compiler bridge, or precompiled input program runs in
+the JVM. The compiler bootstrap classes are prepared ahead of time; they
+still use AIR's trusted Unsafe guest memory.
+
+Run the differential probe with JDK 24+ and a native host/HCRT build
+carrying the compact JVM exporter and packed-import support:
+
+```sh
+python3 tests/backend/jvm/loop/probe.py /path/to/aiwnios /path/to/boot \
+    --jdk "$JAVA_HOME" --air-runtime /path/to/air --output /tmp/holyc-live-compiler
+printf '%s\n' "$PWD/examples/holyc-jvm/live/NumberTools.HC" |
+    "$JAVA_HOME/bin/java" -Xverify:all --illegal-native-access=deny \
+    -cp /tmp/holyc-live-compiler aiwnios.runtime.LoopHost --stdin
+```
+
+The JVM signals readiness before test source files are created and delivered.
+The isolated runtime compares 189 invocations over 21 functions with the
+offline native compiler oracle and checks errors for a missing return,
+incorrect arity, potentially uninitialized locals, and embedded NULs.
+
+Java callers can use `LoopHost.compile(sourceBytes)`; the resulting module
+exposes named exports and their arities, JVM class bytes, and exact
+invocation by name. No guest compilation heap stays open during calls.
+
+## Managed late linking
+
+As with the Wasm path, publication happens after code emission and successful
+VM definition: the JVM resolves the generated Java methods, registers them
+as opaque managed call handles, and only then exposes those handles. No
+handle is a data address. The managed task oracle compiles on one real
+cooperative task, yields, invokes the new module using registered handles
+from its peer task, resumes with the previous `Fs`, `Gs`, and heap state,
+and verifies that closing the link revokes the handles.
+
+The Wasm reference starts at `Src/AIWNIOS_CodeGen.HC` and
+`c/backend/block_lower.inc:air_try_wasm`. The latter runs shared C
+`air_lower_full`, resolves relocations, then late-links into the browser's
+Wasm table. JVM equivalents are managed CIR-to-AIR lowering, class
+definition, and AIR's existing managed-call registry. No Wasm interpreter,
+JS runtime, fake executable address, or native compiler bridge is involved.
+
+## Limits
+
+This is not the full `Cmp`/prompt entry point of a booted HCRT. The bounded
+profile doesn't yet cover general types, floats, pointers or aggregate
+memory, external imports, prototypes or forward calls, preprocessing,
+exceptions, switch, chained relational comparisons, or complete compiler
+semantics. The native C `air_lower_full` is not executed in the JVM;
+the signed-word adapter matches a tested subset. Original HolyC sources
+and the native compilation path are unchanged.
+
+## Use a standalone compiler JAR
+
+After running the differential probe with `--output /tmp/holyc-classes`,
+package those classes with:
+
+```sh
+python3 tests/backend/jvm/loop/package_cli.py --jdk "$JAVA_HOME" \
+    --runtime /tmp/holyc-classes --output /tmp/AiwniosJvmCompiler.jar
+java -Xverify:all --illegal-native-access=deny -jar /tmp/AiwniosJvmCompiler.jar \
+    --list examples/holyc-jvm/live/NumberTools.HC
+java -Xverify:all --illegal-native-access=deny -jar /tmp/AiwniosJvmCompiler.jar \
+    --run examples/holyc-jvm/live/NumberTools.HC Gcd 48 18
+```
+
+The packager verifies a separate, freshly written two-function program,
+negative arguments, and rejection of incorrect call arity before exposing
+the JAR. The runtime package requires JDK 24+ and trusted HolyC source.

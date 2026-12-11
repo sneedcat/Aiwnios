@@ -124,3 +124,5 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 - [x] Differentially run original HolyC CIR arena and constant folder on JVM; see [HOLYC_JVM_CIR_FOLD.md](HOLYC_JVM_CIR_FOLD.md).
 
 - [x] Differentially parse and fold fresh plain HolyC expressions in a JVM-only runtime; see [HOLYC_JVM_EXPRESSIONS.md](HOLYC_JVM_EXPRESSIONS.md).
+
+- [x] Compile and late-link fresh multi-function HolyC word modules with locals and loops entirely in a running JVM in the bounded probe; see [HOLYC_JVM_LIVE_COMPILER.md](HOLYC_JVM_LIVE_COMPILER.md).

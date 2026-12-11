@@ -29,7 +29,7 @@ UNAVAILABLE = {
 def run(*cmd, **kwargs):
     return subprocess.run(cmd, check=True, timeout=90, **kwargs)
 
-def build(work, binary, boot, jdk):
+def build(work, binary, boot, jdk, bindings=None):
     lex=(ROOT/'Src/Lex.HC').read_bytes()
     chars=(ROOT/'Src/StrA.HC').read_bytes()
     init=(ROOT/'Src/CInit.HC').read_bytes()
@@ -65,6 +65,10 @@ def build(work, binary, boot, jdk):
     stubs.append('}')
     stub=work/'LexUnavailable.java'
     stub.write_text('\n'.join(stubs)+'\n')
+    if bindings:
+        if not bindings.keys() <= UNAVAILABLE.keys():
+            raise ValueError('only unavailable lexer services may be rebound')
+        imports.update(bindings)
     flags=[x for n,t in imports.items() for x in ('--import',f'{n}={t}')]
     for name in ('lex_zeros','cmp',*('char_bmp_'+n for n in TABLES)):
         flags+=['--data-import',f'{name}={HOST}.{name}:()J']

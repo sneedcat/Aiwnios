@@ -48,6 +48,24 @@ typedef struct __attribute__((packed)) HcCHashClass {
   struct HcCHashClass *base_class, *fwd_class;
 } HcCHashClass;
 
+// Declaration prefix used to inspect fixed parameter types. Other HolyC
+// member fields are deliberately not borrowed by the C backend.
+typedef struct __attribute__((packed)) HcCMemberLst {
+  struct HcCMemberLst *next, *left, *right, *left_class_base, *right_class_base;
+  uint8_t *str;
+  HcCHashClass *member_class, *member_class_base;
+  void *meta;
+  uint32_t use_cnt;
+  uint16_t flags;
+} HcCMemberLst;
+
+#define HC_MLF_FUN 8u
+
+_Static_assert(offsetof(HcCMemberLst, member_class) == 48,
+               "HolyC CMemberLst.member_class changed");
+_Static_assert(offsetof(HcCMemberLst, flags) == 76,
+               "HolyC CMemberLst.flags changed");
+
 typedef struct __attribute__((packed)) HcCHashFun {
   HcCHashClass base;
   HcCHashClass *return_class;

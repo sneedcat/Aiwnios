@@ -89,6 +89,9 @@ int64_t CL_BackendOwnsOptimizations(int64_t is_aot) {
   return 0;
 }
 
+#if AIWN_BLOCK_NATIVE
+#include "backend/jvm.inc"
+#endif
 #if AIWN_BLOCK_NATIVE || AIWN_BLOCK_WASM
 #include "backend/block_lower.inc"
 #endif
@@ -142,6 +145,7 @@ char *CL_Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
   cctrl->backend_user_data1 = 0;
   cctrl->backend_user_data2 = 0;
   cctrl->backend_user_data3 = 0;
+  cctrl->backend_user_data4 = 0;
 #if defined(AIWN_MIR_APPLE_JIT)
   SetWriteNP(old);
 #endif

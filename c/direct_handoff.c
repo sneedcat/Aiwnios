@@ -304,8 +304,11 @@ int64_t __HC_DirectHandoff(HcHandoffMeta *m) {
   CIR_BorrowAdd(cc2->ir);
   cc2->ir_head_idx = m->head ? ((CIRNode *)m->head)->idx : CIR_HEAD;
   CIR_AT(cc2->ir, CIR_HEAD)->op = IC_NOP;
+  CCmpCtrl *acc = m->acc;
+  // The JVM side export also needs the borrowed HolyC signature when the
+  // optional native AOT inlining registry isn't active.
+  acc->backend_user_data4 = m->is_aot ? (intptr_t)m->fun : 0;
   if (air_aot_modules) {
-    CCmpCtrl *acc = m->acc;
     acc->backend_user_data1 = m->is_aot ? (intptr_t)m->glbl_ht : 0;
     acc->backend_user_data2 = m->is_aot ? (intptr_t)m->fun : 0;
     acc->backend_user_data3 = m->is_aot ? m->aot_rip : 0;

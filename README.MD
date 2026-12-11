@@ -277,6 +277,12 @@ crash traces automatically on faults.
 
 Run with `--tui` for a DolDoc environment in the terminal. Use `ExitAiwnios;` to leave.
 
+## HolyC to JVM
+
+[Export a HolyC function to a Java class](docs/HOLYC_JVM.md) using the native
+AIR-enabled compiler. This experimental route runs compatible functions
+without starting Aiwnios in the JVM.
+
 ## Internals & Documentation
 
 Aiwnios lowers HolyC from both the stage-0 C frontend (`c/parser.c`,

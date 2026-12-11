@@ -709,7 +709,7 @@ static unsigned air_alloc_extra_frame(AirLower *al, int bytes) {
 }
 
 static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
-                          const CLFuncInfo *info) {
+                          const CLFuncInfo *info, int jvm_return_raw) {
 #define FLAT_AT(i) CL_IrNode(ir, (uint32_t)(i))
 #define FLAT_PREV(i) CL_IrNode(ir, CL_IrPrevExec(ir, (uint32_t)(i)))
   int n = ir->n_order;
@@ -731,7 +731,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     CHash *h = HashFind((char *)aot_fname, Fs->hash_table, HTT_FUN, 1);
     if (h) decl_fun = (CHashFun *)h;
   }
-  al->ret_f64 = fun_ret_f64(decl_fun);
+  al->ret_f64 = jvm_return_raw == RT_F64 || fun_ret_f64(decl_fun);
   al->f.ret_f64 = al->ret_f64;
   int vararg_p = info->is_vargs || fun_is_vargs(decl_fun);
   al->f.is_vararg = vararg_p;
@@ -1721,6 +1721,11 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       AirVal v = stack[--sp];
       unsigned rv = (al->ret_f64 && is_f64(v.raw)) ? air_ensure_f64(al, &v)
                                                    : air_ensure_bits(al, &v);
+      if (jvm_return_raw == RT_F64 && !is_f64(v.raw))
+        rv = air_int_to_f64(al, rv, v.raw);
+      else if (RT_I8i <= jvm_return_raw && jvm_return_raw <= RT_U32i)
+        rv = air_emit(al, raw_unsigned(jvm_return_raw) ? AIR_ZEXT : AIR_SEXT,
+                      AIR_I64, rv, 0, 0, raw_bytes(jvm_return_raw), 0);
       air_seal_exit(al, AIR_RET, rv, 0);
       break;
     }
@@ -2399,7 +2404,7 @@ static char *air_try_wasm_aot(CCmpCtrl *cc,const CLIrArray *ir,CLFuncInfo *info,
   AirLower *al=air_get_ctx();
   if (!al) { *reason="out of memory"; return NULL; }
   air_reset_ctx(al);
-  if (!air_lower_full(al,cc,ir,info)) {
+  if (!air_lower_full(al,cc,ir,info,RT_UNDEF)) {
     *reason=al->err?al->err:"CIR lowering";
     return NULL;
   }
@@ -2503,7 +2508,7 @@ static char *air_try_wasm(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   AirLower *al = air_get_ctx();
   if (!al) { *reason = "out of memory"; return NULL; }
   air_reset_ctx(al);
-  if (!air_lower_full(al, cc, ir, info)) {
+  if (!air_lower_full(al, cc, ir, info, RT_UNDEF)) {
     *reason = al->err ? al->err : "CIR lowering";
     return NULL;
   }
@@ -2719,6 +2724,11 @@ static unsigned air_jit_inline_leaves(AirFunction *f, unsigned count) {
 static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
                              int64_t *size, char **dbg, CHeapCtrl *heap,
                              const char **reason_out) {
+  int jvm_return_raw = RT_UNDEF;
+#if AIWN_BLOCK_NATIVE
+  const AirJvmRequest *jvm = air_jvm_request(cc, info);
+  if (jvm) jvm_return_raw = air_jvm_holyc_result(cc);
+#endif
   /* Empty function fast path (single IC_NOP) */
   {
     int nn = 0, only_nop = 1;
@@ -2774,10 +2784,13 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   // Preserve the existing validated AIR leaf inliner when its registry is active.
   al->use_known_entries = CL_KnownCallsEnabled() && !AiwnJitInlineCount();
   al->bootstrap_licm = bootstrap ? aiwn_env_snapshot().block_licm : 0;
-  if (!air_lower_full(al, cc, ir, info)) {
+  if (!air_lower_full(al, cc, ir, info, jvm_return_raw)) {
     if (reason_out) *reason_out = al->err ? al->err : "lower failed";
     return NULL;
   }
+#if AIWN_BLOCK_NATIVE
+  if (jvm) air_jvm_export(jvm, cc, info, &al->f);
+#endif
 #if AIWN_BLOCK_RISC
   const AirTarget target = AIWN_ARCH_RISCV64 ? AIR_TARGET_RV64 : AIR_TARGET_AARCH64;
 #else

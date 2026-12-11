@@ -1,0 +1,115 @@
+/* Explicit, self-hosted HolyC AOT export. Ordinary Aiwnios's native output
+ * is unchanged; the command wrapper publishes only the requested class. */
+#include "air/jvm.h"
+#include "hc_ir_mirror.h"
+
+typedef struct {
+  const char *function, *class_name, *output;
+  int unsafe_memory;
+} AirJvmRequest;
+
+static const AirJvmRequest *air_jvm_request(CCmpCtrl *cc, const CLFuncInfo *info) {
+  static _Thread_local int checked;
+  static _Thread_local AirJvmRequest req;
+  if (!info->is_aot || !cc->backend_user_data4)
+    return NULL;
+  if (!checked) {
+    checked = 1;
+    req.function = getenv("AIWN_AIR_JVM_FUNCTION");
+    req.class_name = getenv("AIWN_AIR_JVM_CLASS");
+    req.output = getenv("AIWN_AIR_JVM_OUTPUT");
+    req.unsafe_memory = aiwn_env_flag("AIWN_AIR_JVM_UNSAFE", 1);
+  }
+  const HcCHashFun *fun = (const HcCHashFun *)(uintptr_t)cc->backend_user_data4;
+  const char *name = (const char *)fun->base.base.base.str;
+  return name && req.function && req.class_name && req.output &&
+          !strcmp(name, req.function) ? &req : NULL;
+}
+
+static int64_t air_jvm_holyc_raw(const HcCHashClass *type) {
+  if (!type) return RT_UNDEF;
+  if (type->ptr_stars_cnt) return RT_PTR;
+  int64_t size = type->size;
+  for (int i = 0; type->fwd_class && i < 128; ++i) type = type->fwd_class;
+  switch (type->raw_type) {
+  case RT_I8i: case RT_U8i: return size == 1 ? type->raw_type : RT_UNDEF;
+  case RT_I16i: case RT_U16i: return size == 2 ? type->raw_type : RT_UNDEF;
+  case RT_I32i: case RT_U32i: return size == 4 ? type->raw_type : RT_UNDEF;
+  case RT_I64i: case RT_U64i: case RT_F64:
+    return size == 8 ? type->raw_type : RT_UNDEF;
+  default: return RT_UNDEF;
+  }
+}
+
+static int air_jvm_holyc_result(CCmpCtrl *cc) {
+  const HcCHashFun *fun = (const HcCHashFun *)(uintptr_t)cc->backend_user_data4;
+  return (int)air_jvm_holyc_raw(fun->return_class);
+}
+
+// Check the external signature, not the function body's CIR opcodes. The
+// usual CIR-to-AIR lowerer and JVM emitter decide which operations can run.
+static const char *air_jvm_check_holyc(const AirJvmRequest *req,
+                                      const HcCHashFun *fun,
+                                      const CLFuncInfo *info, const AirFunction *f) {
+  // Ff_INTERRUPT, Ff_HASERRCODE, Ff_ARGPOP, Ff_NOARGPOP, Ff_INTERNAL,
+  // Ff__EXTERN, Ff_DOT_DOT_DOT (Src/KernelA.HH); Ff_RET1 is ordinary.
+  if (info->is_vargs || (fun->base.flags & 0x7f00) ||
+      info->param_count != fun->arg_cnt || (uint64_t)info->param_count != f->argc)
+    return "nonstandard HolyC calling convention";
+  int64_t ret = air_jvm_holyc_raw(fun->return_class);
+  if (!req->unsafe_memory && ret == RT_PTR)
+    return "returning a native pointer requires --unsafe";
+  if (ret < RT_I8i || ret > RT_F64)
+    return "HolyC result does not have a supported JVM calling convention";
+  if ((ret == RT_F64) != !!f->ret_f64)
+    return "AIR return type disagrees with the HolyC declaration";
+
+  const HcCMemberLst *member = fun->base.member_lst_and_root;
+  for (unsigned i = 0; i < f->argc; ++i, member = member->next) {
+    if (!member) return "could not identify the HolyC parameters";
+    int64_t raw = (member->flags & HC_MLF_FUN)
+        ? RT_PTR : air_jvm_holyc_raw(member->member_class);
+    if (!req->unsafe_memory && raw == RT_PTR)
+      return "native pointer parameters require --unsafe";
+    if (raw < RT_I8i || raw > RT_F64 || (raw == RT_F64) != !!f->param_f64[i])
+      return "AIR argument type disagrees with the HolyC declaration";
+  }
+  return NULL;
+}
+
+static void air_jvm_export(const AirJvmRequest *req, CCmpCtrl *cc,
+                           const CLFuncInfo *info, const AirFunction *f) {
+  const HcCHashFun *fun = (const HcCHashFun *)(uintptr_t)cc->backend_user_data4;
+  AirMachineCode code = {0};
+  AirCompileError diagnostic = {0};
+  unsigned line = 0;
+  const char *why = air_jvm_check_holyc(req, fun, info, f);
+  if (!why) {
+    int ok = req->unsafe_memory
+        ? air_compile_jvm_unsafe(f, req->class_name, req->function, &code, &diagnostic)
+        : air_compile_jvm(f, req->class_name, req->function, &code, &diagnostic);
+    if (!ok) {
+      why = diagnostic.message ? diagnostic.message : "classfile generation failed";
+      line = diagnostic.line;
+    }
+  }
+  if (!why) {
+    // Refuse to overwrite any existing filename even when directly invoked.
+    FILE *out = fopen(req->output, "wbx");
+    if (!out) {
+      why = "cannot create classfile";
+    } else {
+      int ok = fwrite(code.bytes, 1, code.size, out) == code.size;
+      if (fclose(out) || !ok) {
+        remove(req->output);
+        why = "cannot write complete classfile";
+      }
+    }
+  }
+  if (why)
+    fprintf(stderr, "air-jvm: %s rejected (line %u): %s\n", req->function, line, why);
+  else
+    fprintf(stderr, "air-jvm: %s exported (%zu bytes)\n", req->function, code.size);
+  // JVM output owns only the bytes buffer; there is no native line table.
+  free(code.bytes);
+}

@@ -1,0 +1,95 @@
+# Export a HolyC function to Java
+
+Use a native AIR-capable Aiwnios binary (the default C/MIR build, with its AIR
+path enabled) and its matching boot directory containing `Src/`, `Doc/`,
+`God/`, and `HCRT2.BIN` / `HCRT2.DBG.Z`. If needed, create the HCRT files
+in a boot directory populated with those source directories:
+
+```sh
+(cd /path/to/boot && /path/to/aiwnios -db)
+```
+
+With a source file `Sum.HC`:
+
+```c
+I64 Sum(I64 n) {
+    I64 i, s=0;
+    for (i=1; i<=n; i++) s+=i;
+    return s;
+}
+```
+
+export the named function:
+
+```sh
+python3 tools/holyc-to-jvm.py /path/to/aiwnios /path/to/boot Sum.HC Sum Slop.class
+```
+
+The generated `Slop.class` declares a public static `long Sum(long)`. For
+example, save this as `Main.java` and run `javac Main.java && java Main`:
+
+```java
+class Main {
+    public static void main(String[] args) {
+        System.out.println(Slop.Sum(10));
+    }
+}
+```
+
+It prints `55`. The output basename is the default-package Java class name;
+the selected HolyC function name is the Java method name. No JDK is needed
+to generate the class. Running this scalar result needs neither Aiwnios nor
+any AIR Java runtime.
+
+The wrapper compiles trusted HolyC through Aiwnios's self-hosted AOT compiler
+in a temporary boot root. It does not execute the source module's top-level
+statements, although normal compile-time evaluation still runs. Write a
+standalone module with a named function; the wrapper supplies `KernelA.HH`.
+The actual CIR-to-AIR lowerer hands its AIR directly to the classfile emitter.
+No Java source, textual AIR, or native machine code is used as input to that
+emitter. Unimplemented operations report a compilation error.
+
+## Explicit native interop
+
+Pass `--unsafe` to opt into AIR's native memory and registered-call support.
+It is never implicit. For example, compiling
+`I64 Bump(I64 *p) { *p+=1; return *p; }` with this option exports a Java
+method taking the numeric address as a `long`. Java owns the caller's native
+buffer:
+
+```java
+long addr = air.runtime.NativeMemory.allocate(Long.BYTES);
+try {
+    air.runtime.NativeMemory.store(addr, 41, Long.BYTES);
+    System.out.println(SlopMemory.Bump(addr));
+} finally {
+    air.runtime.NativeMemory.free(addr);
+}
+```
+
+Compile [NativeMemory.java](../vendor/air/runtime/java/air/runtime/NativeMemory.java)
+into the application's classpath when using native memory or private frame
+storage. Actual private local arrays can use this storage, with exception-safe
+cleanup; an exported method cannot return or otherwise escape its private
+frame address. Invalid caller-supplied addresses can crash or corrupt the JVM.
+Use only trusted source and valid addresses.
+
+Native calls require Java 22+ and the optional
+[NativeCalls FFM bridge](../vendor/air/docs/jvm-native-calls.md), with explicit
+registration of each native symbol and its fixed ABI. A HolyC function
+pointer can receive the address of that registered symbol. Java must load
+the native library and pass `--enable-native-access=ALL-UNNAMED` for the
+classpath example. This does not resolve Aiwnios globals, execute its HCRT on
+the JVM, or turn the whole operating environment into a Java library.
+
+## Regression test
+
+On Linux with a JDK 22+ and native C compiler:
+
+```sh
+python3 tests/backend/test_holyc_jvm.py /path/to/aiwnios /path/to/boot
+```
+
+The test emits real classes from HolyC, runs them under the JVM verifier, and
+checks scalar results, narrow and floating-point returns, stack arrays, raw
+memory updates, registered call results, and rejected unsupported exports.

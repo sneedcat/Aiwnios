@@ -308,6 +308,20 @@ def void_functions(binary,native,env,argv,options):
                      b'session 6 2 93\ndefinitions 5')
 
 
+def multidimensional_arrays(binary,native,env,argv,options):
+    cases=[
+        ('I16 Elevation[1024][1024];',None), ('Elevation[1][1023]=-45;',-45),
+        ('Elevation[1][1023]+Elevation[2][0]+Elevation[1023][1023];',-45),
+        ('class SmallRec{I64 a,b;}; SmallRec Cells[2][3][4];',None),
+        ('I64 Mix(){Cells[0][2][1].b=71;Cells[1][0][3].a=17;return Cells[0][2][1].b+Cells[1][0][3].a;}',None),
+        ('Mix;',88), ('Cells[1][0][2].a;',0),
+        ('I64 Local(I64 n){I64 board[2][3];board[1][2]=n;board[0][2]=7;return board[1][2]+board[0][2];}',None),
+        ('Local(45);',52), ('I64 Oversized[65536][65536];','error'),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-multidimensional-arrays',cases,
+                     b'session 5 1 52\ndefinitions 4')
+
+
 def evaluated_arrays(binary,native,env,argv,options):
     cases=[
         ('I64 Width(I64 n){return n+1;}',None),
@@ -342,7 +356,7 @@ def global_arrays(binary,native,env,argv,options):
         ('U8 Small[16];',None), ('Small[8]=255;',255), ('Small[8];',255),
         ('I16 Words[8];',None), ('Words[3]=-2;',-2), ('Words[3];',-2),
         ('F64 Gains[4];',None), ('Gains[1]=0.125;',0.125), ('Gains[1];',0.125),
-        ('I64 TooMany[257];','error'), ('I64 Nested[2][3];','error'),
+        ('I64 TooMany[65537];','error'), ('I64 NestedInit[2][3]={{1}};','error'),
         ('I64 TooManyValues[2]={1,2,3};','error'),
         ('I64 Across(I64 n){return Slots[n]+Small[8]+Words[3];}',None), ('Across(2);',294),
     ]
@@ -551,6 +565,7 @@ def run(binary,boot,jdk,air,out):
     global_arrays(binary,native,env,argv,options)
     initialized_arrays(binary,native,env,argv,options)
     evaluated_arrays(binary,native,env,argv,options)
+    multidimensional_arrays(binary,native,env,argv,options)
     void_functions(binary,native,env,argv,options)
     pointer_parameters(binary,native,env,argv,options)
     platform_functions(binary,native,env,argv,options)

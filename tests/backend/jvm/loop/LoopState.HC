@@ -15,33 +15,40 @@ U0 ManagedArrayDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim) {
 #endif
     )
     LexExcept(cc,"Array extent needs a local or a record member");
-  Lex(cc);
-  I64 n;
+  I64 n,rank=0;
+  CArrayDim *tail=dim,*next,*prior;
+  while(cc->token=='[') {
+    if(++rank>8) LexExcept(cc,"HolyC array rank exceeds eight dimensions");
+    Lex(cc);
 #ifdef JVM_SOURCE_FILES
-  if(mode.u8[1]==PRS1B_NULL && mode.u8[0]==PRS0_NULL) {
-    COCPush(cc);
-    COCInit(cc);
-    if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
-      LexExcept(cc,"Expected a HolyC global array extent");
-    RPNAddNew(cc,IC_RET,0,cmp.internal_types[RT_I64-RT_I0],FALSE);
-    n=PromptArrayExtent(cc);
-    COCPop(cc);
-    CirOrderRebuild(cc,cc->coc.coc_ir_head);
-  } else
+    if(mode.u8[1]==PRS1B_NULL && mode.u8[0]==PRS0_NULL) {
+      COCPush(cc);
+      COCInit(cc);
+      if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
+        LexExcept(cc,"Expected a HolyC global array extent");
+      RPNAddNew(cc,IC_RET,0,cmp.internal_types[RT_I64-RT_I0],FALSE);
+      n=PromptArrayExtent(cc);
+      COCPop(cc);
+      CirOrderRebuild(cc,cc->coc.coc_ir_head);
+    } else
 #endif
-  {
-    if(cc->token!=TK_I64) LexExcept(cc,"Expected a fixed array extent between 1 and 256");
-    n=cc->cur_i64;
+    {
+      if(cc->token!=TK_I64) LexExcept(cc,"Expected a fixed array extent between 1 and 65536");
+      n=cc->cur_i64;
+      Lex(cc);
+    }
+    if(n<1 || n>65536 || dim->total_cnt>(1<<24)/n)
+      LexExcept(cc,"HolyC fixed array shape exceeds its dimension or element budget");
+    if(cc->token!=']') LexExcept(cc,"Expected ']' after fixed array extent");
+    next=CAlloc(sizeof(CArrayDim));
+    next->cnt=n;
+    next->total_cnt=1;
+    for(prior=dim;prior;prior=prior->next)
+      prior->total_cnt*=n;
+    tail->next=next;
+    tail=next;
     Lex(cc);
   }
-  if(n<1 || n>256) LexExcept(cc,"Expected a fixed array extent between 1 and 256");
-  if(cc->token!=']') LexExcept(cc,"Expected ']' after fixed array extent");
-  if(Lex(cc)=='[') LexExcept(cc,"Only one fixed array dimension is supported");
-  CArrayDim *extent=CAlloc(sizeof(CArrayDim));
-  extent->cnt=n;
-  extent->total_cnt=1;
-  dim->next=extent;
-  dim->total_cnt=n;
 }
 
 // A known platform function signature in the real compiler hash table.

@@ -38,7 +38,8 @@ public final class PromptHost {
     private record RecordType(String name,long size,List<Field> fields) {}
     private record Definition(AirWordClass.Function prototype,MethodHandle handle,Parameter returnType,
                               List<Parameter> parameters,Map<Integer,Long> defaults,long token) {}
-    private record Global(String name,long address,Parameter parameter,long extent,long width,AirWordClass.Type type,
+    private record Global(String name,long address,Parameter parameter,List<Long> shape,long extent,long width,
+                          AirWordClass.Type type,
                           Map<String,RecordType> records) {}
 
     /** Only explicit source diagnostics take the guest compiler recovery path. */
@@ -748,8 +749,17 @@ public final class PromptHost {
                 bindSymbol(s,bind,f.name(),slot++,f.argc(),signature);
             } finally {DataHeap.free(signature);}
         }
-        for(var global:s.globals.values())
-            bindSymbol(s,bind,global.name(),global.address(),-1-global.extent(),resolveType(s,global.parameter()));
+        for(var global:s.globals.values()) {
+            var shape=global.shape();
+            long signature=DataHeap.calloc(Long.BYTES*(shape.size()+1L),0);
+            if(signature==0) throw new OutOfMemoryError("HolyC global shape");
+            try {
+                var memory=s.heap.allocation(signature);
+                memory.setAtIndex(LONG,0,resolveType(s,global.parameter()));
+                for(int i=0;i<shape.size();i++) memory.setAtIndex(LONG,i+1,shape.get(i));
+                bindSymbol(s,bind,global.name(),global.address(),-1-shape.size(),signature);
+            } finally {DataHeap.free(signature);}
+        }
     }
 
     public static long arrayExtent(long cc) throws Throwable {
@@ -762,7 +772,7 @@ public final class PromptHost {
         return (long)extent.invokeExact();
     }
 
-    public static long allocateGlobal(long nameAddress,long width,long extent,long type,long f64) throws Throwable {
+    public static long allocateGlobal(long nameAddress,long width,long rank,long signature,long f64) throws Throwable {
         Session s=current();
         if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
         if(s.pendingGlobal!=null) throw new IllegalStateException("Another prompt global is being initialized");
@@ -770,17 +780,28 @@ public final class PromptHost {
         if(s.platformFunctions.containsKey(name) || s.definitions.containsKey(name) || s.globals.containsKey(name))
             throw new SourceFailure("Prompt symbol already defined");
         if(s.globals.size()>=256) throw new SourceFailure("Too many globals in the terminal scope");
+        if(rank<0 || rank>8) throw new SourceFailure("HolyC array rank exceeds eight dimensions");
+        var layout=s.heap.allocation(signature);
+        long type=layout.getAtIndex(LONG,0), extent=rank==0?0:1;
+        var shape=new ArrayList<Long>();
+        for(long i=1;i<=rank;i++) {
+            long n=layout.getAtIndex(LONG,i);
+            if(n<1 || n>65536 || extent>(1L<<24)/n)
+                throw new SourceFailure("HolyC fixed array shape exceeds its dimension or element budget");
+            shape.add(n);
+            extent*=n;
+        }
         var param=parameter(s,type);
         boolean record=param.name()!=null && param.depth()==0;
-        if(extent<0 || extent>256 || width<1 || width>65536 ||
-           (!record && width!=1 && width!=2 && width!=4 && width!=8))
-            throw new IllegalStateException("Invalid HolyC global array storage");
+        if(width<1 || width>65536 || (!record && width!=1 && width!=2 && width!=4 && width!=8) ||
+           width*Math.max(1,extent)>(64L<<20))
+            throw new SourceFailure("HolyC global object exceeds its supported storage budget");
         var records=new LinkedHashMap<String,RecordType>();
         if(param.name()!=null) recordType(s,param,type,records);
         long address=DataHeap.calloc(width*Math.max(1,extent),s.durableHeap);
-        if(address==0) throw new OutOfMemoryError("HolyC global data");
+        if(address==0) throw new SourceFailure("HolyC global data exceeds the remaining guest heap");
         s.initializedElements=0;
-        s.pendingGlobal=new Global(name,address,param,extent,width,
+        s.pendingGlobal=new Global(name,address,param,List.copyOf(shape),extent,width,
             f64!=0?AirWordClass.Type.F64:AirWordClass.Type.I64,records);
         return address;
     }

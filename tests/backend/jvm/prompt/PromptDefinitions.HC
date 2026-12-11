@@ -5,29 +5,32 @@ U0 PromptBindSymbol(CCmpCtrl *cc,U8 *name,I64 slot,I64 nargs,I64 floats)
   CHashFun *fn;
   CHashGlblVar *global;
   CMemberLst *arg;
-  I64 n,extent;
-  // Function shapes use a float mask. Global shapes use the raw type
-  // and a negative arity encoding the one-dimensional extent.
+  I64 *signature=floats,n,rank,count;
+  CArrayDim *tail,*next,*prior;
   if(nargs<0) {
-    extent=-nargs-1;
+    rank=-1-nargs;
     global=CAlloc(sizeof(CHashGlblVar));
     global->str=StrNew(name);
     global->type=HTT_GLBL_VAR;
-    global->var_class=floats;
-    global->dim.total_cnt=1;
-    if(extent) {
-      global->dim.next=CAlloc(sizeof(CArrayDim));
-      global->dim.next->cnt=extent;
-      global->dim.next->total_cnt=1;
-      global->dim.total_cnt=extent;
-      global->flags|=GVF_ARRAY;
+    global->var_class=signature[0];
+    tail=&global->dim;
+    tail->total_cnt=1;
+    for(n=0;n<rank;n++) {
+      count=signature[n+1];
+      next=CAlloc(sizeof(CArrayDim));
+      next->cnt=count;
+      next->total_cnt=1;
+      for(prior=&global->dim;prior;prior=prior->next)
+        prior->total_cnt*=count;
+      tail->next=next;
+      tail=next;
     }
+    if(rank) global->flags|=GVF_ARRAY;
     global->size=global->var_class->size*global->dim.total_cnt;
     global->data_addr=slot;
     HashAdd(global,cc->htc.glbl_hash_table);
     return;
   }
-  I64 *signature=floats;
   fn=PrsFunNew;
   fn->str=StrNew(name);
   fn->exe_addr=slot;
@@ -56,7 +59,8 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
   U8 *name;
   CHashFun *fn;
   CMemberLst *arg;
-  I64 i,slot,level=cc->stmt_lvl,extent,raw,ptr,width;
+  I64 i,slot,level=cc->stmt_lvl,extent,raw,ptr,width,rank,*signature;
+  CArrayDim *axis;
   Bool initialized,is_float,is_void,is_record;
   while(TRUE) {
     decl=CAlloc(sizeof(ManagedDeclScratch));
@@ -78,8 +82,8 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
       LexExcept(cc,"Expected a scalar, pointer, record or fixed array declaration");
     if(HashFind(name,cc->htc.glbl_hash_table,HTG_TYPE_MASK))
       LexExcept(cc,"Prompt symbol already defined");
-    Free(decl);
     if(cc->token=='(') {
+      Free(decl);
       if(extent) LexExcept(cc,"A function cannot have an array return type");
       break;
     }
@@ -88,8 +92,17 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
     if(initialized && is_record) LexExcept(cc,"Record value initializers are not bound");
     width=type->size;
     if(ptr) width=8;
-    slot=PromptAllocateGlobal(name,width,extent,type,is_float);
-    PromptBindSymbol(cc,name,slot,-1-extent,type);
+    rank=0;
+    for(axis=decl->dim.next;axis;axis=axis->next) rank++;
+    if(initialized && rank>1) LexExcept(cc,"Multidimensional array initializers are not bound");
+    signature=CAlloc((rank+1)*sizeof(I64));
+    signature[0]=type;
+    i=1;
+    for(axis=decl->dim.next;axis;axis=axis->next) signature[i++]=axis->cnt;
+    Free(decl);
+    slot=PromptAllocateGlobal(name,width,rank,signature,is_float);
+    PromptBindSymbol(cc,name,slot,-1-rank,signature);
+    Free(signature);
     if(initialized && extent) {
       if(Lex(cc)!='{') LexExcept(cc,"Expected a brace initializer for the fixed array");
       Lex(cc);

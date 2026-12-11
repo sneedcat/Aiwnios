@@ -12,7 +12,7 @@ public final class PromptOracle {
         var answer=method(guest,"PromptAnswer",long.class,1);
         long taskBytes=(long)answer.invokeExact(0L), answerType=(long)answer.invokeExact(5L);
         long floatType=(long)answer.invokeExact(11L);
-        try(var data=new DataHeap(32L<<20); var scope=data.enter(data.registerHeap());
+        try(var data=new DataHeap(64L<<20); var scope=data.enter(data.registerHeap());
             var env=new GuestEnvironment(data,System.in,System.out,16)) {
             long task=DataHeap.calloc(taskBytes,0);
             env.io().mount('T',Path.of(".").toRealPath(),false);

@@ -19,6 +19,16 @@ public final class LiveArrayOracle {
                 long v=module.invoke("WriteByte",bytes,i,130+i*145);
                 System.out.printf("array %d %d %d %d%n",i,n,sum,v);
             }
+            for(long x:new long[]{-7,1,7,21}) {
+                System.out.printf("local-array %d %d %d%n",x,
+                    module.invoke("LocalPair",x), module.invoke("SumRecursive",x));
+            }
+            for(int i=0;i<2048;i++) {
+                try {module.invoke("LocalDiv",0); throw new AssertionError("Division by zero did not trap");}
+                catch(ArithmeticException expected) {}
+            }
+            if(module.invoke("LocalDiv",2)!=9)
+                throw new AssertionError("Exceptional exits did not leave the frame usable");
             if(module.invoke("SumCells",array+8,3)!=-75)
                 throw new AssertionError("Wrong result for interior pointer");
             for(long p:new long[]{0,array+31,array+32}) {

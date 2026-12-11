@@ -48,20 +48,22 @@ final class CirLoopLowering {
                                        MethodHandle control,MethodHandle detail)
             throws Throwable {
         return lower(name,argc,variables,java.util.Collections.nCopies(variables.size(),I64),
-                     I64,cc,count,opCode,node,control,detail,false);
+                     I64,cc,count,opCode,node,control,detail,false,0);
     }
 
     static AirWordClass.Function lower(String name,int argc,List<Long> variables,List<Type> types,Type returnType,
                                        long cc,long count,MethodHandle opCode,MethodHandle node,
-                                       MethodHandle control,MethodHandle detail)
+                                       MethodHandle control,MethodHandle detail,int frameBytes)
             throws Throwable {
-        return lower(name,argc,variables,types,returnType,cc,count,opCode,node,control,detail,true);
+        return lower(name,argc,variables,types,returnType,cc,count,opCode,node,control,detail,true,frameBytes);
     }
 
     private static AirWordClass.Function lower(String name,int argc,List<Long> variables,List<Type> types,Type returnType,
                                                long cc,long count,MethodHandle opCode,MethodHandle node,
-                                               MethodHandle control,MethodHandle detail,boolean typedAbi)
+                                               MethodHandle control,MethodHandle detail,boolean typedAbi,int frameBytes)
             throws Throwable {
+        if(frameBytes<0 || frameBytes>65536)
+            throw new IllegalArgumentException("Invalid live HolyC frame size: "+frameBytes);
         var ops=new HashMap<Long,AirWordClass.Op>();
         for(int i=0;i<OPS.length;i++) ops.put((long)opCode.invokeExact((long)i),OPS[i]);
         // The legacy prompt adapter still publishes ()J and reports RT_I64.
@@ -74,7 +76,8 @@ final class CirLoopLowering {
         long label=(long)control.invokeExact(0L), jump=(long)control.invokeExact(1L),
              branch=(long)control.invokeExact(2L), ret=(long)control.invokeExact(3L),
              base=(long)control.invokeExact(4L), set=(long)control.invokeExact(5L),
-             deref=(long)control.invokeExact(6L), call=(long)control.invokeExact(7L);
+             deref=(long)control.invokeExact(6L), call=(long)control.invokeExact(7L),
+             addressOf=(long)control.invokeExact(18L);
         var compound=new HashMap<Long,AirWordClass.Op>();
         compound.put((long)control.invokeExact(8L),ADD);
         compound.put((long)control.invokeExact(9L),SUB);
@@ -115,9 +118,21 @@ final class CirLoopLowering {
             } else if(op==base) {
                 long local=(long)detail.invokeExact(cc,i,3L);
                 int var=variables.indexOf(local);
-                if(var<0 || (long)detail.invokeExact(cc,i,4L)==0)
-                    throw new UnsupportedOperationException("Unsupported frame-backed CIR local");
-                expr.push(new Operand(-1,var,-1,0,types.get(var)));
+                if(local==0 && frameBytes>0 && bits>=-frameBytes && bits<0 &&
+                   (long)detail.invokeExact(cc,i,9L)!=0) {
+                    expr.push(new Operand(add(values,FRAME_ADDR,frameBytes,0,frameBytes+bits),-1,-1));
+                } else {
+                    if(local==0 || var<0 || (long)detail.invokeExact(cc,i,4L)==0)
+                        throw new UnsupportedOperationException("Unsupported frame-backed CIR local: "+local+"/"+bits);
+                    expr.push(new Operand(-1,var,-1,0,types.get(var)));
+                }
+            } else if(op==addressOf) {
+                var operand=expr.pop();
+                if(operand.memory()!=0) {
+                    expr.push(new Operand(operand.value(),-1,-1));
+                } else if(operand.value()>=0 && values.get(operand.value()).op()==FRAME_ADDR) {
+                    expr.push(operand);
+                } else throw new UnsupportedOperationException("Unsupported address of a virtual local");
             } else if(op==deref) {
                 int width=Math.toIntExact((long)detail.invokeExact(cc,i,7L));
                 if(width==0) throw new UnsupportedOperationException("Unsupported CIR memory shape");

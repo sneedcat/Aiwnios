@@ -13,6 +13,13 @@ public final class LiveDataMemory {
             throw new IndexOutOfBoundsException("Live HolyC access is outside a guest allocation");
         return tail;
     }
+    public static long enterFrame(int bytes) {
+        if(bytes<1 || bytes>65536) throw new IllegalArgumentException("Invalid live guest frame extent");
+        long address=DataHeap.calloc(bytes,0);
+        if(address==0) throw new OutOfMemoryError("HolyC local frame");
+        return address;
+    }
+    public static void leaveFrame(long address) { DataHeap.free(address); }
     public static long load(long addr,int width) {
         return switch(width) {
         case 1 -> Byte.toUnsignedLong(range(addr,1).get(ValueLayout.JAVA_BYTE,0));

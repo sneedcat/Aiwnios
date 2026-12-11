@@ -5,8 +5,8 @@ U0 ManagedArrayDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim) {
   dim->cnt=0;
   dim->total_cnt=1;
   if(cc->token!='[') return;
-  if(mode.u8[1]!=PRS1B_CLASS)
-    LexExcept(cc,"Fixed arrays are supported in class and union fields");
+  if(mode.u8[1]!=PRS1B_CLASS && mode.u8[1]!=PRS1B_LOCAL_VAR)
+    LexExcept(cc,"Array extent needs a local or a record member");
   Lex(cc);
   if(cc->token!=TK_I64 || cc->cur_i64<1 || cc->cur_i64>256)
     LexExcept(cc,"Expected a fixed array extent between 1 and 256");
@@ -110,14 +110,26 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
   PrsStmt(cc);
   if(!(cc->flags&CCF_HAS_RETURN))
     LexExcept(cc,"Expected explicit return");
-  for(m=f->member_lst_and_root;m;m=m->next)
-    if(!LoopDataType(m->member_class) || !m->cir_local_id)
-      LexExcept(cc,"Only typed plain word locals in the JVM profile");
+  for(m=f->member_lst_and_root;m;m=m->next) {
+    if(m->dim.next) {
+      if((m->member_class!=cmp.internal_types[RT_I64-RT_I0] &&
+          m->member_class!=cmp.internal_types[RT_U8-RT_I0]) || m->offset>=0 ||
+         m->flags&MLF_STATIC)
+        LexExcept(cc,"Only fixed I64 and U8 local arrays in the JVM profile");
+    } else if(!LoopDataType(m->member_class) || !m->cir_local_id)
+      LexExcept(cc,"Only typed word locals or fixed arrays in the JVM profile");
+  }
   return f->str;
 }
 I64 LoopSignature(CCmpCtrl *cc,I64 field) {
   if(field==3) return RT_F64;
   if(!field) return cc->htc.fun->arg_cnt;
+  if(field==4) {
+    CMemberLst *m;
+    for(m=cc->htc.fun->member_lst_and_root;m;m=m->next)
+      if(m->dim.next) return -cc->htc.fun->size;
+    return 0;
+  }
   if(field==1) return cc->htc.fun->member_cnt;
   return cc->htc.fun->return_class==cmp.internal_types[RT_F64-RT_I0];
 }
@@ -148,6 +160,7 @@ I64 LoopOpcode(I64 n) {
   case 15: return IC_IMM_F64;
   case 16: return IC_TO_F64;
   case 17: return IC_TO_I64;
+  case 18: return IC_ADDR;
   }
   return -1;
 }
@@ -174,6 +187,7 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
     if(node->ic_class==cmp.internal_types[RT_I64-RT_I0]) return 8;
     return 0;
   case 8: return node->ic_class==cmp.internal_types[RT_F64-RT_I0];
+  case 9: return node->ic_dim!=NULL;
   }
   return 0;
 }

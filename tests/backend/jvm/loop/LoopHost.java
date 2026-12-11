@@ -278,7 +278,8 @@ public final class LoopHost {
                 long nodes=(long)count.invokeExact(cc);
                 if((long)valid.invokeExact(cc,nodes)==0)
                     throw new AssertionError("CIR list and execution order disagree");
-                functions.add(CirLoopLowering.lower(symbol,nargs,locals,types,result,cc,nodes,opCode,node,opcode,inspect));
+                int frameBytes=Math.toIntExact((long)signature.invokeExact(cc,4L));
+                functions.add(CirLoopLowering.lower(symbol,nargs,locals,types,result,cc,nodes,opCode,node,opcode,inspect,frameBytes));
             }
         } finally {
             clearCompiler();

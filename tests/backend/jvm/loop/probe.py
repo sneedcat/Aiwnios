@@ -344,12 +344,17 @@ for(i=0;i<4;i++) {
   v=WriteByte(octets,i,130+i*145);
   "array %d %d %d %d\\n",i,n,sum,v;
 }
+I64 q;
+q=-7; "local-array %d %d %d\\n",q,LocalPair(q),SumRecursive(q);
+q=1; "local-array %d %d %d\\n",q,LocalPair(q),SumRecursive(q);
+q=7; "local-array %d %d %d\\n",q,LocalPair(q),SumRecursive(q);
+q=21; "local-array %d %d %d\\n",q,LocalPair(q),SumRecursive(q);
 ExitAiwnios(0);
 """)
     ref_array=run(binary,'-F','-dc','NativeArrays.HC',cwd=native,env=env,stdin=subprocess.DEVNULL,
                   stdout=subprocess.PIPE,stderr=subprocess.STDOUT).stdout
-    expected_arrays=[r for r in ref_array.splitlines() if r.startswith(b'array ')]
-    if len(expected_arrays)!=4:
+    expected_arrays=[r for r in ref_array.splitlines() if r.startswith((b'array ',b'local-array '))]
+    if len(expected_arrays)!=8:
         raise ValueError(f'native compiler did not run array fixtures: {ref_array[-2000:]!r}')
     array_file=separate/'ArrayTools.HC'
     array_file.write_bytes(array_src)

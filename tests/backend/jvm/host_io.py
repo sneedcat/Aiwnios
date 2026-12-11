@@ -54,6 +54,14 @@ def main():
         run(j/'bin/java','-Xverify:all','--illegal-native-access=deny','-cp',tmp,
             'aiwnios.runtime.HostIoOracle',data,env={'PATH':'','LC_ALL':'C'},cwd=data)
 
+        run(j/'bin/javac','--release','22','-cp',tmp,'-d',tmp,
+            ROOT/'vendor/air/runtime/java22/air/runtime/NativeCalls.java',host/'ProgramLinker.java',
+            host/'GuestDisplay.java',host/'GuestEnvironment.java',HERE/'GuestEnvironmentOracle.java')
+        combined=tmp/'combined'
+        combined.mkdir()
+        run(j/'bin/java','-Djava.awt.headless=true','-Xverify:all','--illegal-native-access=deny',
+            '-cp',tmp,'aiwnios.runtime.GuestEnvironmentOracle',combined,env={'PATH':'','LC_ALL':'C'},cwd=combined)
+
 
 if __name__=='__main__':
     main()

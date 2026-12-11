@@ -1,0 +1,34 @@
+# The Java platform for Aiwnios
+
+The JVM counterpart of the Wasm host is a Java runtime instance, not a
+Wasm target or an interpreter. `GuestEnvironment` owns the drive and
+console services, one indexed 640 × 480 display and input queue, and the
+typed `ProgramLinker` namespace. The embedding scheduler owns the guest
+heap and enters an environment scope around calls on each HolyC task.
+No host filesystem or browser profile is mounted implicitly.
+
+- The drive layer follows the native guest import conventions, with an
+  explicit writable mount that survives restart and a read-only source
+  mount when desired. See [filesystem and clocks](JVM_HOST_IO.md).
+- [Display and input](JVM_VIDEO_HOST.md) share the SDL colour and event
+  conventions and run headless or through Swing. Events are queued by the
+  host and drained by the guest thread, not delivered inside UI callbacks.
+- [The JVM program linker](JVM_PROGRAM_LINKER.md) publishes managed
+  symbols, resolves typed imports, and invalidates retired tokens.
+  Platform symbols are published before guests resolve imports.
+- Synchronous Java host imports can borrow explicit word arguments from
+  live guest frames. The emitter retains normal escape checks; the host
+  copies only validated bytes while the owning thread's frame is active.
+  The trust opt-in is the hexadecimal bit mask after a descriptor, for
+  example `VFsFRead=aiwnios/runtime/GuestHostIO.read:(JJ)J@2`. It marks
+  argument index 1. Do not retain, publish or return the borrowed address.
+
+The combined oracle in `tests/backend/jvm/host_io.py` runs actual emitted
+HolyC against one environment and checks console and file I/O, on-frame
+buffer access, named display imports, a framebuffer snapshot, and
+managed keyboard dispatch. The existing ordered boot, display and
+live-compiler probes remain independent cross-checks.
+
+This API does not yet replace the complete HCRT boot platform. In
+particular, launching the real `KMain` and shell requires wiring the
+remaining platform imports and the initial task/program entry.

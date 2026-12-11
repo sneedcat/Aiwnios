@@ -1,7 +1,7 @@
 # Probe real HCRT startup statements on the JVM
 
-This developer test runs the first **11, 12, or 14 ordered IET_MAIN records**
-from the x64 HCRT, depending on which host services are requested. It is not
+This developer test runs the first **11, 12, 14, or 310 ordered IET_MAIN
+records** from the x64 HCRT, depending on the selected probe. It is not
 a JVM boot of Aiwnios. Native Aiwnios performs the two
 self-hosted HolyC compilations; a separate JVM runs the resulting startup
 bytecode without a native Aiwnios library, embedded code pointers, or fallback.
@@ -101,7 +101,26 @@ Native MAlloc uses the current Fs heap when the heap argument is null.
 The test explicitly installs the corresponding default data heap for the
 separate Java bootstrap host; it has not yet ported native task creation
 or code heaps. The allocation contract is independently checked against
-the native allocator by the DataHeap test. The next unexecuted statement is
-the first 16-bit write to `mon_start_days1`, before its following array
-members. The probe currently guards only its proven statement forms and
-8-byte writes. None of these modes links a native Aiwnios function into Java.
+the native allocator by the DataHeap test.
+
+## Optional: all consecutive date and charset table writes (JDK 22+)
+
+```sh
+python3 tests/backend/jvm/probe.py --run /path/to/aiwnios --heap --tables \
+    --jdk /path/to/jdk-27
+```
+
+This continues for another 296 actual AIR startup records, with the boot
+task still live: two 12-element U16 date tables and seventeen 16-element
+U32 charset bitmaps. The driver reads the literal values independently from
+the unmodified HolyC declarations and checks each captured AIR value and
+width. It checks IET_MAIN order and each native relocation, then verifies
+every table byte and every guard byte after every JVM call. It does not
+replace the compiled stores with host writes.
+
+The next record, **311**, has an AIR_DATA_ADDR referencing a literal byte
+blob for `sys_pos_pows_lets=" KMGTPEZY"`. Its assigned value is an address,
+not a scalar literal; the embedding will need to place that string in owned
+static memory with sufficient lifetime. The diagnostic confirms the live
+AIR data-blob shape and stops before executing it. No mode links a native
+Aiwnios function into Java.

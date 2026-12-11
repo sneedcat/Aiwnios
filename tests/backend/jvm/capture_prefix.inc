@@ -5,7 +5,7 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
                            const AirLower *al) {
   static _Thread_local int checked;
   static _Thread_local const char *path;
-  static _Thread_local uint64_t offsets[64];
+  static _Thread_local uint64_t offsets[512];
   static _Thread_local unsigned count;
   if (!info->is_aot || cc->backend_user_data4) return;
   if (!checked) {
@@ -36,6 +36,8 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
       f->block[0].end != f->nv || f->is_vararg) return;
   const AirValue *v = f->v;
   unsigned indexes[2] = {0, 0}, argc = 1;
+  unsigned literal_width = 0;
+  unsigned long long literal_bits = 0;
   if (f->nv == 9) {
     // SetGs(&cpu_structs[0]): raw AIR has a long-carrier indirect call.
     if (f->ncalls != 1 || f->ncall_args != 1 || f->call_args[0].val != 7 ||
@@ -66,9 +68,19 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
     // One store of literal bits: optional floating-to-integer bitcast.
     if ((f->nv != 4 && f->nv != 5) || f->ncalls) return;
     const AirValue *store = v + f->nv - 1;
-    if (v[2].op != AIR_IMM || store->op != AIR_STORE || store->aux != 8 ||
-        store->a != 1 || store->b != f->nv-2 ||
-        (f->nv == 5 && (v[3].op != AIR_BITCAST_F2I || v[3].a != 2))) return;
+    if (store->op != AIR_STORE || store->a != 1 || store->b != f->nv-2) return;
+    if (f->nv == 4 && v[2].op == AIR_DATA_ADDR && !v[2].imm &&
+        v[2].aux >= 0 && v[2].aux < al->ndata && al->data[v[2].aux].kind == DK_BYTES) {
+      // The next startup form: a pointer into static literal data, not a scalar.
+      fprintf(stderr, "hcrt-jvm: static-data %llx\n", rip);
+      return;
+    }
+    literal_width = (unsigned)store->aux;
+    if (v[2].op != AIR_IMM ||
+        (literal_width != 1 && literal_width != 2 && literal_width != 4 && literal_width != 8) ||
+        (f->nv == 5 && (literal_width != 8 || v[3].op != AIR_BITCAST_F2I || v[3].a != 2))) return;
+    literal_bits = (unsigned long long)v[2].imm;
+    if (literal_width < 8) literal_bits &= (1ULL << (literal_width*8)) - 1;
   }
   if (v[1].op != AIR_LOAD || v[1].a || (v[1].aux != 8 && v[1].aux != 24)) return;
   const char *names[2];
@@ -114,6 +126,8 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
       fprintf(stderr, "hcrt-jvm: emitted %llx %s %lld", rip, names[0], adds[0]);
       if (argc == 2) fprintf(stderr, " %s %lld", names[1], adds[1]);
       fputc('\n', stderr);
+      if (literal_width)
+        fprintf(stderr, "hcrt-jvm: literal %llx %u %016llx\n", rip, literal_width, literal_bits);
     }
   } else fprintf(stderr, "hcrt-jvm: duplicate or unwritable class at %llx\n", rip);
   free(code.bytes);

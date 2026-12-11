@@ -196,7 +196,15 @@ def build(work,binary,boot,jdk,prompt=False):
         b'              cast->klass=tmpc; cast->mode=mode;\n'
         b'              tmpc=PrsType(cc,&cast->klass,&cast->mode,NULL,NULL,&cast->fun_ptr,NULL,&cast->dim,0);\n'
         b'              ic_fun=cast->fun_ptr; tmpad.next=cast->dim.next; Free(cast);')
-    parser=replace_one(parser,b'misc->str=LexExtStr(cc,&str_len);',b'misc->str=MissingString(cc);')
+    if extension:
+        # Keep the original token concatenation; put its length output in
+        # managed storage rather than lend a private caller frame address.
+        parser=replace_one(parser,b'misc->str=LexExtStr(cc,&str_len);\n\t  misc->st_len=str_len;',
+            b'I64 *literal_len=CAlloc(sizeof(I64));\n'
+            b'          misc->str=LexExtStr(cc,literal_len);\n'
+            b'          misc->st_len=*literal_len; Free(literal_len);')
+    else:
+        parser=replace_one(parser,b'misc->str=LexExtStr(cc,&str_len);',b'misc->str=MissingString(cc);')
     # Preserve the typed cast as its own node for the runtime word lowering.
     # Otherwise the original frontend folds casts into the operand class and
     # loses whether the use was a storage reinterpretation or a temporary.
@@ -289,6 +297,7 @@ def build(work,binary,boot,jdk,prompt=False):
     stub.write_text('\n'.join(stubs)+'\n')
     if extension:
         del imports['PrsGlblVarLst']
+        imports['LexExtStr']='HolyCLex.LexExtStr:(JJJ)J'
         imports.update(extension.IMPORTS)
     flags=[x for n,t in imports.items() for x in ('--import',f'{n}={t}')]
     flags+=['--data-import',f'cmp={LEX}.cmp:()J']

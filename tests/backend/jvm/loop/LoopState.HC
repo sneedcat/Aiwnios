@@ -222,6 +222,7 @@ I64 LoopOpcode(I64 n) {
   case 21: return IC_OR_OR;
   case 22: return IC_XOR_XOR;
   case 23: return IC_DIV_EQU;
+  case 24: return IC_STR_CONST;
   }
   return -1;
 }
@@ -276,6 +277,8 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
   case 13:
     return !node->ic_dim && LoopDataType(node->ic_class) &&
            (node->ic_class->ptr_stars_cnt || node->ic_class->raw_type!=RT_F64);
+  case 14: if(node->type==IC_STR_CONST) return node->ic_data(CCodeMisc*)->str; return 0;
+  case 15: if(node->type==IC_STR_CONST) return node->ic_data(CCodeMisc*)->st_len; return 0;
   }
   return 0;
 }

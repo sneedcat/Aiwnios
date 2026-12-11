@@ -140,6 +140,18 @@ def discarded_calls(binary,native,env,argv,options):
                      b'session 4 0 5\ndefinitions 5')
 
 
+def literal_storage(binary,native,env,argv,options):
+    cases=[
+        ('I64 Part(U8 *p,I64 i){return p[i];}',None),
+        ('Part("abc",1);',98), ('Part("",0);',0),
+        ('Part("A\\0Z",1);',0), ('Part("A\\0Z",2);',90),
+        ('I64 Retain(){return Part("du" "rable",5);}',None),
+        ('Retain;',108), ('1 + ;','error'), ('Retain;',108),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-literal-storage',cases,
+                     b'session 6 1 108\ndefinitions 2')
+
+
 def compound_division(binary,native,env,argv,options):
     cases=[
         ('I64 Signed(I64 n){n/=3;return n;}',None), ('Signed(-17);',-5),
@@ -278,10 +290,11 @@ def matches_prompt_value(got,want):
 def persistent_cases(binary,native,env,argv,options,kind,cases,summary,native_float_direct=False):
     script=[]
     for source,want in cases:
-        if want is None: script.append(f'ExePutS2("{source}");\n')
-        elif isinstance(want,int): script.append(f'"declaration %d\\n",ExePutS2("{source}");\n')
+        quoted=source.replace('\\','\\\\').replace('"','\\"')
+        if want is None: script.append(f'ExePutS2("{quoted}");\n')
+        elif isinstance(want,int): script.append(f'"declaration %d\\n",ExePutS2("{quoted}");\n')
         elif isinstance(want,float):
-            expression = source.rstrip(';') + '(I64)' if native_float_direct else f'ExePutS2("{source}")'
+            expression = source.rstrip(';') + '(I64)' if native_float_direct else f'ExePutS2("{quoted}")'
             script.append(f'"declaration %016x\\n",{expression};\n')
     (native/(kind+".HC")).write_text(''.join(script)+'ExitAiwnios(0);\n')
     oracle=subprocess.run([binary,'-F','-dc',kind+'.HC'],cwd=native,env=env,
@@ -445,6 +458,7 @@ def run(binary,boot,jdk,air,out):
     discarded_calls(binary,native,env,argv,options)
     short_circuit(binary,native,env,argv,options)
     compound_division(binary,native,env,argv,options)
+    literal_storage(binary,native,env,argv,options)
     includes(binary,native,env,argv,options)
     large_includes(binary,native,env,argv,options)
 

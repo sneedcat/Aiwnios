@@ -119,24 +119,39 @@ final class CirLoopLowering {
         };
     }
 
+    interface SourceOperands {
+        default long stringLiteral(long source,long bytes) {
+            throw new UnsupportedOperationException("This compiler session has no literal storage");
+        }
+    }
+    private static final SourceOperands NO_SOURCE_OPERANDS=new SourceOperands() {};
+
     static AirWordClass.Function lower(String name,int argc,List<Long> variables,
                                        long cc,long count,MethodHandle opCode,MethodHandle node,
                                        MethodHandle control,MethodHandle detail)
             throws Throwable {
         return lower(name,argc,variables,java.util.Collections.nCopies(variables.size(),I64),
-                     I64,cc,count,opCode,node,control,detail,false,0);
+                     I64,cc,count,opCode,node,control,detail,false,0,NO_SOURCE_OPERANDS);
     }
 
     static AirWordClass.Function lower(String name,int argc,List<Long> variables,List<Type> types,Type returnType,
                                        long cc,long count,MethodHandle opCode,MethodHandle node,
                                        MethodHandle control,MethodHandle detail,int frameBytes)
             throws Throwable {
-        return lower(name,argc,variables,types,returnType,cc,count,opCode,node,control,detail,true,frameBytes);
+        return lower(name,argc,variables,types,returnType,cc,count,opCode,node,control,detail,true,frameBytes,
+                     NO_SOURCE_OPERANDS);
+    }
+
+    static AirWordClass.Function lower(String name,int argc,List<Long> variables,List<Type> types,Type returnType,
+                                       long cc,long count,MethodHandle opCode,MethodHandle node,
+                                       MethodHandle control,MethodHandle detail,int frameBytes,SourceOperands operands)
+            throws Throwable {
+        return lower(name,argc,variables,types,returnType,cc,count,opCode,node,control,detail,true,frameBytes,operands);
     }
 
     private static AirWordClass.Function lower(String name,int argc,List<Long> variables,List<Type> types,Type returnType,
                                                long cc,long count,MethodHandle opCode,MethodHandle node,
-                                               MethodHandle control,MethodHandle detail,boolean typedAbi,int frameBytes)
+                                               MethodHandle control,MethodHandle detail,boolean typedAbi,int frameBytes,SourceOperands operands)
             throws Throwable {
         if(frameBytes<0 || frameBytes>65536)
             throw new IllegalArgumentException("Invalid live HolyC frame size: "+frameBytes);
@@ -155,7 +170,7 @@ final class CirLoopLowering {
              deref=(long)control.invokeExact(6L), call=(long)control.invokeExact(7L),
              addressOf=(long)control.invokeExact(18L), cast=(long)control.invokeExact(19L),
              logicalAnd=(long)control.invokeExact(20L), logicalOr=(long)control.invokeExact(21L),
-             logicalXor=(long)control.invokeExact(22L);
+             logicalXor=(long)control.invokeExact(22L), stringLiteral=(long)control.invokeExact(24L);
         var compound=new HashMap<Long,AirWordClass.Op>();
         compound.put((long)control.invokeExact(8L),ADD);
         compound.put((long)control.invokeExact(9L),SUB);
@@ -274,6 +289,9 @@ final class CirLoopLowering {
                 }
                 values=new ArrayList<>();
                 expr.clear();
+            } else if(op==stringLiteral && op>=0) {
+                long address=(long)detail.invokeExact(cc,i,14L), length=(long)detail.invokeExact(cc,i,15L);
+                expr.push(new Operand(add(values,IMM,0,0,operands.stringLiteral(address,length)),I64,PTR));
             } else if(op==base) {
                 long local=(long)detail.invokeExact(cc,i,3L);
                 int var=variables.indexOf(local);

@@ -22,7 +22,10 @@ def unit(root,work,chunk,replace_one):
     execute=replace_one(execute,b'imachine=machine_code;\n\tres=(*imachine)();',
         b'if(*result_type==RT_F64) res=PromptInvokeFloat(machine_code);'
         b' else {imachine=machine_code; res=(*imachine)();}')
-    execute=replace_one(execute,b'Free(machine_code);',b'PromptRelease(machine_code);')
+    # JVM literals own their data in a separate durable guest heap. The
+    # statement's managed code token can always be retired after execution.
+    execute=replace_one(execute,b'      if (!(cc->flags&CCF_HAS_MISC_DATA))\n\tFree(machine_code);',
+                        b'      PromptRelease(machine_code);')
     execute=replace_one(execute,b'Free(old_task_title);',b'Free(old_task_title);\n  Free(result_type);')
     # Preserve the actual statement parser and append-return logic. The only
     # compiler boundary is our managed replacement for the native COCCompile.

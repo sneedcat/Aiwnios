@@ -61,6 +61,7 @@ public final class PromptHost {
         Global pendingGlobal;
         long cc,token;
         int reads,compiled,errors,sourceBytes,sourceTextBytes,sourceFiles;
+        long literalBytes;
         final boolean continuous;
         boolean eof,guestFailure;
         String diagnostic;
@@ -113,6 +114,56 @@ public final class PromptHost {
             if(pending!=null) pending.close();
             pending=null;
             token=0;
+        }
+    }
+
+    /** Copy real compiler literal bytes into storage owned by this prompt.
+     * Successful functions can retain them after the parser heap is retired. */
+    private static final class LiveOperands implements CirLoopLowering.SourceOperands,AutoCloseable {
+        private static final long MAX_LITERAL=64*1024L, MAX_SESSION_LITERAL_BYTES=16*1024*1024L;
+        private final Session session;
+        private final ArrayList<Long> pending=new ArrayList<>();
+        private long bytes;
+        private boolean keep;
+
+        LiveOperands(Session session) { this.session=session; }
+
+        @Override public long stringLiteral(long source,long count) {
+            if(count<0 || count>MAX_LITERAL || session.literalBytes+bytes+count+1>MAX_SESSION_LITERAL_BYTES)
+                throw new SourceFailure("HolyC literal storage exceeds the JVM session budget");
+            var from=session.heap.allocationTail(source);
+            if(from==null || from.byteSize()<count)
+                throw new IllegalStateException("HolyC literal points outside the active compiler heap");
+            long address=DataHeap.calloc(count+1,session.durableHeap);
+            if(address==0) throw new OutOfMemoryError("HolyC string literal");
+            pending.add(address);
+            bytes+=count+1;
+            MemorySegment.copy(from,0,session.heap.allocation(address),0,count);
+            return address;
+        }
+
+        void publish() {
+            session.literalBytes+=bytes;
+            keep=true;
+        }
+
+        @Override public void close() {
+            if(!keep) for(long address:pending) DataHeap.free(address);
+        }
+    }
+
+    private record CompiledBody(AirWordClass.Function function,MethodHandle handle) {}
+
+    private static CompiledBody compileBody(Session s,String name,int args,List<Long> locals,
+            List<AirWordClass.Type> types,AirWordClass.Type result,long count,int frame) throws Throwable {
+        try(var operands=new LiveOperands(s)) {
+            var function=CirLoopLowering.lower(name,args,locals,types,result,
+                s.cc,count,s.opcode,s.node,s.control,s.detail,frame,operands);
+            var handle=emit(s,function);
+            operands.publish();
+            return new CompiledBody(function,handle);
+        } catch(UnsupportedOperationException rejected) {
+            throw new SourceFailure(rejected.getMessage());
         }
     }
 
@@ -518,14 +569,7 @@ public final class PromptHost {
             if(global.extent()!=0) throw new IllegalStateException("Unsupported managed array initializer");
             long count=(long)s.count.invokeExact(cc);
             if((long)s.valid.invokeExact(cc,count)==0) throw new IllegalStateException("Invalid global initializer CIR");
-            AirWordClass.Function body;
-            try {
-                body=CirLoopLowering.lower("$PromptInitializer",0,List.of(),List.of(),global.type(),
-                    cc,count,s.opcode,s.node,s.control,s.detail,0);
-            } catch(UnsupportedOperationException rejected) {
-                throw new SourceFailure(rejected.getMessage());
-            }
-            var initializer=emit(s,body);
+            var initializer=compileBody(s,"$PromptInitializer",0,List.of(),List.of(),global.type(),count,0).handle();
             long bits=global.type()==AirWordClass.Type.F64
                 ? Double.doubleToRawLongBits((double)initializer.invokeExact())
                 : (long)initializer.invokeExact();
@@ -576,14 +620,9 @@ public final class PromptHost {
         var result=(long)signature.invokeExact(cc,2L)!=0 ? AirWordClass.Type.F64 : AirWordClass.Type.I64;
         long count=(long)s.count.invokeExact(cc);
         if((long)s.valid.invokeExact(cc,count)==0) throw new IllegalStateException("Invalid function CIR context");
-        AirWordClass.Function body;
-        try {
-            int frame=Math.toIntExact((long)signature.invokeExact(cc,4L));
-            body=CirLoopLowering.lower(name,nargs,locals,types,result,cc,count,s.opcode,s.node,s.control,s.detail,frame);
-        } catch(UnsupportedOperationException rejected) {
-            throw new SourceFailure(rejected.getMessage());
-        }
-        var prototype=new AirWordClass.Function(name,nargs,0,List.of(),List.of(),result,body.arguments(),List.of());
+        int frame=Math.toIntExact((long)signature.invokeExact(cc,4L));
+        var body=compileBody(s,name,nargs,locals,types,result,count,frame);
+        var prototype=new AirWordClass.Function(name,nargs,0,List.of(),List.of(),result,body.function().arguments(),List.of());
         boolean voidReturn=(long)signature.invokeExact(cc,5L)!=0;
         long returnRaw=(long)s.typeInfo.invokeExact(0L,voidReturn?17L:result==AirWordClass.Type.F64?18L:19L);
         var parameters=new ArrayList<Parameter>();
@@ -594,9 +633,8 @@ public final class PromptHost {
             if(param.depth()!=0) recordType(s,param,cls,newRecords);
             parameters.add(param);
         }
-        var handle=emit(s,body);
         s.records.putAll(newRecords);
-        s.definitions.put(name,new Definition(prototype,handle,new Parameter(returnRaw,null,0),List.copyOf(parameters),Map.of()));
+        s.definitions.put(name,new Definition(prototype,body.handle(),new Parameter(returnRaw,null,0),List.copyOf(parameters),Map.of()));
     }
 
     /** UserTaskCont still owns the queue insertion/removal and repeat decision.
@@ -726,13 +764,7 @@ public final class PromptHost {
             floating=wantFloat;
         }
         if(Boolean.TRUE.equals(floating)) result=AirWordClass.Type.F64;
-        AirWordClass.Function body;
-        try {
-            body=CirLoopLowering.lower(symbol,0,List.of(),List.of(),result,cc,count,s.opcode,s.node,s.control,s.detail,0);
-        } catch(UnsupportedOperationException rejected) {
-            throw new SourceFailure(rejected.getMessage());
-        }
-        var entry=emit(s,body);
+        var entry=compileBody(s,symbol,0,List.of(),List.of(),result,count,0).handle();
         boolean f64=result==AirWordClass.Type.F64;
         s.pending=s.program.publish(new ProgramLinker.Definition("prompt.command."+id,
             Map.of(symbol,new ProgramLinker.Code(entry,f64?":D":":J")),Map.of()));

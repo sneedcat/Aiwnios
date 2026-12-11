@@ -58,9 +58,10 @@ def build(work, binary, boot, jdk, bindings=None):
                                     b'JvmLexSourceLink(tmpf->full_name,line_num)')
         math=(ROOT/'Src/KMath.HC').read_bytes()
         square=math[math.index(b'I64 SqrI64('):math.index(b'I64 DistSqrI64(')]
-        helpers = (b'extern U8 *JvmLexSourceLink(U8 *,I64);\n'+stack+backup+push+metadata+
+        ext_string = lib[lib.index(b'U8 *LexExtStr('):]
+        helpers = (b'extern U8 *JvmLexSourceLink(U8 *,I64);\n'+stack+backup+push+metadata+ext_string+
                    (HERE/'PromptTypeState.HC').read_bytes()+square)
-    methods = METHODS + (('LexFilePush','LexFilePop','LexBackupLastChar','LexIncludeStr','HashSrcFileSet',
+    methods = METHODS + (('LexFilePush','LexFilePop','LexBackupLastChar','LexIncludeStr','HashSrcFileSet','LexExtStr',
                            'PromptTypeResolve','PromptTypeInfo','PromptRecordNew','PromptRecordMember','SqrI64') if source_files else ())
     source.write_bytes(b'#define LEX_CALLER_SCRATCH 1\n#define TEXT_MODE 0\nextern U32 lex_zeros;\n'
         b'extern U8 *LexIncludeFileName(CCmpCtrl *cc,U8 *fbuf);\n'
@@ -99,7 +100,7 @@ def build(work, binary, boot, jdk, bindings=None):
             raise ValueError('only unavailable lexer services and diagnostic hook may be rebound')
         imports.update(bindings)
     if source_files:
-        for name in ('LexFilePop','LexIncludeStr','HashSrcFileSet'):
+        for name in ('LexFilePop','LexIncludeStr','HashSrcFileSet','LexExtStr'):
             imports.pop(name)
     flags=[x for n,t in imports.items() for x in ('--import',f'{n}={t}')]
     for name in ('lex_zeros','cmp',*('char_bmp_'+n for n in TABLES)):

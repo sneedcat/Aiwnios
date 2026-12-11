@@ -126,3 +126,5 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 - [x] Differentially parse and fold fresh plain HolyC expressions in a JVM-only runtime; see [HOLYC_JVM_EXPRESSIONS.md](HOLYC_JVM_EXPRESSIONS.md).
 
 - [x] Compile and late-link fresh multi-function HolyC word modules with locals and loops entirely in a running JVM in the bounded probe; see [HOLYC_JVM_LIVE_COMPILER.md](HOLYC_JVM_LIVE_COMPILER.md).
+
+- [x] Publish typed live JVM program symbols, resolve deferred imports, and retire handles; see [JVM_PROGRAM_LINKER.md](JVM_PROGRAM_LINKER.md).

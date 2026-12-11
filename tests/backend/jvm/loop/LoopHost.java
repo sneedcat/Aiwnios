@@ -1,7 +1,6 @@
 package aiwnios.runtime;
 
 import air.runtime.AirWordClass;
-import air.runtime.NativeCalls;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.lang.foreign.ValueLayout;
@@ -98,23 +97,26 @@ public final class LoopHost {
         public byte[] classBytes() { return bytes.clone(); }
         public List<Export> exports() { return exports; }
 
-        /** Like the Wasm late-link table, publish opaque call IDs only after
-         * this module has been defined and every method was checked/linked. */
+        /** Publish the verified class's exact symbols in an existing runtime. */
+        public ProgramLinker.Publication publish(ProgramLinker program,String module)
+                throws ReflectiveOperationException {
+            var definitions=new LinkedHashMap<String,ProgramLinker.Export>();
+            for(var export:exports) {
+                var handle=method(type,export.name(),long.class,export.arity());
+                definitions.put(export.name(),new ProgramLinker.Code(handle,"J".repeat(export.arity())+":J"));
+            }
+            return program.publish(new ProgramLinker.Definition(module,definitions,Map.of()));
+        }
+
+        /** Convenience for standalone users that do not already own a runtime. */
         public RegisteredModule registerManaged() throws ReflectiveOperationException {
-            var registrations=new LinkedHashMap<String,NativeCalls.Registration>();
+            var namespace=new ProgramLinker();
             boolean success=false;
             try {
-                for(var export:exports) {
-                    var handle=method(type,export.name(),long.class,export.arity());
-                    registrations.put(export.name(),
-                        NativeCalls.registerManaged(handle,"J".repeat(export.arity())+":J"));
-                }
-                var linked=new RegisteredModule(registrations);
+                var registered=new RegisteredModule(namespace,publish(namespace,type.getName()));
                 success=true;
-                return linked;
-            } finally {
-                if(!success) registrations.values().forEach(NativeCalls.Registration::close);
-            }
+                return registered;
+            } finally { if(!success) namespace.close(); }
         }
 
         public long invoke(String name,long... values) throws Throwable {
@@ -129,26 +131,17 @@ public final class LoopHost {
         }
     }
 
-    /** Lifetime of a managed late link. Returned numbers are not addresses. */
+    /** Lifetime of a private managed late link. Returned numbers are not addresses. */
     public static final class RegisteredModule implements AutoCloseable {
-        private final Map<String,NativeCalls.Registration> registrations;
-        private boolean closed;
+        private final ProgramLinker program;
+        private final ProgramLinker.Publication module;
 
-        private RegisteredModule(Map<String,NativeCalls.Registration> registrations) {
-            this.registrations=Map.copyOf(registrations);
+        private RegisteredModule(ProgramLinker program,ProgramLinker.Publication module) {
+            this.program=program;
+            this.module=module;
         }
-        public synchronized long handle(String name) {
-            if(closed) throw new IllegalStateException("Managed link is closed");
-            var target=registrations.get(name);
-            if(target==null) throw new IllegalArgumentException("Function not registered: "+name);
-            return target.handle();
-        }
-        /** As with other managed handles, callers must let outstanding calls return before closing. */
-        @Override public synchronized void close() {
-            if(closed) return;
-            closed=true;
-            registrations.values().forEach(NativeCalls.Registration::close);
-        }
+        public long handle(String name) { return module.exportToken(name); }
+        @Override public void close() { program.close(); }
     }
 
     private static final AtomicLong NEXT_CLASS=new AtomicLong();

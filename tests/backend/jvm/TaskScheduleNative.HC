@@ -1,4 +1,5 @@
 #include "TaskSecond.HC"
+#include "DynamicSpawn.HC"
 I64 *out=CAlloc(9*sizeof(I64));
 CTask *saved=Fs,*child=Spawn(&SecondTask,out,"JVM scheduler oracle",-1,Fs);
 if (!child || child==saved) ExitAiwnios(81);
@@ -25,4 +26,11 @@ if (a[5]!=saved || b[5]!=other || a[6]!=Gs || b[6]!=Gs ||
     trace[0]!=47 || a[4]!=818 || b[4]!=835) ExitAiwnios(84);
 "task-yield %d %d %d %d %d %d\n",a[2],b[2],a[4],b[4],a[3],b[3];
 Free(b); Free(a); Free(trace);
+I64 *dynamic_out=CAlloc(14*sizeof(I64));
+dynamic_out[0]=&DynamicChild; dynamic_out[1]=&DynamicGrandchild;
+DynamicParent(dynamic_out);
+if (dynamic_out[13]!=85) ExitAiwnios(85);
+"task-spawn %d %d %d %d %d\n",dynamic_out[5],dynamic_out[7],
+  dynamic_out[10],dynamic_out[11],dynamic_out[13];
+Free(dynamic_out);
 ExitAiwnios(0);

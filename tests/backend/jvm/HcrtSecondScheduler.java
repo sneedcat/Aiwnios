@@ -35,6 +35,7 @@ public final class HcrtSecondScheduler {
     public static void verify(HcrtTaskRuntime runtime, MethodHandle live, long liveNonce) throws Exception {
         try {
             new HcrtSecondScheduler(runtime, live, liveNonce).run();
+            HcrtDynamicSpawn.verify(runtime);
         } catch (Exception e) {
             throw e;
         } catch (Error e) {

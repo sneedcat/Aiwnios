@@ -305,13 +305,13 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                     if second_task:
                         args.append("second-task")
                         here = Path(__file__).parent
-                        for case in ("TaskSecond.HC", "TaskScheduleNative.HC"):
+                        for case in ("TaskSecond.HC", "TaskScheduleNative.HC", "DynamicSpawn.HC"):
                             shutil.copyfile(here/case, root/case)
                         reference = subprocess.run([binary, "-F", "-dc", "TaskScheduleNative.HC"],
                                                    cwd=root, env=module_env, stdin=subprocess.DEVNULL,
                                                    capture_output=True, text=True, timeout=60, check=True)
-                        native_task = re.findall(r"^task-(?:second|yield) [^\r\n]+$", reference.stdout, re.M)
-                        if len(native_task) != 2 or len(set(native_task)) != 2:
+                        native_task = re.findall(r"^task-(?:second|yield|spawn) [^\r\n]+$", reference.stdout, re.M)
+                        if len(native_task) != 3 or len(set(native_task)) != 3:
                             raise ValueError(f"Native scheduler oracle failed:\n{reference.stdout[-3000:]}")
                     count += 1
                     if compiler_tables:
@@ -386,6 +386,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 Path(__file__).parent/"HcrtTaskRuntime.java",
                                 Path(__file__).parent/"HcrtCompilerStartup.java",
                                 Path(__file__).parent/"HcrtSecondScheduler.java",
+                                Path(__file__).parent/"HcrtDynamicSpawn.java",
                                 Path(__file__).parent/"HcrtStaticStartup.java"))
             if bundle:
                 sources.append(Path(__file__).parent/"HcrtImageMain.java")
@@ -405,7 +406,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                 if started.returncode:
                     raise ValueError(f"JVM second task failed:\n{started.stdout}{started.stderr}")
                 print(started.stdout, end="")
-                jvm_task = re.findall(r"^task-(?:second|yield) [^\r\n]+$", started.stdout, re.M)
+                jvm_task = re.findall(r"^task-(?:second|yield|spawn) [^\r\n]+$", started.stdout, re.M)
                 if compiler_init:
                     states = re.findall(r"^boot-(?:def|cmp) [^\r\n]+$", started.stdout, re.M)
                     if states != native_compiler:

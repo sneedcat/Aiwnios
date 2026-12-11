@@ -49,9 +49,12 @@ def emit_module(aiwnios, boot, destination, env, host, scheduler=False):
             body("Sched.HC", b"Bool BreakLock(", b"\n//Ditto"),
             body("Sched.HC", b"U0 TaskQueIns("),
             (HERE / "TaskSecond.HC").read_bytes(),
+            (HERE / "DynamicSpawn.HC").read_bytes(),
         ])
         methods += ",BreakLock,TaskQueIns,TaskQueRem,TaskQueInsChild,ScheduleInspect,SchedulePrepare,ScheduleLink,ScheduleRemoveChild,SecondTask,YieldBody,YieldNested"
+        methods += ",DynamicParent,DynamicSpawnAndWait,DynamicChild,DynamicGrandchild,DynamicName,CancelParent,CancelChild,DetachedParent"
         imports += ["--import", "Yield=aiwnios/runtime/GuestScheduler.yieldTask:()V",
+                    "--import", "Spawn=aiwnios/runtime/HcrtDynamicSpawn.spawn:(JJJJJJJ)J",
                     "--import", f"BreakUnlock={host}.breakUnlock:(J)J",
                     "--import", "MSize=aiwnios/runtime/DataHeap.msize:(J)J",
                     "--import", f"Free={host}.free:(J)V"]

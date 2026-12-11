@@ -22,6 +22,7 @@ I64 Layout(I64 n) {
   case 19: return offset(CCntsGlbls.jiffies);
   case 20: return TASKf_BREAK_LOCKED;
   case 21: return TASKf_PENDING_BREAK;
+  case 22: return 1<<JOBf_ADD_TO_QUE;
   default: return -1;
   }
 }

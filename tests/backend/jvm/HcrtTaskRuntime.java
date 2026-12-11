@@ -13,7 +13,7 @@ import java.lang.invoke.MethodType;
  * Adam, and an explicitly requested scheduling test can initialize a child. */
 public final class HcrtTaskRuntime implements AutoCloseable {
     private static final ThreadLocal<HcrtTaskRuntime> active = new ThreadLocal<>();
-    private final Arena globals = Arena.ofConfined();
+    private final Arena globals = Arena.ofShared();
     private final DataHeap data;
     private final MemorySegment text, blkdev;
     private final long counts, task;
@@ -154,8 +154,8 @@ public final class HcrtTaskRuntime implements AutoCloseable {
 
     ChildBootstrap initializeChild(long child, long stack) throws Throwable {
         if (current() != this || calls != 1 || binding == null || initializingChild != null ||
-            child == task || TaskContext.load(0, 0xf0) != task)
-            throw new IllegalStateException("Initialize children from the running boot task");
+            child == task || TaskContext.load(0, 0xf0) == 0 || DataHeap.currentOwner() != data)
+            throw new IllegalStateException("Initialize children from the active guest task");
         ChildBootstrap state = new ChildBootstrap(data, child);
         initializingChild = state;
         try {
@@ -166,6 +166,16 @@ public final class HcrtTaskRuntime implements AutoCloseable {
             state.close();
             throw t;
         } finally { initializingChild = null; }
+    }
+
+    void runOnWorker(MethodHandle entry, long argument) throws Throwable {
+        if (active.get() != null || DataHeap.currentOwner() != data)
+            throw new IllegalStateException("Guest worker needs its own active task scope");
+        active.set(this);
+        try (var workerStrings = GuestStrings.enter(data);
+             var workerModule = workerStrings.registerModule(guest)) {
+            entry.invokeExact(argument);
+        } finally { active.remove(); }
     }
 
     public DataHeap.Scope enterAdamHeap() { return data.enter(adamData); }

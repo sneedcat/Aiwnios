@@ -233,17 +233,28 @@ block held across yields, single entry, and the same final results as native
 Aiwnios (818 and 835). A throwing task cancels a suspended peer, which
 unwinds before the runner returns.
 
-This runner schedules a fixed runnable list on one CPU. It does not execute
-the full native `Src/Sched.HC` scheduling policy or implement native
-MakeContext, dynamic Spawn, sleep/wakeup, preemption, or pending Break.
-No guest pointers are used by the coordinator while the workers run.
+The same probe also maps the original seven-argument HolyC `Spawn` call
+to a Java host import. A running Adam spawns a child, that child spawns its
+own child, and all three preserve locals and task state across nested
+`Yield` calls. Each spawn runs unchanged HolyC `TaskInit`, `TaskQueInsChild`
+and `TaskQueIns`. The two descendant stacks and CTasks are retired in
+reverse order after all workers join, preserving live parent pointers.
+The probe includes a child surviving its parent's return and a bad target
+that cancels a suspended parent without starting unregistered code.
+
+The Java host resolves only explicitly registered JVM entries; general
+function-address expressions such as `&GuestEntry` are not yet lowered to
+JVM handles. This is a single-CPU scheduler for runnable tasks, not the
+full native `Src/Sched.HC` policy. It does not run native MakeContext,
+schedule other CPUs, or implement sleep/wakeup, preemption, or pending Break.
+The coordinator does not access guest pointers while the workers run.
 Without the optional table continuation this run stops before record 616.
 
 The JVM host uses the reusable `aiwnios.runtime.TaskDispatch` adapter for
 one cooperative entry call. It rejects an unregistered task before binding
 it as Fs, and restores the previous AIR task context and heap after either
-a normal return or an exception. Guest HolyC still owns queue membership,
-selection, task initialization, and final unlinking.
+a normal return or an exception. Guest HolyC still owns task initialization, queue linking, and unlinking.
+The Java scheduler owns active turns and parking.
 
 The separate, opt-in `--live-compiler /path/to/libaiwnios.so /path/to/embedded-boot`
 mode compiles fresh trusted HolyC after the 615th startup record in the same

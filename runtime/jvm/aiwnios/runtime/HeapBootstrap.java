@@ -39,14 +39,14 @@ public final class HeapBootstrap implements AutoCloseable {
         if (task.byteSize() < TASK_BYTES_MIN) {
             throw new IllegalArgumentException("Expected a complete owned Aiwnios task allocation");
         }
-        codeArena = Arena.ofConfined();
+        codeArena = data.allowsSharedTasks() ? Arena.ofShared() : Arena.ofConfined();
     }
 
     /**
      * Managed AIR import ABI JJJ:J after binding this instance. Creates one
      * data descriptor and one code descriptor per task. Never writes task fields.
      */
-    public long heapCtrlInit(long control, long taskAddress, long kind) {
+    public synchronized long heapCtrlInit(long control, long taskAddress, long kind) {
         checkOpen();
         if (control != 0 || taskAddress != task.address() || (kind != 0 && kind != 1)) {
             throw new IllegalArgumentException("Expected HeapCtrlInit(NULL, owned task, 0 or 1)");
@@ -67,7 +67,7 @@ public final class HeapBootstrap implements AutoCloseable {
     }
 
     /** Read-only view for this host's descriptor; lifetime belongs to its owning arena. */
-    public MemorySegment descriptor(long address) {
+    public synchronized MemorySegment descriptor(long address) {
         checkOpen();
         if (dataControl != null && address == dataControl.address()) return dataControl.asReadOnly();
         if (codeControl != null && address == codeControl.address()) return codeControl.asReadOnly();
@@ -84,9 +84,14 @@ public final class HeapBootstrap implements AutoCloseable {
         if (!task.scope().isAlive()) throw new IllegalStateException("Aiwnios task has been released");
     }
 
-    /** Release the code descriptor. The data host separately owns its data heap. */
-    @Override public void close() {
-        checkOwner();
+    /**
+     * Release the code descriptor after the guest stops using it. For a shared
+     * DataHeap this may be the scheduler coordinator, not the spawning worker.
+     * The data host separately owns its data heap.
+     */
+    @Override public synchronized void close() {
+        if (closed || (!data.allowsSharedTasks() && Thread.currentThread() != owner))
+            throw new IllegalStateException("Inactive or wrong-thread Aiwnios heap bootstrap");
         codeArena.close();
         closed = true;
     }

@@ -72,6 +72,8 @@ public final class DataHeap implements AutoCloseable {
         limit = maxBytes;
     }
 
+    boolean allowsSharedTasks() { return shared; }
+
     private Arena arena() {
         return shared ? Arena.ofShared() : Arena.ofConfined();
     }

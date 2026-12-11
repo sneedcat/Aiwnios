@@ -23,7 +23,7 @@ def main():
                         help="ordered comma-separated zero-argument module methods run once on class initialization")
     parser.add_argument("--import", "--imports", action="append", default=[], dest="imports",
                         metavar="HOLYC=PACKAGE/OWNER.METHOD:DESCRIPTOR",
-                        help="map an external HolyC function to a Java static method (repeatable, --module only)")
+                        help="map an external HolyC function to a Java static method (repeatable, --module only); append @HEX to allow explicitly bounded frame-word arguments")
     parser.add_argument("--data-import", action="append", default=[],
                         metavar="HOLYC=PACKAGE/OWNER.METHOD:()J",
                         help="map an external HolyC global to a Java address provider (repeatable, requires --module --unsafe)")
@@ -60,6 +60,9 @@ def main():
             name, _, target = entry.partition("=")
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or not target or "," in target:
                 parser.error("expected HolyCName=package/Owner.method:descriptor")
+            if "@" in target:
+                if data or not args.unsafe or not re.fullmatch(r"[^@]+@[1-9a-f][0-9a-f]{0,15}",target):
+                    parser.error("trusted frame-borrow masks require --module --unsafe and a nonzero hex mask")
             if name in mapped:
                 parser.error(f"duplicate JVM import mapping: {name}")
             if name in methods:

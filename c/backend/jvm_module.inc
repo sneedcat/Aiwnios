@@ -137,10 +137,23 @@ static const char *air_jvm_read_imports(AirJvmModuleCapture *m, const char *csv,
       return "JVM import cannot replace a selected HolyC method";
     if (data && air_jvm_named(name, m->globals, m->nglobals) >= 0)
       return "JVM data import cannot replace a selected HolyC global";
+    uint64_t borrow = 0;
+    char *suffix = strchr(desc, '@');
+    if (suffix) {
+      if (data || !suffix[1]) return "only function imports can borrow a JVM frame";
+      *suffix++ = 0;
+      for (const char *x = suffix; *x; ++x) {
+        unsigned digit = *x >= '0' && *x <= '9' ? (unsigned)(*x-'0') :
+                         *x >= 'a' && *x <= 'f' ? (unsigned)(*x-'a'+10) : 16;
+        if (digit > 15 || borrow > UINT64_MAX >> 4) return "invalid JVM frame borrow mask";
+        borrow = (borrow << 4) | digit;
+      }
+      if (!borrow) return "empty JVM frame borrow mask";
+    }
     if (data && strcmp(desc, "()J")) return "JVM address provider must have descriptor ()J";
     m->import_names[m->nimports] = name;
     m->data_import[m->nimports] = data;
-    m->imports[m->nimports++] = (AirJvmImport){owner, method, desc};
+    m->imports[m->nimports++] = (AirJvmImport){owner, method, desc, borrow};
   }
   return NULL;
 }

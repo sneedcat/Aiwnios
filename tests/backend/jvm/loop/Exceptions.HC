@@ -61,3 +61,26 @@ I64 HostTrap(I64 x) {
   }
   return x;
 }
+I64 Escape(I64 n) {
+  if(n<0) throw('edge');
+  return n+1;
+}
+I64 ReturnThrough(I64 n) {
+  try {
+    return Escape(n);
+  } catch {
+    PutExcept;
+    n=200;
+  }
+  return n;
+}
+I64 ReturnOuter(I64 n) {
+  I64 result=0;
+  try {
+    result=ReturnThrough(n);
+  } catch {
+    PutExcept;
+    result=300;
+  }
+  return result;
+}

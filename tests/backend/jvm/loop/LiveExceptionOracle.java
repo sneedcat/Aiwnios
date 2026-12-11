@@ -32,6 +32,7 @@ public final class LiveExceptionOracle {
         answer(module,"Relay",2,4);
         answer(module,"CatchOther",-1,3);
         answer(module,"HostTrap",2);
+        answer(module,"ReturnOuter",-1,4);
         uncaught(module,"MayFail","bad");
         uncaught(module,"Relay","bad");
         uncaught(module,"CatchRelay","other");

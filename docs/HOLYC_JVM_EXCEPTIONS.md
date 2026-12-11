@@ -4,7 +4,9 @@ The real HolyC `PrsTryBlk` and `PrsStmt` still parse the source. Their
 JVM profile replaces the native setjmp/longjmp setup with protected CIR
 labels. The live AIR backend emits typed JVM exception-table ranges:
 inner ranges take priority, caught control resumes with the same locals,
-and ordinary returns leave no exception handler to dismantle.
+and ordinary returns leave no exception handler to dismantle. As in native
+HolyC, a return expression runs outside the current function's protected
+range; a failure there can still be handled by its caller.
 
 The original `throw`, `PutExcept` acknowledgement flag and `EndCatch`
 automatic propagation semantics use Java runtime bindings. The original

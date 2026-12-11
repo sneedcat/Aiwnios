@@ -91,6 +91,8 @@ final class CirLoopLowering {
         update.put((long)control.invokeExact(14L),SUB);
         var labels=new HashMap<Long,Integer>();
         var handlers=new HashMap<Long,Long>();
+        var excluded=new BitSet();
+        int returnStart=-1;
         var expr=new ArrayDeque<Operand>();
         var pending=new ArrayList<Pending>();
         var values=new ArrayList<AirWordClass.Value>();
@@ -111,6 +113,10 @@ final class CirLoopLowering {
                     add(values,CALL,0,0,calls.size());
                     calls.add(new AirWordClass.Call(EXCEPTION_END,List.of()));
                 }
+                if(kind==3) {
+                    if(returnStart>=0) throw new IllegalArgumentException("Unfinished HolyC return");
+                    returnStart=pending.size();
+                }
             } else if(op==jump || op==branch || op==ret) {
                 int value=0;
                 if(op!=jump) {
@@ -122,6 +128,10 @@ final class CirLoopLowering {
                 }
                 var exit=op==jump?AirWordClass.Exit.JUMP:op==branch?AirWordClass.Exit.JNZ:AirWordClass.Exit.RET;
                 pending.add(new Pending(values,exit,value,bits));
+                if(op==ret && returnStart>=0) {
+                    excluded.set(returnStart,pending.size());
+                    returnStart=-1;
+                }
                 values=new ArrayList<>();
                 expr.clear();
             } else if(op==base) {
@@ -244,7 +254,7 @@ final class CirLoopLowering {
                 expr.push(new Operand(add(values,air,a,b,bits),resultType));
             }
         }
-        if(!values.isEmpty()) throw new UnsupportedOperationException("unterminated CIR block");
+        if(!values.isEmpty() || returnStart>=0) throw new UnsupportedOperationException("unterminated CIR block");
         var blocks=new ArrayList<AirWordClass.Block>();
         for(int i=0;i<pending.size();i++) {
             Pending p=pending.get(i);
@@ -259,7 +269,14 @@ final class CirLoopLowering {
         var ranges=new ArrayList<AirWordClass.ExceptionRegion>();
         for(var e:handlers.entrySet()) {
             int begin=labels.get(e.getKey()), landing=labels.get(e.getValue());
-            ranges.add(new AirWordClass.ExceptionRegion(begin,landing,landing,EXCEPTION));
+            // Original HolyC executes SysUntry before the return expression,
+            // so exceptions in it bypass this function's handlers, not callers'.
+            for(int start=excluded.nextClearBit(begin);start<landing;) {
+                int stop=excluded.nextSetBit(start);
+                if(stop<0 || stop>landing) stop=landing;
+                ranges.add(new AirWordClass.ExceptionRegion(start,stop,landing,EXCEPTION));
+                start=excluded.nextClearBit(stop);
+            }
         }
         verifyInitialized(blocks,variables.size(),ranges);
         return new AirWordClass.Function(name,argc,variables.size(),blocks,calls,

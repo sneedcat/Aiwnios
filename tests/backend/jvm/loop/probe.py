@@ -106,7 +106,11 @@ def build(work,binary,boot,jdk,prompt=False):
         b'  RPNAddNew(cc,IC_LABEL,lb_check,0,FALSE);\n')
     ss=stmt[stmt.index(b'I64 PrsStmtNext('):]
     ss=replace_one(ss,chunk(ss,b'\t\t  if (try_cnt) {',b"\t\t  if (Lex(cc)!=';')"),
-        b'') # JVM frame/handler unwinding needs no explicit SysUntry on return.
+        b'\t\t  if (try_cnt) {\n'
+        b'\t\t    g_lb=COCMiscNew(cc,CMT_LABEL);\n'
+        b'\t\t    g_lb->hi=3;\n'
+        b'\t\t    RPNAddNew(cc,IC_LABEL,g_lb,0,FALSE);\n'
+        b'\t\t  }\n') # Native SysUntry runs before evaluating the return expression.
     kh=(ROOT/'Src/KHashA.HC').read_bytes()
     lxl=(ROOT/'Src/LexLib.HC').read_bytes()
     prs_var=(ROOT/'Src/PrsVar.HC').read_bytes()
@@ -268,7 +272,7 @@ def compare_exceptions(work,binary,boot,jdk):
     for name in ('Src','Doc','God','HCRT2.BIN','HCRT2.DBG.Z'):
         (native/name).symlink_to(boot/name)
     source=(HERE/'Exceptions.HC').read_bytes()
-    checks={'Nested':(1,-1,-2,7),'Early':(9,-1,0),'Relay':(2,4),'CatchOther':(-1,3),'HostTrap':(2,)}
+    checks={'Nested':(1,-1,-2,7),'Early':(9,-1,0),'Relay':(2,4),'CatchOther':(-1,3),'HostTrap':(2,),'ReturnOuter':(-1,4)}
     oracle=''.join(f'"exception {name} {arg} %d\\n",{name}({arg});\n'
                    for name,args in checks.items() for arg in args)
     (native/'NativeExceptions.HC').write_bytes(source+oracle.encode()+b'ExitAiwnios(0);\n')

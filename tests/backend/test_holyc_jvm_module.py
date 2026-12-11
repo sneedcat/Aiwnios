@@ -71,25 +71,32 @@ extern I64 HostDouble(I64 n);
 import U0 HostNote(I64 n);
 I64 F(I64 n) { return HostDouble(n)+1; }
 U0 Note(I64 n) { HostNote(n); }
+I64 NoteThenBranch(I64 n) {
+    HostNote(n);
+    if (n<0) return 7;
+    return n+1;
+}
 """
         host_source.write_text(host_declarations)
         double_import = "HostDouble=bridge/Host.twice:(J)J"
         note_import = "HostNote=bridge/Host.record:(J)V"
         subprocess.run([*command, "--import", double_import, "--import", note_import,
-                        host_source, "F,Note", d / "HostCaller.class"], check=True, timeout=60)
+                        host_source, "F,Note,NoteThenBranch", d / "HostCaller.class"], check=True, timeout=60)
         host = d / "Host.java"
         host.write_text("""
 package bridge;
 public class Host {
-    public static long last;
+    public static long last, count;
     public static long twice(long x) { return 2*x; }
-    public static void record(long x) { last=x; }
+    public static void record(long x) { last=x; count++; }
 }
 """)
         for extra, options, exports, reason in [
                 ("", [], "F", "unbound JVM module call"),
                 ("", ["--import", "HostDouble=bridge/Host.twice:(D)J"], "F", "import signature"),
                 ("", ["--import", "HostNote=bridge/Host.record:(J)J"], "Note", "import signature"),
+                ("\nI64 BadBranch(I64 n) { HostNote(n); if (HostNote(n+1)) return n+2; return 0; }",
+                 ["--import", note_import], "BadBranch", "JVM void call result is used as a value"),
                 ("", ["--import", "NotDeclared=bridge/Host.twice:(J)J"], "F",
                  "requires an unrebound HolyC extern or import function"),
                 ("\nI64 HostDouble(I64 n) { return n*3; }", ["--import", double_import], "F",
@@ -138,6 +145,9 @@ class JvmHolyCModuleOracle {
             HostCaller.Note(y);
             if (HostCaller.F(y)!=2*y+1 || bridge.Host.last!=y)
                 throw new AssertionError("incorrect explicit Java import at "+x);
+            if (HostCaller.NoteThenBranch(y)!=(y<0?7:y+1) || bridge.Host.last!=y ||
+                bridge.Host.count!=2*(x+129))
+                throw new AssertionError("void call dropped or spilled at branch "+x);
             if (CounterMod.Get()!=a || SeededMod.Get()!=b ||
                 CounterMod.GetCookie()!=0x8123456712345678L ||
                 SeededMod.GetCookie()!=0x8123456712345678L ||

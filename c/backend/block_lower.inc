@@ -388,10 +388,16 @@ static inline AirVal av_pin(int reg, int slot, int raw, uint32_t origin) {
 
 /* Spill any block-local SSA values sitting on the expression stack into AirVars
  * before closing a basic block mid-expression (e.g. short-circuit && / ||). */
-static void air_spill_stack(AirLower *al, AirVal *stack, int sp) {
+static void air_spill_stack(AirLower *al, AirVal *stack, int sp, int jvm) {
   for (int i = 0; i < sp; i++) {
     AirVal *v = &stack[i];
     if (v->kind == AVK_RVALUE) {
+      // The postfix stack can retain discarded U0 call results when a
+      // later statement opens a block. JVM void calls have no value to
+      // preserve. Keep the original SSA id: any real use still fails AIR
+      // validation (a cross-block operand) or the JVM's void-use check.
+      if (jvm && v->raw == RT_U0 && v->val < al->f.nv &&
+          al->f.v[v->val].op == AIR_CALL) continue;
       unsigned var = air_new_var(al, v->is_f64_ssa ? AIR_F64 : AIR_I64);
       air_vset(al, var, v->val);
       v->kind = AVK_VAR;
@@ -1070,7 +1076,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       unsigned rbool = air_boolify(al, &rv);
       unsigned phi = sc_phi[rhs];
       air_vset(al, phi, rbool);
-      air_spill_stack(al, stack, sp);
+      air_spill_stack(al, stack, sp, jvm_return_raw != RT_UNDEF);
       if (sc_kind[rhs] == IC_OR_OR) {
         unsigned rhs_end_blk = al->cur_block;
         air_seal_exit(al, AIR_JMP, 0, 0);
@@ -1094,7 +1100,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       unsigned c = air_boolify(al, &lhs);
       unsigned phi = air_new_var(al, AIR_I64);
       sc_phi[k] = phi;
-      air_spill_stack(al, stack, sp);
+      air_spill_stack(al, stack, sp, jvm_return_raw != RT_UNDEF);
       if (sc_kind[k] == IC_AND_AND) {
         unsigned br_blk = al->cur_block;
         air_seal_exit(al, AIR_JNZ, c, 0); /* target = rhs_blk */
@@ -2069,7 +2075,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       CCodeMisc *m = (CCodeMisc *)CL_NODE_MISC(nd);
       int li = air_find_label(al, m);
       if (li < 0) { al->err = "goto_if target missing"; goto fail_stack; }
-      air_spill_stack(al, stack, sp);
+      air_spill_stack(al, stack, sp, jvm_return_raw != RT_UNDEF);
       ADD_LBL_PATCH(al->cur_block, li);
       air_seal_exit(al, AIR_JNZ, cv, 0);
       air_start_block(al);

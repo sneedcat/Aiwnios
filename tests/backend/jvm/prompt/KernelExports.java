@@ -155,6 +155,8 @@ final class KernelExports {
         return List.copyOf(targets.values());
     }
 
+    private static long wordTruth(long value) { return value==0?0:1; }
+
     static List<Target> scalars() throws ReflectiveOperationException {
         var result = new ArrayList<Target>();
         var lookup = MethodHandles.publicLookup();
@@ -168,6 +170,8 @@ final class KernelExports {
             };
             result.add(target(name, lookup.findStatic(Math.class, method, signature(name).descriptor())));
         }
+        result.add(target("ToBool", MethodHandles.lookup().findStatic(KernelExports.class,
+            "wordTruth", signature("ToBool").descriptor())));
         for (String name : List.of("ToF64", "ToI64")) {
             var type = signature(name).descriptor();
             result.add(target(name, MethodHandles.explicitCastArguments(MethodHandles.identity(type.returnType()), type)));

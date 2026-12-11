@@ -821,7 +821,9 @@ public final class PromptHost {
                         layout.setAtIndex(LONG,3L*i+3,defaultBits);
                     }
                 }
-                bindSymbol(s,bind,f.name(),slot++,f.argc(),signature);
+                boolean intrinsic=f.name().equals("ToBool") && s.platformFunctions.containsKey(f.name());
+                bindSymbol(s,bind,f.name(),intrinsic?0:slot,f.argc(),signature);
+                slot++;
             } finally {DataHeap.free(signature);}
         }
         if(!s.reportedExports && Boolean.getBoolean("hcrt.verifyExports")) {

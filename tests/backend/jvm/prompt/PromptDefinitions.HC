@@ -34,6 +34,12 @@ U0 PromptBindSymbol(CCmpCtrl *cc,U8 *name,I64 slot,I64 nargs,I64 floats)
   fn=PrsFunNew;
   fn->str=StrNew(name);
   fn->exe_addr=slot;
+  // Native ToBool is an intrinsic: retaining it here prevents the
+  // expression parser from first truncating fractional arguments to I64.
+  if(!slot && nargs==1) {
+    fn->flags|=1<<Ff_INTERNAL;
+    fn->exe_addr=IC_TO_BOOL;
+  }
   fn->return_class=*signature;
   fn->arg_cnt=fn->member_cnt=nargs;
   for(n=0;n<nargs;n++) {

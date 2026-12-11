@@ -339,6 +339,18 @@ def integral_arguments(binary,native,env,argv,options):
                      b'session 7 1 51\ndefinitions 4')
 
 
+def intrinsic_truth(binary,native,env,argv,options):
+    cases=[
+        ('ToBool(0);',0), ('ToBool(-1);',1), ('ToBool(42);',1),
+        ('ToBool(0.5);',1), ('ToBool(-0.75);',1),
+        ('ToBool(0.);',0), ('ToBool(-0.);',0),
+        ('I64 Truth(F64 x){return 50+ToBool(x);}',None),
+        ('Truth(0.);',50), ('Truth(-0.);',50), ('Truth(0.01);',51),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-intrinsic-truth',cases,
+                     b'session 10 0 51\ndefinitions 1')
+
+
 def addressable_locals(binary,native,env,argv,options):
     cases=[
         ('I64 Bump(I64 *p){*p=*p+3;return *p;}',None),
@@ -759,6 +771,7 @@ def run(binary,boot,jdk,air,out):
     record_locals(binary,native,env,argv,options)
     scalar_records(binary,native,env,argv,options)
     integral_arguments(binary,native,env,argv,options)
+    intrinsic_truth(binary,native,env,argv,options)
     addressable_locals(binary,native,env,argv,options)
     assignment_expressions(binary,native,env,argv,options)
     compound_division(binary,native,env,argv,options)

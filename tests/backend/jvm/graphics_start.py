@@ -328,6 +328,8 @@ def prepare(binary, root, out, env):
                    env=env,check=True,timeout=60)
     from circle_start import prepare as prepare_circle
     prepare_circle(binary,root,out,env)
+    from settings_start import prepare as prepare_settings
+    prepare_settings(binary,root,out,env)
 
 
 def reference(binary, root, env):
@@ -338,7 +340,8 @@ def reference(binary, root, env):
         Path(__file__).with_name("GraphicsKernelChecks.HC").read_bytes().replace(
             b"    JvmGraphicsInput(code,words[0],words[1]);\n",b"") +
         Path(__file__).with_name("CircleRaster.HC").read_bytes() +
-        Path(__file__).with_name("GameRandomCheck.HC").read_bytes() + b'''
+        Path(__file__).with_name("GameRandomCheck.HC").read_bytes() +
+        Path(__file__).with_name("GameSettingsCheck.HC").read_bytes() + b'''
 InitCPUs;
 GrInit1;
 GrInit2;
@@ -361,6 +364,7 @@ DCFill(circle_frame,BLACK);
 CircleRaster(circle_frame);
 FileWrite("GraphicsCircle.bin",circle_frame->body,64*64);
 DCDel(circle_frame);
+"boot-graphics-settings %d\\n",GameSettingsCheck;
 "boot-graphics-random %d %d %d\\n",GameRandomCheck(1),GameRandomCheck(-37),GameRandomCheck(0x123456789abcdef0);
 for(i=0;i<9;i++) "boot-graphics %d %d\\n", i, GraphicsInspect(i);
 KBCb('f',Char2ScanCode('f')|SCF_ALT|SCF_CTRL);
@@ -400,6 +404,9 @@ ExitAiwnios(0);
     random = re.findall(r"^boot-graphics-random -?\d+ -?\d+ -?\d+$",run.stdout,re.M)
     if len(random)!=1 or len(set(random[0].split()[1:]))!=3:
         raise ValueError(f"Native task RNG did not produce three seeded results: {random!r}")
+    settings = re.findall(r"^boot-graphics-settings \d+$",run.stdout,re.M)
+    if settings!=["boot-graphics-settings 31"]:
+        raise ValueError(f"Native nested HolyC settings did not restore all fields: {settings!r}")
     return [f"boot-graphics-frame {i} {hashlib.sha256(frame).hexdigest()}"
-            for i,frame in enumerate(frames)] + values + jobs + random + [f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}",
+            for i,frame in enumerate(frames)] + values + jobs + random + [f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}"] + settings + [
                             f"boot-graphics-menu {hashlib.sha256(menu).hexdigest()}"]

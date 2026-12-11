@@ -324,6 +324,33 @@ public final class GuestHostIO implements AutoCloseable {
         }
     }
 
+    /** A task-owned path snapshot used by the original HolyC settings stack. */
+    public static long saveDirectory(long taskAddress,long memoryOwner) {
+        var task=active();
+        if(taskAddress!=0 && taskAddress!=air.runtime.TaskContext.load(0,0xf0))
+            throw new IllegalArgumentException("Only the active task's drive may be saved");
+        byte[] path;
+        synchronized(task.host) {
+            var relative=task.cwd.get(task.drive);
+            if(!task.host.drives.containsKey(task.drive))
+                throw new IllegalStateException("Active guest drive is not mounted");
+            path=(task.drive+":/"+(relative==null?"":relative.toString().replace(java.io.File.separatorChar,'/')))
+                .getBytes(StandardCharsets.UTF_8);
+        }
+        long address=DataHeap.calloc(path.length+1L,memoryOwner);
+        if(address==0) throw new OutOfMemoryError("HolyC current directory snapshot");
+        MemorySegment.copy(MemorySegment.ofArray(path),0,task.heap.allocation(address),0,path.length);
+        return address;
+    }
+
+    /** Restore a saved directory through the mounted guest drive. */
+    public static long restoreDirectory(long pointer,long make) {
+        var task=active();
+        if(pointer==0) return 0;
+        var path=task.host.bootPath(pointer,"/",task.drive,null);
+        return task.host.bootChangeDirectory(path,make!=0)?1:0;
+    }
+
     public static long ticksMicros() {
         GuestHostIO host = active().host;
         return Math.max(0, (host.nanoTime.getAsLong() - host.origin) / 1000);

@@ -182,6 +182,16 @@ public final class PromptHost {
             new Parameter(u16,null,0),word,List.of(),List.of(),Map.of());
         registerPlatform(s,"RandI32",lookup.findStatic(raster,"RandI32",random),
             new Parameter(i32,null,0),word,List.of(),List.of(),Map.of());
+        var settings=Class.forName("HcrtGameSettings",false,s.guest.getClassLoader());
+        var settingsArgs=List.of(new Parameter(pointer,"CTask",1),integer);
+        var settingsCarriers=List.of(word,word);
+        var settingsDefaults=Map.of(0,0L,1,0L);
+        var push=lookup.findStatic(settings,"SettingsPush",MethodType.methodType(long.class,long.class,long.class));
+        registerPlatform(s,"SettingsPush",push,new Parameter(pointer,"CTaskSettings",1),word,
+            settingsArgs,settingsCarriers,settingsDefaults);
+        var pop=lookup.findStatic(settings,"SettingsPop",MethodType.methodType(void.class,long.class,long.class));
+        registerPlatform(s,"SettingsPop",MethodHandles.filterReturnValue(pop,MethodHandles.constant(long.class,0L)),
+            new Parameter(voidType,null,0),word,settingsArgs,settingsCarriers,settingsDefaults);
     }
 
     private static Session current() {

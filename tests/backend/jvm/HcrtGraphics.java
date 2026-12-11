@@ -28,6 +28,7 @@ public final class HcrtGraphics implements AutoCloseable {
     private final Arena arena=Arena.ofShared();
     private final Class<?> guest=Class.forName("HcrtCompiledGraphics");
     private final Class<?> circle=Class.forName("HcrtGamePrimitives");
+    private final Class<?> settings=Class.forName("HcrtGameSettings");
     private final long circlePlot;
     private final DataHeap heap=DataHeap.currentOwner();
     private final MemorySegment gr,winmgr,stdPalette,currentPalette,manager,drawTask,ode,setPalette;
@@ -132,6 +133,8 @@ public final class HcrtGraphics implements AutoCloseable {
                 System.out.printf("boot-graphics-random %d %d %d%n",rng.invoke(null,1L),
                                   rng.invoke(null,-37L),rng.invoke(null,0x123456789abcdef0L));
                 System.out.printf("boot-graphics-circle %s%n",g.circleDigest());
+                var gameSettings=g.settings.getMethod("GameSettingsCheck");
+                System.out.printf("boot-graphics-settings %d%n",gameSettings.invoke(null));
                 if (Boolean.getBoolean("hcrt.doldoc")) HcrtDolDoc.verify(task,compiler,environment);
                 if (g.inspect(11)!=1) throw new AssertionError("Graphics ran without original InitCPUs state");
                 var menu=g.guest.getMethod("GraphicsMenuFixture",long.class,long.class);
@@ -493,6 +496,30 @@ public final class HcrtGraphics implements AutoCloseable {
     /** HolyC has already stored the guest deadline; park only its active task. */
     public static void waitUntilTicks(long wakeJiffy) {
         GuestScheduler.sleepMillis(wakeJiffy - GuestHostIO.ticksMillis());
+    }
+
+    public static long settingsCmdLine() { return active().desktop==null?1:0; }
+
+    public static void settingsTone(long frequency) {
+        if(frequency!=0) throw new UnsupportedOperationException("JVM desktop speaker is not bound");
+        // The JVM has no active speaker stream, so a zero-frequency rest is already silent.
+    }
+
+    public static void settingsUnboundAutoComplete() {
+        throw new UnsupportedOperationException("JVM desktop autocomplete task is not bound");
+    }
+
+    public static long settingsSuspend(long task,long state) throws ReflectiveOperationException {
+        var g=active();
+        long target=task==0?TaskContext.load(0,0xf0):task;
+        long before=(long)g.guest.getMethod("Suspend",long.class,long.class).invoke(null,target,state);
+        GuestScheduler.suspendTask(target,state!=0);
+        return before;
+    }
+
+    public static long settingsKill(long task,long wait,long justBreak) {
+        if(justBreak!=0) throw new UnsupportedOperationException("JVM desktop task break is not bound");
+        return GuestScheduler.stopTask(task,wait!=0)?1:0;
     }
 
     public static long unsupportedBrush(long dc,long x,long y,long image) {

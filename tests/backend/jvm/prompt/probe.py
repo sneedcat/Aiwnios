@@ -166,6 +166,43 @@ def persistent_cases(binary,native,env,argv,options,kind,cases,summary):
     print(f'{len(native_answers)} persistent {kind} results matched native, including later lines and recovery.')
 
 
+def includes(binary,native,env,argv,options):
+    source = {'SourceFiles/Entry.HC': b'#include "nested/Scale.HC"\n'
+              b'I64 FileFunction(I64 x){return x*INCLUDED_SCALE+7;}\n',
+              'SourceFiles/nested/Scale.HC': b'#define INCLUDED_SCALE 9\n'}
+    for dest in (native,options['cwd']):
+        for name,data in source.items():
+            path=dest/name
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(data)
+    command=b'#include "T:/SourceFiles/Entry.HC";\n'
+    (native/'IncludeOracle.HC').write_bytes(command+b'"include answer %d\\n",FileFunction(5);\nExitAiwnios(0);\n')
+    reference=subprocess.run([binary,'-F','-dc','IncludeOracle.HC'],cwd=native,env=env,
+        stdin=subprocess.DEVNULL,capture_output=True,check=True,timeout=30)
+    if b'include answer 52' not in reference.stdout.splitlines():
+        raise ValueError(f'Native HolyC include did not run: {reference.stdout[-2000:]!r}')
+    isolate=options['cwd']
+    # Preserve the original storage bytes, including its binary DolDoc tail.
+    demo=isolate/'Collision.HC'
+    original=HERE.parents[3]/'Demo/Games/Collision.HC'
+    demo.write_bytes(original.read_bytes())
+    (isolate/'Unmapped.HC').symlink_to(native/'SourceFiles/Entry.HC')
+    input_data=(command+b'FileFunction(5);\n#include "T:/missing.HC";\n'
+        b'#include "T:/Unmapped.HC";\n#include "T:/Collision.HC";\n4*3;\n')
+    result=subprocess.run([*argv,'--definitions'],input=input_data,timeout=30,**options_for_run(options))
+    wanted=(
+        b' ans=0x00000034=52\n>',
+        b'Compiler: HolyC source not found: T:/missing.HC\n>',
+        b'Compiler: Guest path uses a symlink\n>',
+        b'Compiler: Array extent needs a local or a record member\n>',
+        b' ans=0x0000000C=12\n>',
+        b'\nsession 2 3 12\ndefinitions 1\n',
+    )
+    if result.returncode or not all(text in result.stdout for text in wanted) or not result.stdout.endswith(wanted[-1]):
+        raise ValueError(f'Included source or prompt recovery differed: {result.stdout!r} {result.stderr[-2000:]!r}')
+    print('Nested native/JVM include, macro, relative path, missing file, symlink rejection, and untouched Collision source passed.')
+
+
 def options_for_run(options):
     return {k:v for k,v in options.items() if k!='stdin'}
 
@@ -239,6 +276,7 @@ def run(binary,boot,jdk,air,out):
     definitions(binary,native,env,argv,options)
     globals_cases(binary,native,env,argv,options)
     float_globals(binary,native,env,argv,options)
+    includes(binary,native,env,argv,options)
 
 
 if __name__=='__main__':

@@ -11,7 +11,11 @@ I64 LexSize(I64 n) {
 U0 LexPrepare(CCmpCtrl *cc,CLexFile *file,U8 *input,I64 flags) {
   cc->lex_include_stk=file;
   cc->char_bmp_alpha_numeric=char_bmp_alpha_numeric;
+#ifdef LEX_JVM_SOURCE_FILES
+  cc->flags=flags;
+#else
   cc->flags=flags|CCF_KEEP_SIGN_NUM;
+#endif
   file->line_num=1;
   file->buf=file->line_start=file->buf_ptr=cc->cur_buf_ptr=input;
 }

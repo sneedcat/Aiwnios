@@ -79,6 +79,9 @@ def build(work,binary,boot,jdk,prompt=False):
         lexer_bindings['CmdLinePmt']=f'{extension.HOST}.nextPrompt:()J'
         lexer_bindings['LexExcept']=f'{extension.HOST}.parserError:(JJ)V'
         lexer_bindings['StrCmp']=f'{extension.HOST}.compare:(JJ)J'
+        lexer_bindings['HashAdd']=f'{HOST}.HashAdd:(JJ)V'
+        lexer_bindings['JvmReadInclude']=f'{extension.HOST}.readInclude:(JJJ)V'
+        lexer_bindings['JvmLexSourceLink']=f'{extension.HOST}.sourceLink:(JJ)J'
     lexer.build(work,binary,boot,jdk,bindings=lexer_bindings)
     source=(ROOT/'Src/AIWNIOS_PrsExp.HC').read_bytes()
     header=(ROOT/'Src/CompilerA.HH').read_bytes()
@@ -182,7 +185,7 @@ def build(work,binary,boot,jdk,prompt=False):
 		      );
                 rpn->length=JVM_GLOBAL_LITERAL;""")
     guest=work/'LoopCompiler.HC'
-    guest.write_bytes(b'\n'.join([
+    guest.write_bytes(b'\n'.join([b'#define JVM_SOURCE_FILES 1' if extension else b'',
         b'#define JVM_GLOBAL_LITERAL 0x474C4F42\n'
         b'extern CPrsStk *prs_stk_free;\nextern I64 aiwn_static_cnt;'
         b'\nextern U0 AiwnAddrImportFinish(CCmpCtrl *cc,CIRNode *n);',

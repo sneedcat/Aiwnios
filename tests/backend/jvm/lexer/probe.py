@@ -34,11 +34,36 @@ def build(work, binary, boot, jdk, bindings=None):
     chars=(ROOT/'Src/StrA.HC').read_bytes()
     init=(ROOT/'Src/CInit.HC').read_bytes()
     source=work/'LexUnit.HC'
+    source_files = bindings and "JvmReadInclude" in bindings
+    front = helpers = b""
+    implementation = lex[lex.index(b'I64 LexInStr('):]
+    if source_files:
+        lib = (ROOT / 'Src/LexLib.HC').read_bytes()
+        hashes = (ROOT / 'Src/KHashB.HC').read_bytes()
+        front = b'#define LEX_JVM_SOURCE_FILES 1\nextern U0 JvmReadInclude(CCmpCtrl *,U8 *,U8 *);\n'
+        start = implementation.index(b'    fbuf=ExtDft(cc->cur_str,"HC.Z");')
+        end = implementation.index(b'\n\t    break;', start)
+        implementation = (implementation[:start] +
+            b'    JvmReadInclude(cc,cc->cur_str,cc->lex_include_stk->full_name);' +
+            implementation[end:])
+        stack = lex[lex.index(b'CLexFile *LexFilePush('):lex.index(b'CCmpCtrl *CmpCtrlNew(')]
+        stack = stack.replace(b'DocDel(tmpf->doc);',b'LexExcept(cc,"DolDoc source frames are not bound");')
+        push = lex[lex.index(b'U0 LexIncludeStr('):lex.index(b'CDoc *LexDocRead(')]
+        push = push.replace(b'  LexBackupLastChar(cc);',
+            b'  if (cc->lex_include_stk->depth>=32) LexExcept(cc,"Include or macro nesting exceeds 32");\n  LexBackupLastChar(cc);')
+        push = push.replace(b'StrNew(blkdev.tmp_filename);', b'StrNew("<define>");')
+        backup = lib[lib.index(b'U0 LexBackupLastChar('):lib.index(b'U0 LexPush(')]
+        metadata = hashes[hashes.index(b'U0 HashSrcFileSet('):hashes.index(b'CHashGeneric *HashPublic(')]
+        metadata = metadata.replace(b'MStrPrint("FL:%s,%d",tmpf->full_name,line_num)',
+                                    b'JvmLexSourceLink(tmpf->full_name,line_num)')
+        helpers = (b'extern U8 *JvmLexSourceLink(U8 *,I64);\n'+stack+backup+push+metadata)
+    methods = METHODS + (('LexFilePush','LexFilePop','LexBackupLastChar','LexIncludeStr','HashSrcFileSet') if source_files else ())
     source.write_bytes(b'#define LEX_CALLER_SCRATCH 1\n#define TEXT_MODE 0\nextern U32 lex_zeros;\n'
         b'extern U8 *LexIncludeFileName(CCmpCtrl *cc,U8 *fbuf);\n'
         b'extern Bool LexSkipIfBody(CCmpCtrl *cc,I64 j,Bool break_on_else);\n'
+        +front+helpers
         +lex[lex.index(b'I64 LexGetChar('):lex.index(b'U8 *LexFirstRem(')]
-        +lex[lex.index(b'I64 LexInStr('):]
+        +implementation
         +chars[chars.index(b'U64 ToUpper('):chars.index(b'U8 *LstSub(')]
         +init[init.index(b'U0 CmpFillTables('):init.index(b'//From AsmInit.HC')]
         +(HERE/'LexState.HC').read_bytes())
@@ -66,14 +91,17 @@ def build(work, binary, boot, jdk, bindings=None):
     stub=work/'LexUnavailable.java'
     stub.write_text('\n'.join(stubs)+'\n')
     if bindings:
-        if not bindings.keys() <= UNAVAILABLE.keys() | {'LexExcept'}:
+        if not bindings.keys() <= UNAVAILABLE.keys() | {'LexExcept','JvmReadInclude','JvmLexSourceLink'}:
             raise ValueError('only unavailable lexer services and diagnostic hook may be rebound')
         imports.update(bindings)
+    if source_files:
+        for name in ('LexFilePop','LexIncludeStr','HashSrcFileSet'):
+            imports.pop(name)
     flags=[x for n,t in imports.items() for x in ('--import',f'{n}={t}')]
     for name in ('lex_zeros','cmp',*('char_bmp_'+n for n in TABLES)):
         flags+=['--data-import',f'{name}={HOST}.{name}:()J']
     run(sys.executable, ROOT/'tools/holyc-to-jvm.py','--module','--unsafe',*flags,
-        binary,boot,source,','.join(METHODS),work/'HolyCLex.class')
+        binary,boot,source,','.join(methods),work/'HolyCLex.class')
     runtime=ROOT/'runtime/jvm/aiwnios/runtime'
     air=ROOT/'vendor/air/runtime/java/air/runtime'
     run(jdk/'bin/javac','--release','22','-cp',work,'-d',work,stub,HERE/'HolyCLexHost.java',

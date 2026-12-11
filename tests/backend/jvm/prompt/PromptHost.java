@@ -49,7 +49,7 @@ public final class PromptHost {
         final LinkedHashMap<String,Global> globals=new LinkedHashMap<>();
         Global pendingGlobal;
         long cc,token;
-        int reads,compiled,errors;
+        int reads,compiled,errors,sourceBytes,sourceFiles;
         final boolean continuous;
         boolean eof,guestFailure;
         String diagnostic;
@@ -146,6 +146,47 @@ public final class PromptHost {
             default -> throw new UnsupportedOperationException("Unbound HolyC prompt format: "+spec);
         };
         output(s,rendered);
+    }
+
+    public static void readInclude(long cc,long filename,long parent) throws Throwable {
+        Session s=current();
+        if(s.cc!=cc) throw new IllegalStateException("File inclusion from another compiler context");
+        if(++s.sourceFiles>64) throw new SourceFailure("HolyC include file budget exhausted");
+        String name=text(s,filename);
+        String current=parent==0?null:text(s,parent);
+        GuestHostIO.SourceFile file;
+        try {
+            file=GuestHostIO.readSource(name,current,(4<<20)-s.sourceBytes);
+        } catch(java.io.IOException | IllegalArgumentException rejected) {
+            throw new SourceFailure(rejected.getMessage());
+        }
+        byte[] source=file.content();
+        long bytes=DataHeap.calloc(source.length+1L,0);
+        if(bytes==0) throw new OutOfMemoryError("HolyC include buffer");
+        long includeName=0;
+        try {
+            MemorySegment.copy(MemorySegment.ofArray(source),0,s.heap.allocation(bytes),0,source.length);
+            includeName=allocateString(s,file.name());
+            method(s.lexer,"LexIncludeStr",void.class,4).invokeExact(cc,includeName,bytes,1L);
+            s.sourceBytes+=source.length;
+        } catch(Throwable failure) {
+            DataHeap.free(bytes);
+            throw failure;
+        } finally { if(includeName!=0) DataHeap.free(includeName); }
+        // Ownership of the file buffer transferred to the original LexFilePop.
+    }
+
+    private static long allocateString(Session s,String value) {
+        byte[] data=(value+'\0').getBytes(StandardCharsets.UTF_8);
+        long address=DataHeap.calloc(data.length,0);
+        if(address==0) throw new OutOfMemoryError("HolyC source name");
+        MemorySegment.copy(MemorySegment.ofArray(data),0,s.heap.allocation(address),0,data.length);
+        return address;
+    }
+
+    public static long sourceLink(long file,long line) {
+        Session s=current();
+        return allocateString(s,"FL:"+(file==0?"<prompt>":text(s,file))+","+line);
     }
 
     private static void requireArgs(long[] args,int count) {
@@ -347,6 +388,7 @@ public final class PromptHost {
         if(s.cc!=0 || s.compilerScope!=null || buffer!=0 || filename!=0)
             throw new IllegalStateException("Unexpected prompt compiler context");
         s.compilerHeap=s.heap.registerHeap();
+        s.sourceBytes=s.sourceFiles=0;
         try {
             s.compilerScope=s.heap.enter(s.compilerHeap);
             s.cc=LoopHost.initialize(s.lexer,s.guest,s.heap,new byte[0]);

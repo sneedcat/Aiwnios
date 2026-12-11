@@ -583,3 +583,21 @@ native and JVM results agree on all 25 document entries, six links and
 is excluded. The oracle also clicks a link and sends Ctrl+S, checks that
 the file and its neighbors are unchanged, rejects invalid media, and
 reopens the bundled welcome screen.
+
+
+### Load source from the guest prompt
+
+A standalone desktop or terminal image can submit `#include "T:/path/file.HC";`
+through the original HolyC prompt. It reads the uncompressed source bytes only
+through the mounted read-only drive. Nested relative paths resolve from the
+including file first; the original lexer owns the include and macro frames.
+The JVM limits each command to 64 source reads, 4 MiB of included bytes, and
+32 nested include/macro frames. This does not load DolDoc binary attachments
+or compressed sources. The original source NUL remains the end-of-text marker.
+
+The unchanged stock `Demo/Games/Collision.HC` now reaches its first file-scope
+array declaration. The current prompt rejects it with
+`Array extent needs a local or a record member`; this is not a playable JVM game.
+The native workload oracle separately runs the original game to actual moving
+pixels and Escape. Source inclusion itself is tested against native with a
+nested file, a macro and a real compiled function called after the include.

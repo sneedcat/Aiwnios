@@ -66,6 +66,10 @@ U0 LoopBind(CCmpCtrl *cc) {
   LoopPrimitive(h,RT_U64,8,"Bool");
   LoopPrimitive(h,RT_U64,8,"U64");
   LoopPrimitive(h,RT_F64,8,"F64");
+#ifdef JVM_SOURCE_FILES
+  CmpAddKw(h,"include",KW_INCLUDE);
+  CmpAddKw(h,"define",KW_DEFINE);
+#endif
   CmpAddKw(h,"extern",KW_EXTERN);
   CmpAddKw(h,"class",KW_CLASS);
   CmpAddKw(h,"union",KW_UNION);

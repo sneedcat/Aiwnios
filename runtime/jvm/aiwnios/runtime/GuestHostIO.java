@@ -433,6 +433,34 @@ public final class GuestHostIO implements AutoCloseable {
         catch(IOException failure) { return 0; }
     }
 
+    record SourceFile(String name,byte[] content) {}
+    static SourceFile readSource(String name,String parent,int budget) throws IOException {
+        var task=active();
+        if(name.isEmpty() || name.length()>511 || name.indexOf('\\')>=0 || name.endsWith(".Z"))
+            throw new IllegalArgumentException("Invalid or compressed HolyC source path");
+        if(name.lastIndexOf('.')<=name.lastIndexOf('/')) name+=".HC";
+        boolean relative=!name.startsWith("/") && (name.length()<2 || name.charAt(1)!=':');
+        var candidates=new ArrayList<String>();
+        if(relative && parent!=null && parent.lastIndexOf('/')>=2)
+            candidates.add(parent.substring(0,parent.lastIndexOf('/')+1)+name);
+        candidates.add(name);
+        for(String candidate:candidates) {
+            String path=candidate;
+            if(path.startsWith("::/")) path="T:"+path.substring(2);
+            Location result;
+            synchronized(task.host) { result=task.host.resolve(task,path,false); }
+            if(!Files.isRegularFile(result.path,NO_LINK)) continue;
+            try(var in=Files.newInputStream(result.path,NO_LINK)) {
+                if(budget<0) throw new IllegalArgumentException("HolyC include byte budget exhausted");
+                byte[] source=in.readNBytes(budget+1);
+                if(source.length>budget) throw new IllegalArgumentException("HolyC include byte budget exhausted");
+                char drive=path.length()>1 && path.charAt(1)==':'?letter(path.charAt(0)):task.drive;
+                return new SourceFile(drive+":/"+result.drive.root.relativize(result.path),source);
+            }
+        }
+        throw new IOException("HolyC source not found: "+name);
+    }
+
     public static long read(long ptr,long lengthAddress) {
         Task t=active();
         GuestBuffer length=lengthAddress==0?null:buffer(t,lengthAddress,8);

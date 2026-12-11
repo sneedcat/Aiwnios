@@ -63,11 +63,12 @@ public final class LoopHost {
     public static void unsupportedWarning(long fmt,long[] args) {
         throw new UnsupportedOperationException("Native warning formatter");
     }
-    private static java.lang.invoke.MethodHandle memberFind, hashFind;
+    private static java.lang.invoke.MethodHandle memberFind, hashFind, hashAdd;
     public static long MemberFind(long a,long b) throws Throwable { return (long)memberFind.invokeExact(a,b); }
     public static long HashFind(long a,long b,long c,long d) throws Throwable {
         return (long)hashFind.invokeExact(a,b,c,d);
     }
+    public static void HashAdd(long value,long table) throws Throwable { hashAdd.invokeExact(value,table); }
     public static long length(long a) {
         var str=heap.allocationTail(a);
         for(long i=0;i<str.byteSize();i++) if(str.get(ValueLayout.JAVA_BYTE,i)==0) return i;
@@ -182,6 +183,7 @@ public final class LoopHost {
     static long initialize(Class<?> lexer,Class<?> expr,DataHeap data,byte[] source) throws Throwable {
         memberFind=method(expr,"MemberFind",long.class,2);
         hashFind=method(expr,"HashFind",long.class,4);
+        hashAdd=method(expr,"HashAdd",void.class,2);
         var size=method(expr,"ExpressionSize",long.class,1);
         var types=method(expr,"ExpressionTypes",void.class,3);
         long clsSize=(long)size.invokeExact(0L);
@@ -207,7 +209,7 @@ public final class LoopHost {
 
     static void clearCompiler() {
         heap=null;
-        memberFind=hashFind=null;
+        memberFind=hashFind=hashAdd=null;
         argcTable=scratchFree=asmName=staticCount=0;
         HolyCLexHost.clear();
     }

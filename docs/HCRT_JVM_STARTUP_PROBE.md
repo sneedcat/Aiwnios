@@ -601,10 +601,15 @@ integer/F64 element reads and writes across commands. Array initializers and
 multiple dimensions are not yet bound. The original HolyC parser supplies the
 dimension and lvalue CIR, and the managed task data heap owns the storage.
 
+The prompt also accepts `U0` functions. Bare return produces zero on the
+managed word ABI, and implicit fallthrough preserves a final integer
+expression, as on native. Floating results on `U0` fallthrough are rejected.
+
 The unchanged stock `Demo/Games/Collision.HC` now publishes all four of its
-64-element state arrays. The next blocker is the first drawing-function
-declaration at line 15: the prompt has no live bindings for the kernel types
-used by `U0 DrawIt(CTask *,CDC *dc)`. Collision is not yet a playable JVM game.
+64-element state arrays and recognizes the `U0` return type on the first
+drawing-function declaration. It stops at the `CTask *` argument on line
+15 because live kernel record type bindings are not yet imported into the
+prompt's compiler. Collision is not yet a playable JVM game.
 The native workload oracle separately runs the original game to actual moving
 pixels and Escape. Source inclusion and fixed-size arrays are independently
 checked against native.

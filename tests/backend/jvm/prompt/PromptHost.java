@@ -29,7 +29,7 @@ public final class PromptHost {
 
     public record SessionResult(int commands,int errors,Result last,int definitions) {}
 
-    private record Definition(AirWordClass.Function prototype,MethodHandle handle) {}
+    private record Definition(AirWordClass.Function prototype,MethodHandle handle,boolean voidReturn) {}
     private record Global(String name,long address,long raw,long extent,AirWordClass.Type type) {}
 
     /** Only explicit source diagnostics take the guest compiler recovery path. */
@@ -284,6 +284,7 @@ public final class PromptHost {
         for(var definition:s.definitions.values()) {
             var f=definition.prototype();
             long mask=f.result()==AirWordClass.Type.F64 ? 1L<<16 : 0;
+            if(definition.voidReturn()) mask|=1L<<17;
             for(int i=0;i<f.argc();i++) if(f.arguments().get(i)==AirWordClass.Type.F64) mask|=1L<<i;
             bindSymbol(s,bind,f.name(),slot++,f.argc(),mask);
         }
@@ -382,7 +383,8 @@ public final class PromptHost {
         }
         var handle=emit(s,body);
         var prototype=new AirWordClass.Function(name,nargs,0,List.of(),List.of(),result,body.arguments(),List.of());
-        s.definitions.put(name,new Definition(prototype,handle));
+        boolean voidReturn=(long)signature.invokeExact(cc,5L)!=0;
+        s.definitions.put(name,new Definition(prototype,handle,voidReturn));
     }
 
     /** UserTaskCont still owns the queue insertion/removal and repeat decision.

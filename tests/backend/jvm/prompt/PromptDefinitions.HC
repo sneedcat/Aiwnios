@@ -32,6 +32,7 @@ U0 PromptBindSymbol(CCmpCtrl *cc,U8 *name,I64 slot,I64 nargs,I64 floats)
   fn->exe_addr=slot;
   fn->return_class=cmp.internal_types[RT_I64-RT_I0];
   if(floats & (1<<16)) fn->return_class=cmp.internal_types[RT_F64-RT_I0];
+  if(floats & (1<<17)) fn->return_class=cmp.internal_types[RT_U0-RT_I0];
   fn->arg_cnt=fn->member_cnt=nargs;
   for(n=0;n<nargs;n++) {
     arg=MemberLstNew(REG_UNDEF);
@@ -54,7 +55,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
   CHashFun *fn;
   CMemberLst *arg;
   I64 i,slot,level=cc->stmt_lvl,extent,raw;
-  Bool initialized,is_float;
+  Bool initialized,is_float,is_void;
   while(TRUE) {
     decl=CAlloc(sizeof(ManagedDeclScratch));
     decl->klass=saved_tmpc;
@@ -66,9 +67,10 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
     extent=0;
     if(decl->dim.next) extent=decl->dim.total_cnt;
     is_float=type==cmp.internal_types[RT_F64-RT_I0];
+    is_void=type==cmp.internal_types[RT_U0-RT_I0];
     if(!name || decl->fun_ptr || decl->symbol || type->ptr_stars_cnt ||
        (saved_mode&255)!=PRS0_NULL || fsp_flags ||
-       (!is_float && !(RT_I8<=raw<=RT_U64 && (extent || raw==RT_I64))))
+       (!is_float && !is_void && !(RT_I8<=raw<=RT_U64 && (extent || raw==RT_I64))))
       LexExcept(cc,"Expected a plain scalar or fixed primitive array declaration");
     if(HashFind(name,cc->htc.glbl_hash_table,HTG_TYPE_MASK))
       LexExcept(cc,"Prompt symbol already defined");
@@ -77,6 +79,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
       if(extent) LexExcept(cc,"A function cannot have an array return type");
       break;
     }
+    if(is_void) LexExcept(cc,"A global data object cannot have type U0");
     initialized=cc->token=='=';
     if(initialized && extent) LexExcept(cc,"Array initializers are not bound");
     slot=PromptAllocateGlobal(name,type->size,extent,raw,is_float);
@@ -122,8 +125,22 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
   cc->stmt_lvl=0;
   cc->fun_last_exp=0;
   PrsStmt(cc,0,NULL,CMPF_PMT_BOUNDARY);
-  if(!(cc->flags&CCF_HAS_RETURN))
-    LexExcept(cc,"Expected explicit return");
+  if(!(cc->flags&CCF_HAS_RETURN)) {
+    if(!is_void) LexExcept(cc,"Expected explicit return");
+    if(cc->ir->node[cc->coc.coc_ir_head->next]->type!=IC_RET) {
+      // Preserve the original PrsFun U0 fallthrough contract: the word
+      // return convention transports the last expression, or zero.
+      if(cc->fun_last_exp) {
+        type=AssignRawTypeToNode(cc,cc->ir->node[cc->fun_last_exp]);
+        if(type->raw_type==RT_F64)
+          LexExcept(cc,"A floating result on U0 fallthrough is not bound");
+        RPNAddNew(cc,IC_RET,0,type,FALSE);
+      } else {
+        RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0],FALSE);
+        RPNAddNew(cc,IC_RET,0,fn->return_class,FALSE);
+      }
+    }
+  }
   PromptInstallFunction(cc,fn->str);
   COCPop(cc);
   CirOrderRebuild(cc,cc->coc.coc_ir_head);

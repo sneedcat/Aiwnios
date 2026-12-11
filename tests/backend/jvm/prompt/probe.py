@@ -104,6 +104,19 @@ def globals_cases(binary,native,env,argv,options):
     persistent_cases(binary,native,env,argv,options,'prompt-globals',cases,b'session 12 4 0\ndefinitions 7')
 
 
+def void_functions(binary,native,env,argv,options):
+    cases=[
+        ('I64 SavedValue;',None), ('U0 SetIt(I64 n){SavedValue=n;return;}',None),
+        ('U0 SetImplicit(I64 n){SavedValue=n;}',None), ('U0 SetEmpty(){}',None),
+        ('SetIt(42);',0), ('SavedValue;',42), ('SetImplicit(34);',34),
+        ('SavedValue;',34), ('SetEmpty;',0),
+        ('U0 NoData;','error'), ('U0 NoFloat(){0.25;}','error'),
+        ('I64 ReadAfter(I64 x){SetIt(x);return SavedValue;}',None), ('ReadAfter(93);',93),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-void-functions',cases,
+                     b'session 6 2 93\ndefinitions 5')
+
+
 def global_arrays(binary,native,env,argv,options):
     cases=[
         ('I64 Slots[16], Neighbor[16];',None), ('Slots[2];',0),
@@ -214,7 +227,7 @@ def includes(binary,native,env,argv,options):
         b' ans=0x00000034=52\n>',
         b'Compiler: HolyC source not found: T:/missing.HC\n>',
         b'Compiler: Guest path uses a symlink\n>',
-        b'Compiler: Undefined identifier at\n>',
+        b'Compiler: Expecting type at\n>',
         b' ans=0x00000000=0\n>',
         b' ans=0x0000000C=12\n>',
         b'\nsession 3 3 12\ndefinitions 5\n',
@@ -298,6 +311,7 @@ def run(binary,boot,jdk,air,out):
     globals_cases(binary,native,env,argv,options)
     float_globals(binary,native,env,argv,options)
     global_arrays(binary,native,env,argv,options)
+    void_functions(binary,native,env,argv,options)
     includes(binary,native,env,argv,options)
 
 

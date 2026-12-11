@@ -58,6 +58,9 @@ U0 LoopBind(CCmpCtrl *cc) {
   CHashClass *i;
   cc->htc.hash_table_lst=cc->htc.glbl_hash_table=cc->htc.local_hash_table=cc->htc.define_hash_table=h;
   cc->htc.hash_mask=HTG_TYPE_MASK-HTT_IMPORT_SYS_SYM;
+#ifdef JVM_SOURCE_FILES
+  LoopPrimitive(h,RT_U0,0,"U0");
+#endif
   LoopPrimitive(h,RT_I8,1,"I8");
   LoopPrimitive(h,RT_U8,1,"U8");
   LoopPrimitive(h,RT_I16,2,"I16");
@@ -176,6 +179,7 @@ I64 LoopSignature(CCmpCtrl *cc,I64 field) {
     return 0;
   }
   if(field==1) return cc->htc.fun->member_cnt;
+  if(field==5) return cc->htc.fun->return_class==cmp.internal_types[RT_U0-RT_I0];
   return cc->htc.fun->return_class==cmp.internal_types[RT_F64-RT_I0];
 }
 I64 LoopVariable(CCmpCtrl *cc,I64 i) {

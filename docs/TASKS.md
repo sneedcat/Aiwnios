@@ -4,6 +4,8 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 
 ## Completed Milestones
 
+- [x] [JVM HCRT startup probe](HCRT_JVM_STARTUP_PROBE.md): verify 11 scalar startup records on the JVM, or 12 including the SetGs host import. The default-heap allocator and full boot remain open.
+
 ### WebAssembly Core & Correctness
 - [x] **Browser-safe WebGL presentation**: Use Emscripten's fixed-length JS views of shared WASM memory for WebGL uploads. The heap can still grow, and Emscripten refreshes its views after growth. SDL keeps its normal renderer selection; native builds are unchanged.
 - [x] **Browser clipboard and disk I/O**: Deliver browser paste to HolyC only once the DOM clipboard event has supplied the text. Provide explicit toolbar paste and copy actions, and validate APAK imports before writing files. Run the [browser I/O cases](../tests/README.md#real-browser-wasm-smoke-tests) for a native clipboard round trip and gzip/raw disk round trips.

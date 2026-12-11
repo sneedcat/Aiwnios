@@ -23,6 +23,8 @@ typedef struct {
   char *method_list, *global_list;
   const char *methods[JVM_MODULE_LIMIT], *globals[JVM_MODULE_LIMIT];
   size_t nmethods, nglobals;
+  unsigned initializers[JVM_MODULE_LIMIT];
+  size_t ninitializers;
   AirJvmCapture body[JVM_MODULE_LIMIT];
   AirJvmGlobalCapture data[JVM_MODULE_LIMIT];
   const char *error;
@@ -39,15 +41,16 @@ static int air_jvm_module_wants(CCmpCtrl *cc, const char *name) {
   return 0;
 }
 
-static size_t air_jvm_split(char *list, const char **names, int *ok) {
+static size_t air_jvm_split(char *list, const char **names, int unique, int *ok) {
   size_t n = 0;
   if (!list || !*list) return 0;
   for (char *name = list;;) {
     char *end = strchr(name, ',');
     if (end) *end = 0;
     if (!*name || n == JVM_MODULE_LIMIT) { *ok = 0; break; }
-    for (size_t i = 0; i < n; ++i)
-      if (!strcmp(names[i], name)) { *ok = 0; return n; }
+    if (unique)
+      for (size_t i = 0; i < n; ++i)
+        if (!strcmp(names[i], name)) { *ok = 0; return n; }
     names[n++] = name;
     if (!end) break;
     name = end + 1;
@@ -60,6 +63,24 @@ static int air_jvm_named(const char *name, const char *const *names, size_t coun
     for (size_t i = 0; i < count; ++i)
       if (!strcmp(name, names[i])) return (int)i;
   return -1;
+}
+
+static const char *air_jvm_resolve_initializers(AirJvmModuleCapture *m, const char *csv) {
+  if (!csv || !*csv) return NULL;
+  char *list = strdup(csv);
+  if (!list) return "cannot allocate JVM module initializer list";
+  const char *names[JVM_MODULE_LIMIT];
+  const char *why = NULL;
+  int ok = 1;
+  size_t n = air_jvm_split(list, names, 0, &ok);
+  if (!ok) why = "invalid JVM module initializer list";
+  for (size_t i = 0; !why && i < n; ++i) {
+    int method = air_jvm_named(names[i], m->methods, m->nmethods);
+    if (method < 0) why = "JVM module initializer must be a selected HolyC method";
+    else m->initializers[m->ninitializers++] = (unsigned)method;
+  }
+  free(list);
+  return why;
 }
 
 static void air_jvm_module_drop(void) {
@@ -270,9 +291,10 @@ static int64_t air_jvm_module_scope(void *table, int64_t op) {
     m->table = table;
     m->method_list = strdup(req->module_methods);
     m->global_list = strdup(req->module_globals ? req->module_globals : "");
-    m->nmethods = air_jvm_split(m->method_list, m->methods, &ok);
-    m->nglobals = air_jvm_split(m->global_list, m->globals, &ok);
+    m->nmethods = air_jvm_split(m->method_list, m->methods, 1, &ok);
+    m->nglobals = air_jvm_split(m->global_list, m->globals, 1, &ok);
     if (!ok || !m->nmethods || !m->global_list) m->error = "invalid JVM module symbol lists";
+    else m->error = air_jvm_resolve_initializers(m, req->module_initializers);
     return 1;
   }
   if (m->table != table) return 1;
@@ -289,7 +311,10 @@ static int64_t air_jvm_module_scope(void *table, int64_t op) {
           air_jvm_lookup_local(m->table, m->methods[i], HC_HTT_FUN) != &c->symbol->base.base.base) {
         symbol = m->methods[i]; why = "missing or rebound HolyC method";
       } else {
-        methods[i] = (AirJvmMethod){m->methods[i], &c->f, c->calls, c->ncalls, c->globals, c->nglobals};
+        methods[i] = (AirJvmMethod){.name = m->methods[i], .function = &c->f,
+                                   .calls = c->calls, .ncalls = c->ncalls,
+                                   .globals = c->globals, .nglobals = c->nglobals,
+                                   .returns_void = air_jvm_holyc_raw(c->symbol->return_class) == RT_U0};
       }
     }
     for (size_t i = 0; !why && i < m->nglobals; ++i) {
@@ -305,8 +330,9 @@ static int64_t air_jvm_module_scope(void *table, int64_t op) {
         globals[i] = (AirJvmGlobal){symbol, g->initial};
     }
     if (!why) symbol = NULL;
-    if (!why && !air_compile_jvm_module(req->class_name, methods, m->nmethods,
-                                      globals, m->nglobals, req->unsafe_memory, &code, &diagnostic))
+    if (!why && !air_compile_jvm_module_init(req->class_name, methods, m->nmethods,
+                                            globals, m->nglobals, m->initializers, m->ninitializers,
+                                            req->unsafe_memory, &code, &diagnostic))
       why = diagnostic.message ? diagnostic.message : "module classfile generation failed";
     if (!why) why = air_jvm_write(req->output, &code);
     if (why) {

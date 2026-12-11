@@ -126,6 +126,28 @@ nonconstant initializers and executable top-level statements are rejected
 rather than skipped. Global addresses cannot escape, and unresolved native
 symbols are not automatically imported into the JVM.
 
+For explicit startup, include the startup functions in the module list and
+pass `--initialize First,Second`. AIR emits calls in that order during JVM
+class initialization, after the fields receive their declared constant
+values. Each initializer takes zero arguments; repeated names run repeatedly
+in the listed order. For example:
+
+```holyc
+I64 Counter=7;
+U0 First() { Counter=Counter*10+1; }
+U0 Second() { Counter=Counter*10+2; }
+I64 Get() { return Counter; }
+```
+
+```sh
+python3 tools/holyc-to-jvm.py --module --globals Counter --initialize First,Second \
+    /path/to/aiwnios /path/to/boot Startup.HC Get,Second,First Startup.class
+```
+
+`Startup.Get()` returns 712 on first use and does not rerun startup on later
+calls. A HolyC `U0` module method is a Java `void` method. The separate
+single-function export still uses the scalar-return AIR API.
+
 Aiwnios retains each function's AIR and binds its actual compiler symbols
 to the selected declarations. AIR owns the module layout, call and field
 linkage, classfile generation, and verifier constraints. This is not a JVM

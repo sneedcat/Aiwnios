@@ -19,16 +19,23 @@ def main():
                         help="allow native pointers and scalar memory access; requires NativeMemory")
     parser.add_argument("--module", action="store_true", help="link the named HolyC functions into one class")
     parser.add_argument("--globals", default="", help="comma-separated I64/U64 globals for --module")
+    parser.add_argument("--initialize",
+                        help="ordered comma-separated zero-argument module methods run once on class initialization")
     args = parser.parse_args()
     output = args.output.absolute()
     methods = args.function.split(",") if args.module else [args.function]
     globals_ = args.globals.split(",") if args.globals else []
+    initializers = args.initialize.split(",") if args.initialize is not None else []
     if globals_ and not args.module:
         parser.error("--globals requires --module")
+    if initializers and not args.module:
+        parser.error("--initialize requires --module")
     for names in (methods, globals_):
         if (len(names) > 128 or len(names) != len(set(names))
                 or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in names)):
             parser.error("expected a list of distinct HolyC identifiers (at most 128)")
+    if len(initializers) > 128 or any(name not in methods for name in initializers):
+        parser.error("--initialize expects at most 128 selected module method names")
     if output.suffix != ".class" or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", output.stem):
         parser.error("output must be ClassName.class")
     if output.exists() or output.is_symlink():
@@ -41,18 +48,30 @@ def main():
                AIWN_BLOCK_BACKEND="1", AIWN_BLOCK_STRICT="1",
                AIWN_CIR_LEGACY_OPT="0", AIWN_CIR_TYPED_LOCALS="1",
                AIWN_CIR_VALUE_ARGS="1")
-    for name in ("AIWN_BOOT_OVERRIDE", "AIWN_AIR_JVM_MODULE_METHODS", "AIWN_AIR_JVM_MODULE_GLOBALS"):
+    for name in ("AIWN_BOOT_OVERRIDE", "AIWN_AIR_JVM_MODULE_METHODS", "AIWN_AIR_JVM_MODULE_GLOBALS",
+                 "AIWN_AIR_JVM_MODULE_INITIALIZERS"):
         env.pop(name, None)
     if args.module:
         env.update(AIWN_AIR_JVM_MODULE_METHODS=",".join(methods),
-                   AIWN_AIR_JVM_MODULE_GLOBALS=",".join(globals_))
+                   AIWN_AIR_JVM_MODULE_GLOBALS=",".join(globals_),
+                   AIWN_AIR_JVM_MODULE_INITIALIZERS=",".join(initializers))
     with tempfile.TemporaryDirectory(prefix="holyc-jvm-") as name:
         work = Path(name)
         for file in ("Src", "Doc", "God", "HCRT2.BIN", "HCRT2.DBG.Z"):
             (work / file).symlink_to((args.boot_dir / file).resolve(strict=True))
         (work / "Input.HC").write_bytes(args.source.read_bytes())
-        (work / "Module.HC").write_text('#include "Src/KernelA.HH"\n#include "Input.HC"\n')
-        (work / "Export.HC").write_text('Cmp("Module.HC",NULL,NULL);\nExitAiwnios(0);\n')
+        # Cmp starts a fresh preprocessor. Use the *running HCRT's* target
+        # rather than Python's host; KernelA.HH uses it for ABI layouts and
+        # to declare Fs/Gs as intrinsics instead of external native calls.
+        targets = ("TARGET_X86", "TARGET_AARCH64", "TARGET_AARCH64_APPLE",
+                   "TARGET_RISCV", "TARGET_WASM")
+        target_text = "".join(f'#ifdef {t}\n"#define {t} 1\\n"\n#endif\n' for t in targets)
+        (work / "Module.HC").write_text(
+            '#include "JvmTarget.HH"\n#include "Src/KernelA.HH"\n#include "Input.HC"\n')
+        (work / "Export.HC").write_text(
+            'U8 *jvm_target=""\n' + target_text +
+            ';\nFileWrite("JvmTarget.HH",jvm_target,StrLen(jvm_target));\n'
+            'Cmp("Module.HC",NULL,NULL);\nExitAiwnios(0);\n')
         staged = work / "Export.class"
         env.update(AIWN_AIR_JVM_FUNCTION=args.function, AIWN_AIR_JVM_CLASS=output.stem,
                    AIWN_AIR_JVM_OUTPUT=str(staged), AIWN_AIR_JVM_UNSAFE=str(int(args.unsafe)))

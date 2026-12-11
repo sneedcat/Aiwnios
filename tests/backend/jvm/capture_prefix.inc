@@ -1,0 +1,103 @@
+/* Development probe only, built with -DAIWN_JVM_HCRT_PROBE=ON. HCRT still
+ * builds normally. The driver matches these live AIR bodies to the native
+ * image's first IET_MAIN records by code offset + relocation name + addend. */
+static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
+                           const AirLower *al) {
+  static _Thread_local int checked;
+  static _Thread_local const char *path;
+  static _Thread_local uint64_t offsets[64];
+  static _Thread_local unsigned count;
+  if (!info->is_aot || cc->backend_user_data4) return;
+  if (!checked) {
+    checked = 1;
+    path = getenv("AIWN_HCRT_JVM_PROBE_DIR");
+    if (path && *path) {
+      char file[4096];
+      if (snprintf(file, sizeof file, "%s/request.txt", path) >= (int)sizeof file) return;
+      FILE *in = fopen(file, "r");
+      if (!in) return;
+      unsigned long long rip;
+      while (count < sizeof offsets / sizeof offsets[0] && fscanf(in, "%llx", &rip) == 1)
+        offsets[count++] = rip;
+      fclose(in);
+    }
+  }
+  if (!count) return;
+  unsigned long long rip = (uint64_t)cc->backend_user_data3;
+  unsigned idx = 0;
+  while (idx < count && offsets[idx] != rip) ++idx;
+  if (idx == count) return;
+
+  // Closed patterns for the isolated startup test. No arbitrary calls,
+  // host-provided memory addresses or changing ordinary Aiwnios compilation.
+  const AirFunction *f = &al->f;
+  if (f->argc || f->nb != 1 || f->nvars || f->nasms || f->npins ||
+      f->block[0].exit != AIR_RET || f->block[0].start ||
+      f->block[0].end != f->nv || f->is_vararg) return;
+  const AirValue *v = f->v;
+  unsigned indexes[2] = {0, 0}, argc = 1;
+  if (f->nv == 9) {
+    // SetGs(&cpu_structs[0]): raw AIR has a long-carrier indirect call.
+    if (f->ncalls != 1 || f->ncall_args != 1 || f->call_args[0].val != 7 ||
+        f->call_args[0].is_f64 || f->calls[0].is_short || f->calls[0].is_vararg ||
+        f->calls[0].nargs != 1 || f->calls[0].arg_start != 0 ||
+        v[3].op != AIR_LOAD || v[3].a != 2 || v[3].aux != 24 ||
+        v[4].op != AIR_IMM || v[4].imm || v[5].op != AIR_IMM || v[5].imm != 272 ||
+        v[6].op != AIR_MUL || v[6].a != 4 || v[6].b != 5 ||
+        v[7].op != AIR_ADD || v[7].a != 3 || v[7].b != 6 ||
+        v[8].op != AIR_CALL || v[8].a != 1 || v[8].aux != 0) return;
+    indexes[1] = 2;
+    argc = 2;
+  } else {
+    // One store of literal bits: optional floating-to-integer bitcast.
+    if ((f->nv != 4 && f->nv != 5) || f->ncalls) return;
+    const AirValue *store = v + f->nv - 1;
+    if (v[2].op != AIR_IMM || store->op != AIR_STORE || store->aux != 8 ||
+        store->a != 1 || store->b != f->nv-2 ||
+        (f->nv == 5 && (v[3].op != AIR_BITCAST_F2I || v[3].a != 2))) return;
+  }
+  if (v[1].op != AIR_LOAD || v[1].a || (v[1].aux != 8 && v[1].aux != 24)) return;
+  const char *names[2];
+  long long adds[2];
+  AirValue vals[9];
+  memcpy(vals, v, f->nv * sizeof *v);
+  for (unsigned i = 0; i < argc; ++i) {
+    unsigned id = indexes[i];
+    if (v[id].op != AIR_DATA_ADDR || v[id].imm || v[id].aux < 0 ||
+        v[id].aux >= al->ndata) return;
+    const DataItem *d = al->data + v[id].aux;
+    if (d->kind != DK_RELOC || !d->misc) return;
+    names[i] = CL_RelocName(d->misc);
+    if (!names[i] || !*names[i]) return;
+    adds[i] = (long long)CL_RelocAddend(d->misc);
+    // Only the relocation cell changes to a Java-owned argument. The
+    // original load, address expressions, calls and stores remain intact.
+    vals[id] = (AirValue){.op=AIR_ARG, .type=AIR_I64, .imm=i, .line=v[id].line};
+  }
+  if (argc == 2 && (strcmp(names[0], "SetGs") || strcmp(names[1], "cpu_structs") ||
+                    adds[0] || adds[1])) return;
+  uint8_t param[2] = {0};
+  AirFunction linked = *f;
+  linked.v = vals; linked.vcap = linked.nv;
+  linked.argc = linked.param_cap = argc; linked.param_f64 = param;
+  char cls[64], file[4096];
+  snprintf(cls, sizeof cls, "HcrtInit%llx", rip);
+  if (snprintf(file, sizeof file, "%s/%s.class", path, cls) >= (int)sizeof file) return;
+  AirMachineCode code = {0};
+  AirCompileError err = {0};
+  if (!air_compile_jvm_unsafe(&linked, cls, "run", &code, &err)) {
+    fprintf(stderr, "hcrt-jvm: %s: %s\n", cls, err.message ? err.message : "cannot emit");
+    return;
+  }
+  FILE *out = fopen(file, "wbx");
+  if (out) {
+    int ok = fwrite(code.bytes, 1, code.size, out) == code.size;
+    if (fclose(out) || !ok) remove(file);
+    else {
+      fprintf(stderr, "hcrt-jvm: emitted %llx %s %lld", rip, names[0], adds[0]);
+      if (argc == 2) fprintf(stderr, " %s %lld", names[1], adds[1]);
+      fputc('\n', stderr);
+    }
+  } else fprintf(stderr, "hcrt-jvm: duplicate or unwritable class at %llx\n", rip);
+  free(code.bytes);
+}

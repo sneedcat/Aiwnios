@@ -5,7 +5,7 @@
 
 typedef struct {
   const char *function, *class_name, *output;
-  const char *module_methods, *module_globals;
+  const char *module_methods, *module_globals, *module_initializers;
   int unsafe_memory;
 } AirJvmRequest;
 
@@ -19,6 +19,7 @@ static const AirJvmRequest *air_jvm_config(void) {
     req.output = getenv("AIWN_AIR_JVM_OUTPUT");
     req.module_methods = getenv("AIWN_AIR_JVM_MODULE_METHODS");
     req.module_globals = getenv("AIWN_AIR_JVM_MODULE_GLOBALS");
+    req.module_initializers = getenv("AIWN_AIR_JVM_MODULE_INITIALIZERS");
     req.unsafe_memory = aiwn_env_flag("AIWN_AIR_JVM_UNSAFE", 1);
   }
   return &req;
@@ -46,6 +47,7 @@ static int64_t air_jvm_holyc_raw(const HcCHashClass *type) {
   int64_t size = type->size;
   for (int i = 0; type->fwd_class && i < 128; ++i) type = type->fwd_class;
   switch (type->raw_type) {
+  case RT_U0: return !size ? RT_U0 : RT_UNDEF;
   case RT_I8i: case RT_U8i: return size == 1 ? type->raw_type : RT_UNDEF;
   case RT_I16i: case RT_U16i: return size == 2 ? type->raw_type : RT_UNDEF;
   case RT_I32i: case RT_U32i: return size == 4 ? type->raw_type : RT_UNDEF;
@@ -73,7 +75,7 @@ static const char *air_jvm_check_holyc(const AirJvmRequest *req,
   int64_t ret = air_jvm_holyc_raw(fun->return_class);
   if (!req->unsafe_memory && ret == RT_PTR)
     return "returning a native pointer requires --unsafe";
-  if (ret < RT_I8i || ret > RT_F64)
+  if ((ret != RT_U0 || !req->module_methods) && (ret < RT_I8i || ret > RT_F64))
     return "HolyC result does not have a supported JVM calling convention";
   if ((ret == RT_F64) != !!f->ret_f64)
     return "AIR return type disagrees with the HolyC declaration";

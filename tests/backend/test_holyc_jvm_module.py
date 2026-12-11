@@ -42,6 +42,28 @@ I64 Even(I64 n) { if(n<=0) return 1; return Odd(n-1); }
         subprocess.run([*command, source, "Odd,Even", d / "Parity.class"],
                        check=True, timeout=60)
 
+        source.write_text("""
+I64 Counter=3+4;
+U0 PutFirst() { Counter=Counter*10+1; }
+U0 PutSecond() { Counter=Counter*10+2; return; }
+U0 Replay() { PutFirst(); PutSecond(); }
+U0 Empty() {}
+I64 Add(I64 x) { Counter+=x; return Counter; }
+I64 Get() { return Counter; }
+""")
+        for class_name, initializers in [("Startup", "PutFirst,Empty,PutSecond,PutFirst"),
+                                         ("ReverseStartup", "PutSecond,PutFirst")]:
+            subprocess.run([*command, "--globals", "Counter", "--initialize", initializers,
+                            source, "Get,Replay,Empty,PutSecond,PutFirst", d / f"{class_name}.class"],
+                           check=True, timeout=60)
+        for initializer, reason in [("Add", "requires zero parameters"),
+                                    ("Omitted", "selected module method names")]:
+            missing = d / "Rejected.class"
+            result = subprocess.run([*command, "--globals", "Counter", "--initialize", initializer,
+                                     source, "Get,Add", missing], text=True, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, timeout=60)
+            assert result.returncode and reason in result.stdout and not missing.exists(), result.stdout
+
         for declaration, extra, names, globals_, reason in [
             ("I64 Counter=3;", "", "TwiceThrough,Get", "Counter",
              "unbound JVM module call"),
@@ -62,7 +84,14 @@ I64 Even(I64 n) { if(n<=0) return 1; return Odd(n-1); }
         java = d / "JvmHolyCModuleOracle.java"
         java.write_text("""
 class JvmHolyCModuleOracle {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
+        if (Startup.Get()!=7121 || Startup.Get()!=7121 || ReverseStartup.Get()!=721 ||
+            Startup.class.getMethod("PutFirst").getReturnType()!=void.class ||
+            Startup.class.getMethod("PutSecond").getReturnType()!=void.class)
+            throw new AssertionError("incorrect ordered HolyC class initialization");
+        Startup.Replay();
+        if (Startup.Get()!=712112 || ReverseStartup.Get()!=721)
+            throw new AssertionError("incorrect void call or repeated startup");
         long a=0, b=42;
         for (long x=-128; x<=128; x++) {
             if (CounterMod.Get()!=a || SeededMod.Get()!=b ||
@@ -75,7 +104,7 @@ class JvmHolyCModuleOracle {
             if (CounterMod.TwiceThrough(x)!=a || SeededMod.TwiceThrough(x)!=b)
                 throw new AssertionError("incorrect linked call at "+x);
         }
-        System.out.println("HolyC JVM module calls, isolated globals and real initial values verified");
+        System.out.println("HolyC JVM calls, shared globals, and ordered void class initialization verified");
     }
 }
 """)

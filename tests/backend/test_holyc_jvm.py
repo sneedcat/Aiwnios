@@ -25,6 +25,8 @@ def main():
         d = Path(name)
         src = d / "Mod.HC"
         src.write_text("""
+I64 ReadTask() { return Fs(); }
+I64 ReadCpu() { return Gs(); }
 I64 Sum(I64 n) {
     I64 i,s=0;
     for(i=1;i<=n;i++) s+=i;
@@ -50,8 +52,8 @@ I64 CallHost(I64 (*fp)(I64 n),I64 x) { return (*fp)(x); }
 I64 *Escape(I64 v) { I64 local=v; return &local; }
 ExitAiwnios(81); // the export must compile, not execute, input statements
 """)
-        for method in ("Sum", "Ops", "Narrow", "FloatResult", "Bump", "LocalArray", "CallHost"):
-            unsafe = method in ("Bump", "LocalArray", "CallHost")
+        for method in ("Sum", "Ops", "Narrow", "FloatResult", "Bump", "LocalArray", "CallHost", "ReadTask", "ReadCpu"):
+            unsafe = method in ("Bump", "LocalArray", "CallHost", "ReadTask", "ReadCpu")
             flag = ["--unsafe"] if unsafe else []
             run([*exporter, *flag, src, method, d / f"{method}.class"])
 
@@ -73,6 +75,7 @@ ExitAiwnios(81); // the export must compile, not execute, input statements
         java = d / "JvmHolyCOracle.java"
         java.write_text("""
 import air.runtime.NativeCalls;
+import air.runtime.TaskContext;
 import air.runtime.NativeMemory;
 import java.lang.foreign.Arena;
 import java.lang.foreign.SymbolLookup;
@@ -80,6 +83,21 @@ import java.nio.file.Path;
 
 class JvmHolyCOracle {
     public static void main(String[] args) {
+        // The build host exports the real architecture-specific AIR immediates.
+        // On x64 and AArch64 the source ABI has fixed offsets. RV64 computes
+        // displacements from the native thread pointer at bootstrap instead.
+        try {
+            ReadTask.ReadTask();
+            throw new AssertionError("Fs read without an installed task");
+        } catch (IllegalStateException expected) {}
+        String image = args[1];
+        boolean x64 = image.equals("X86") || image.equals("OX86");
+        if (x64 || image.equals("ARM") || image.equals("OARM")) {
+            try (var task = TaskContext.enter(x64 ? 240 : 0, 42, x64 ? 248 : 8, -17)) {
+                if (ReadTask.ReadTask() != 42 || ReadCpu.ReadCpu() != -17)
+                    throw new AssertionError("HolyC Fs/Gs values");
+            }
+        }
         try (var arena = Arena.ofConfined()) {
             var lib = SymbolLookup.libraryLookup(Path.of(args[0]), arena);
             var f = lib.find("hc_host_test").orElseThrow();
@@ -108,16 +126,21 @@ class JvmHolyCOracle {
         } finally {
             NativeMemory.free(p);
         }
-        System.out.println("HolyC JVM scalar, private frame, Unsafe and registered-call oracles passed");
+        System.out.println("HolyC JVM scalar, Fs/Gs, private frame, Unsafe and registered-call oracles passed");
     }
 }
 """)
         air = root / "vendor/air/runtime"
         run(["javac", "-classpath", d, "-d", d, java,
              air / "java/air/runtime/NativeMemory.java",
+             air / "java/air/runtime/TaskContext.java",
              air / "java22/air/runtime/NativeCalls.java"])
+        # CBinFile stores the producer's four-byte bin_signature at offset 4;
+        # the verifier may run on a different architecture than the exporter.
+        with (args.boot_dir / "HCRT2.BIN").open("rb") as hcrt:
+            image = hcrt.read(8)[4:8].rstrip(b"\0").decode("ascii", "replace")
         run(["java", "-Xverify:all", "--enable-native-access=ALL-UNNAMED", "-classpath", d,
-             "JvmHolyCOracle", lib])
+             "JvmHolyCOracle", lib, image])
 
 
 if __name__ == "__main__":

@@ -328,6 +328,10 @@ int64_t __HC_DirectHandoff(HcHandoffMeta *m) {
   // optional native AOT inlining registry isn't active.
   acc->backend_user_data4 = m->is_aot ? (intptr_t)m->fun : 0;
   acc->backend_user_data5 = m->is_aot ? (intptr_t)m->glbl_ht : 0;
+#ifdef AIWN_JVM_HCRT_PROBE
+  // Only for the optional test: match anonymous statements to IET_MAIN records.
+  acc->backend_user_data3 = m->is_aot ? m->aot_rip : 0;
+#endif
   if (air_aot_modules) {
     acc->backend_user_data1 = m->is_aot ? (intptr_t)m->glbl_ht : 0;
     acc->backend_user_data2 = m->is_aot ? (intptr_t)m->fun : 0;

@@ -12,6 +12,7 @@ U0 PromptBindSymbol(CCmpCtrl *cc,U8 *name,I64 slot,I64 nargs,I64 floats)
     global->size=8;
     global->type=HTT_GLBL_VAR;
     global->var_class=cmp.internal_types[RT_I64-RT_I0];
+    if(floats) global->var_class=cmp.internal_types[RT_F64-RT_I0];
     global->dim.total_cnt=1;
     global->data_addr=slot;
     HashAdd(global,cc->htc.glbl_hash_table);
@@ -58,10 +59,8 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
     LexExcept(cc,"Prompt symbol already defined");
   Free(decl);
   if(cc->token!='(') {
-    if(type!=cmp.internal_types[RT_I64-RT_I0])
-      LexExcept(cc,"Only I64 global storage is supported by this prompt");
-    slot=PromptAllocateGlobal(name);
-    PromptBindSymbol(cc,name,slot,-1,0);
+    slot=PromptAllocateGlobal(name,type==cmp.internal_types[RT_F64-RT_I0]);
+    PromptBindSymbol(cc,name,slot,-1,type==cmp.internal_types[RT_F64-RT_I0]);
     initialized=cc->token=='=';
     if(initialized) {
       COCPush(cc);

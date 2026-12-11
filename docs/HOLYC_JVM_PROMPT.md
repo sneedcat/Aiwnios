@@ -45,7 +45,7 @@ actual guest prompt. It checks 11 word results and five F64 results
 Aiwnios is used only for the offline cross-export and comparison; the
 packaged session runs entirely in the JVM, without a native compiler.
 
-The terminal supports [persistent functions and I64 globals](HOLYC_JVM_PROMPT_DEFINITIONS.md).
+The terminal supports [persistent scalar functions and globals](HOLYC_JVM_PROMPT_DEFINITIONS.md).
 The interactive compiler still does not expose arbitrary HCRT calls, DolDoc
 editing/recovery, wider types or all CIR instructions. It uses isolated
 compiler tables and the existing trusted guest memory path, not a

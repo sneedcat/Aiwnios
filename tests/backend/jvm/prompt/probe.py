@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 import select
+import struct
 import subprocess
 import tempfile
 import time
@@ -103,16 +104,49 @@ def globals_cases(binary,native,env,argv,options):
     persistent_cases(binary,native,env,argv,options,'prompt-globals',cases,b'session 12 4 0\ndefinitions 7')
 
 
+def float_globals(binary,native,env,argv,options):
+    cases=[
+        ('F64 Gain=-0.0;',None), ('Gain;',-0.0), ('Gain=7;',7.0),
+        ('Gain+=0.25;',7.25), ('Gain++;',7.25), ('++Gain;',9.25), ('1 + ;','error'),
+        ('F64 ReadGain(I64 n){return Gain+n;}',None), ('ReadGain(2);',11.25),
+        ('F64 Another=-1.25;',None), ('Another;',-1.25),
+        ('I64 RaiseAt(I64 n){if(n==0) throw(666);return n;}',None),
+        ('F64 Retry=RaiseAt(0);','throw'), ('F64 Retry=RaiseAt(4);',None), ('Retry;',4.0),
+        ('F64 Bare;',None), ('Bare;',0.0), ('Gain=-0.0;',-0.0), ('Gain;',-0.0),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-f64-globals',cases,
+                     b'session 11 2 -9223372036854775808\ndefinitions 6')
+
+
+def f64_bits(value):
+    return struct.pack('>d',value).hex().encode()
+
+
+def matches_prompt_value(got,want):
+    if isinstance(want,int):
+        return got.endswith(f'={want}\n>'.encode())
+    if isinstance(want,float):
+        match=re.search(rb'ansf=([^\n]+)\n>$',got)
+        return bool(match) and f64_bits(float(match[1]))==f64_bits(want)
+    if want is None:
+        return got==b'>'
+    if want=='error':
+        return got.startswith(b'Compiler: ')
+    return want=='throw' and got==b'HolyC throw (0x29a)\n>'
+
+
 def persistent_cases(binary,native,env,argv,options,kind,cases,summary):
     script=[]
     for source,want in cases:
         if want is None: script.append(f'ExePutS2("{source}");\n')
         elif isinstance(want,int): script.append(f'"declaration %d\\n",ExePutS2("{source}");\n')
+        elif isinstance(want,float): script.append(f'"declaration %016x\\n",ExePutS2("{source}");\n')
     (native/(kind+".HC")).write_text(''.join(script)+'ExitAiwnios(0);\n')
     oracle=subprocess.run([binary,'-F','-dc',kind+'.HC'],cwd=native,env=env,
         stdin=subprocess.DEVNULL,capture_output=True,check=True,timeout=30)
-    native_answers=[int(line.split()[1]) for line in oracle.stdout.splitlines() if line.startswith(b'declaration ')]
-    if native_answers!=[want for _,want in cases if isinstance(want,int)]:
+    native_answers=[line.split()[1].lower() for line in oracle.stdout.splitlines() if line.startswith(b'declaration ')]
+    if native_answers!=[f64_bits(want) if isinstance(want,float) else str(want).encode()
+                        for _,want in cases if isinstance(want,(int,float))]:
         raise ValueError(f'Native HolyC declarations gave unexpected results: {oracle.stdout[-2000:]!r}')
     with subprocess.Popen([*argv,'--definitions'],bufsize=0,**options) as jvm:
         try:
@@ -121,9 +155,7 @@ def persistent_cases(binary,native,env,argv,options,kind,cases,summary):
                 jvm.stdin.write((source+'\n').encode())
                 jvm.stdin.flush()
                 got=read_prompt(jvm)
-                if (want is None and got!=b'>') or (want=='error' and not got.startswith(b'Compiler: ')) or (
-                    want=='throw' and got!=b'HolyC throw (0x29a)\n>') or (
-                    isinstance(want,int) and not got.endswith(f'={want}\n>'.encode())):
+                if not matches_prompt_value(got,want):
                     raise ValueError(f'Persistent declaration failed at {source!r}: {got!r} vs {want!r}')
             out,err=jvm.communicate(timeout=10)
         except BaseException:
@@ -206,6 +238,7 @@ def run(binary,boot,jdk,air,out):
     continuous(argv,options,source,expected)
     definitions(binary,native,env,argv,options)
     globals_cases(binary,native,env,argv,options)
+    float_globals(binary,native,env,argv,options)
 
 
 if __name__=='__main__':

@@ -1,6 +1,6 @@
 # Definitions in a live HolyC JVM terminal
 
-A terminal session can define a scalar function or an I64 global on one line
+A terminal session can define a scalar function or a scalar global on one line
 and use it on later lines. Each definition goes through the real HolyC type, function and
 statement parsers. The live CIR becomes AIR and JVM bytecode. The original
 `ExeCmdLine` and `UserTaskCont` still read commands and publish answers.
@@ -26,7 +26,10 @@ does not publish the new name or retain the cell. Each Java class
 imports the exact old method handles; there is no ambient native lookup.
 
 The prompt currently accepts up to 24 new functions with I64/F64 signatures
-and 256 I64 globals, with optional scalar initializers.
+and 256 I64/F64 globals, with optional scalar initializers.
 Redefinition, forward declaration, variadic/default arguments, and persistent
 class/type declarations are outside this profile. Definitions belong to the
 terminal session and disappear at EOF.
+
+F64 globals preserve the stored IEEE bits, including signed zero. Loads,
+assignment and updates use typed AIR memory operations.

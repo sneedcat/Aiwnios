@@ -30,7 +30,7 @@ public final class PromptHost {
     public record SessionResult(int commands,int errors,Result last,int definitions) {}
 
     private record Definition(AirWordClass.Function prototype,MethodHandle handle) {}
-    private record Global(String name,long address) {}
+    private record Global(String name,long address,AirWordClass.Type type) {}
 
     /** Only explicit source diagnostics take the guest compiler recovery path. */
     private static final class SourceFailure extends IllegalArgumentException {
@@ -243,10 +243,10 @@ public final class PromptHost {
             bindSymbol(s,bind,f.name(),slot++,f.argc(),mask);
         }
         for(var global:s.globals.values())
-            bindSymbol(s,bind,global.name(),global.address(),-1,0);
+            bindSymbol(s,bind,global.name(),global.address(),-1,global.type()==AirWordClass.Type.F64 ? 1 : 0);
     }
 
-    public static long allocateGlobal(long nameAddress) {
+    public static long allocateGlobal(long nameAddress,long f64) {
         Session s=current();
         if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
         if(s.pendingGlobal!=null) throw new IllegalStateException("Another prompt global is being initialized");
@@ -255,7 +255,7 @@ public final class PromptHost {
             throw new SourceFailure("Prompt symbol already defined");
         if(s.globals.size()>=256) throw new SourceFailure("Too many globals in the terminal scope");
         long address=DataHeap.calloc(8,s.durableHeap);
-        s.pendingGlobal=new Global(name,address);
+        s.pendingGlobal=new Global(name,address,f64!=0 ? AirWordClass.Type.F64 : AirWordClass.Type.I64);
         return address;
     }
 
@@ -268,12 +268,15 @@ public final class PromptHost {
             if((long)s.valid.invokeExact(cc,count)==0) throw new IllegalStateException("Invalid global initializer CIR");
             AirWordClass.Function body;
             try {
-                body=CirLoopLowering.lower("$PromptInitializer",0,List.of(),List.of(),AirWordClass.Type.I64,
+                body=CirLoopLowering.lower("$PromptInitializer",0,List.of(),List.of(),global.type(),
                     cc,count,s.opcode,s.node,s.control,s.detail,0);
             } catch(UnsupportedOperationException rejected) {
                 throw new SourceFailure(rejected.getMessage());
             }
-            long bits=(long)emit(s,body).invokeExact();
+            var initializer=emit(s,body);
+            long bits=global.type()==AirWordClass.Type.F64
+                ? Double.doubleToRawLongBits((double)initializer.invokeExact())
+                : (long)initializer.invokeExact();
             s.heap.allocation(global.address()).set(LONG,0,bits);
         }
         s.globals.put(global.name(),global);

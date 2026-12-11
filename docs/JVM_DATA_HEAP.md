@@ -139,3 +139,15 @@ storage merely because it has the same binary name. Close the registration
 to revoke it. To test both region kinds, add
 `--air-runtime /path/to/companion/AIR --blob-emitter /path/to/air_emit_jvm_blobs`
 to the command.
+
+## Opt-in shared heap for Java-thread task dispatch
+
+`DataHeap.shared(maxBytes)` permits explicit heap scopes on multiple Java
+threads, including virtual threads. Allocator metadata operations are
+serialized and each Java thread has its own active heap scope. The creator
+can close the heap only after all scopes have exited. The default constructor
+still confines the heap to its creating thread.
+
+This does not make AIR raw-pointer loads/stores atomic or give a parked
+task's addresses a lifetime guarantee. The scheduler must coordinate guest
+reads, writes and release of any memory that a guest still uses.

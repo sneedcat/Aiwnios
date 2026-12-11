@@ -9,7 +9,7 @@ import java.util.NavigableMap;
 import java.util.TreeMap;
 
 /**
- * Thread-confined data-allocation host for trusted Aiwnios bytecode. Models
+ * Bounded data-allocation host for trusted Aiwnios bytecode. Models
  * ordinary 64-bit CMemUnused blocks without the native allocator's page or
  * arena machinery. Heap pointers must belong to this explicit host context.
  */
@@ -23,6 +23,7 @@ public final class DataHeap implements AutoCloseable {
     private static final long TASK_PREFIX = TASK_DATA_HEAP + Long.BYTES;
     private static final ThreadLocal<Scope> current = new ThreadLocal<>();
     private final Arena controls;
+    private final boolean shared;
     private final Map<Long, Heap> heaps = new HashMap<>();
     private final NavigableMap<Long, Block> blocks = new TreeMap<>(Long::compareUnsigned);
     private final Map<Long, TaskBinding> tasks = new HashMap<>();
@@ -48,13 +49,32 @@ public final class DataHeap implements AutoCloseable {
 
     /** Bound live allocation memory, including alignment and heap handles. */
     public DataHeap(long maxBytes) {
+        this(maxBytes, false);
+    }
+
+    /**
+     * Allow explicitly scoped guest tasks on multiple Java threads. Allocator
+     * operations are serialized; the guest scheduler must separately coordinate
+     * reads/writes through escaped raw addresses. Only the creating thread may
+     * close this heap, after all guest scopes have left.
+     */
+    public static DataHeap shared(long maxBytes) {
+        return new DataHeap(maxBytes, true);
+    }
+
+    private DataHeap(long maxBytes, boolean shared) {
         if (maxBytes < CTRL_BYTES) throw new IllegalArgumentException("Data-heap budget is too small");
-        controls = Arena.ofConfined();
+        this.shared = shared;
+        controls = arena();
         limit = maxBytes;
     }
 
+    private Arena arena() {
+        return shared ? Arena.ofShared() : Arena.ofConfined();
+    }
+
     /** Create and register an Aiwnios data-heap handle in this context. */
-    public long registerHeap() {
+    public synchronized long registerHeap() {
         checkOpen();
         if (limit - committed < CTRL_BYTES) throw new IllegalStateException("Data-heap budget exhausted");
         MemorySegment control = controls.allocate(CTRL_BYTES, 16);
@@ -65,7 +85,7 @@ public final class DataHeap implements AutoCloseable {
     }
 
     // Checked segment for the same-package bootstrap host, never a reinterpretation.
-    MemorySegment control(long handle) {
+    synchronized MemorySegment control(long handle) {
         checkOpen();
         Heap heap = heaps.get(handle);
         if (heap == null) throw new IllegalArgumentException("Unregistered Aiwnios data heap");
@@ -73,14 +93,14 @@ public final class DataHeap implements AutoCloseable {
     }
 
     // Checked payload extent for bootstrap setup. Its arena closes on Free.
-    MemorySegment allocation(long pointer) {
+    synchronized MemorySegment allocation(long pointer) {
         checkOpen();
         return lookup(pointer).payload;
     }
 
     // Checked remaining extent for an interior pointer. No allocator prefix
     // or unused capacity from a size class is part of the readable payload.
-    MemorySegment allocationTail(long pointer) {
+    synchronized MemorySegment allocationTail(long pointer) {
         checkOpen();
         var entry = blocks.floorEntry(pointer);
         if (entry == null) return null;
@@ -93,7 +113,7 @@ public final class DataHeap implements AutoCloseable {
     static DataHeap currentOwner() { return active().owner; }
 
     /** Establish the registered heap of this initialized, live CTask. */
-    public Scope enterTask(long task) {
+    public synchronized Scope enterTask(long task) {
         checkOpen();
         return enter(boundTaskHeap(task).control.address());
     }
@@ -104,7 +124,7 @@ public final class DataHeap implements AutoCloseable {
      * registered handle before allocating through that task. Does not
      * initialize a task, touch code_heap, or make it the default task.
      */
-    public TaskBinding bindTask(long task, long heapHandle) {
+    public synchronized TaskBinding bindTask(long task, long heapHandle) {
         checkOpen();
         Heap heap = heaps.get(heapHandle);
         if (heap == null) throw new IllegalArgumentException("Unregistered Aiwnios task data heap");
@@ -132,14 +152,16 @@ public final class DataHeap implements AutoCloseable {
         }
 
         @Override public void close() {
-            if (Thread.currentThread() != owner.owner)
-                throw new IllegalStateException("Aiwnios task must unbind on its owner thread");
-            owner.tasks.remove(address, this);
+            synchronized (owner) {
+                if (!owner.shared && Thread.currentThread() != owner.owner)
+                    throw new IllegalStateException("Aiwnios task must unbind on its owner thread");
+                owner.tasks.remove(address, this);
+            }
         }
     }
 
     /** Establish the registered heap that native t=0 would get from Fs. */
-    public Scope enter(long defaultHeap) {
+    public synchronized Scope enter(long defaultHeap) {
         checkOpen();
         if (!heaps.containsKey(defaultHeap)) throw new IllegalArgumentException("Unregistered default data heap");
         Scope scope = new Scope(this, defaultHeap, current.get());
@@ -149,7 +171,7 @@ public final class DataHeap implements AutoCloseable {
     }
 
     private void checkOpen() {
-        if (Thread.currentThread() != owner || closed)
+        if (closed || (!shared && Thread.currentThread() != owner))
             throw new IllegalStateException("Inactive or wrong-thread Aiwnios data heap");
     }
 
@@ -168,7 +190,7 @@ public final class DataHeap implements AutoCloseable {
             if (current.get() != this) throw new IllegalStateException("Data-heap scopes must close in reverse order");
             if (previous == null) current.remove();
             else current.set(previous);
-            --owner.scopes;
+            synchronized (owner) { --owner.scopes; }
         }
     }
 
@@ -193,7 +215,8 @@ public final class DataHeap implements AutoCloseable {
         return binding.heap;
     }
 
-    private long allocate(long bytes, long selector) {
+    private synchronized long allocate(long bytes, long selector) {
+        checkOpen();
         Heap heap = selectHeap(selector);
         if (bytes < 0) throw new IllegalArgumentException("Negative Aiwnios allocation size");
         if (bytes > Long.MAX_VALUE - ALIGNED_HEADER) return 0;
@@ -202,7 +225,7 @@ public final class DataHeap implements AutoCloseable {
         long reserved = total + ALIGNED_HEADER - HEADER;
         if (reserved > limit - committed) return 0;
 
-        Arena arena = Arena.ofConfined();
+        Arena arena = arena();
         long ptr = 0;
         try {
             // FFM freshly initializes the storage to zero. CAlloc requires
@@ -241,25 +264,35 @@ public final class DataHeap implements AutoCloseable {
     }
 
     public static long msize(long ptr) {
-        return ptr == 0 ? 0 : active().owner.lookup(ptr).total - HEADER;
+        return ptr == 0 ? 0 : active().owner.sizeOf(ptr);
+    }
+
+    private synchronized long sizeOf(long ptr) {
+        checkOpen();
+        return lookup(ptr).total - HEADER;
     }
 
     /** Native Free returns no value; zero is the ignored JVM long carrier. */
     public static long free(long ptr) {
-        if (ptr == 0) return 0;
-        DataHeap owner = active().owner;
-        Block block = owner.lookup(ptr);
-        owner.tasks.remove(ptr); // revoke the route before its guest storage is reclaimed
-        block.arena.close();
-        owner.blocks.remove(ptr);
-        block.heap.account(-block.total);
-        owner.committed -= block.total + ALIGNED_HEADER - HEADER;
+        if (ptr != 0) active().owner.release(ptr);
         return 0;
     }
 
-    /** Release all live data blocks, then all registered control handles. */
-    @Override public void close() {
+    private synchronized void release(long ptr) {
         checkOpen();
+        Block block = lookup(ptr);
+        block.arena.close();
+        tasks.remove(ptr);
+        blocks.remove(ptr);
+        block.heap.account(-block.total);
+        committed -= block.total + ALIGNED_HEADER - HEADER;
+    }
+
+    /** Release all live data blocks, then all registered control handles. */
+    @Override public synchronized void close() {
+        checkOpen();
+        if (Thread.currentThread() != owner)
+            throw new IllegalStateException("Only the data-heap owner may close it");
         if (scopes != 0) throw new IllegalStateException("Close active data-heap scopes first");
         tasks.clear();
         for (Block block : blocks.values()) block.arena.close();

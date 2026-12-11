@@ -137,13 +137,26 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
     if (d->kind == DK_SHORT && d->misc) {
       const char *name = CL_RelocName(d->misc);
       const char *method = !strcmp(name, "CmpLoadDefines") ? "loadDefines" :
-                           !strcmp(name, "CmpFillTables") ? "fillTables" : NULL;
+                           !strcmp(name, "CmpFillTables") ? "fillTables" :
+                           !strcmp(name, "CMiscInit") ? "initMisc" : NULL;
       if (method && getenv("AIWN_HCRT_COMPILER_RECORDS") && !v[0].imm && !v[1].a &&
           !f->calls[0].is_vararg && !f->calls[0].has_vargc_val && !f->calls[0].vargc_imm &&
           !f->calls[0].ret_f64 && !f->ncall_args && f->calls[0].short_data_idx==v[0].aux)
         hcrt_jvm_emit_boot_call(path, rip, f, name, method);
       else fprintf(stderr, "hcrt-jvm: unresolved-startup-call %llx %s\n", rip, name);
     }
+    return;
+  }
+  if (f->nv == 4 && f->ncalls == 1 && f->calls[0].nargs == 1 &&
+      !f->calls[0].is_short && !f->calls[0].is_vararg && f->ncall_args == 1 &&
+      v[0].op == AIR_DATA_ADDR && !v[0].imm && (unsigned)v[0].aux < (unsigned)al->ndata &&
+      v[1].op == AIR_LOAD && v[1].a == 0 && v[1].aux == 24 &&
+      v[2].op == AIR_SHORT_ADDR && !v[2].imm && (unsigned)v[2].aux < (unsigned)al->ndata &&
+      v[3].op == AIR_CALL && v[3].a == 1 && !v[3].aux && f->call_args[0].val == 2) {
+    const DataItem *d = al->data + v[0].aux, *target = al->data + v[2].aux;
+    if (d->kind == DK_RELOC && d->misc && target->kind == DK_SHORT && target->misc &&
+        !strcmp(CL_RelocName(d->misc), "SetKBCallback"))
+      fprintf(stderr, "hcrt-jvm: unresolved-callback %llx SetKBCallback %s\n", rip, CL_RelocName(target->misc));
     return;
   }
   enum { MAX_VALUES = 64 };

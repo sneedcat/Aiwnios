@@ -63,3 +63,42 @@ def literals(source, array_pattern, array_literals):
         bits |= 1 << numbers[match[1]]
     rows.append(("cmp_type_flags_src_code", 0, 8, bits, 8))
     return rows
+
+
+def keyboard_literals(source):
+    """The scalar records between CMiscInit() and the keyboard callback."""
+    numbers = {n: int(v, 0) for n, v in re.findall(
+        r"^#define\s+((?:CH|SC)_\w+)[ \t]+(0[xX][\da-fA-F]+|\d+)[ \t]*$",
+        source("KernelA.HH"), re.M)}
+    esc = {"n": "\n", "t": "\t", "'": "'", "`": "`", "\\": "\\", "d": "$"}
+    tokens = re.compile(r"'(?:[^'\\]|\\.)'|\w+")
+    if not re.search(r"static\s+I64\s+aiwn_static_cnt\s*=\s*0;", source("AIWNIOS_PrsExp.HC")):
+        raise ValueError("Unexpected aiwn_static_cnt")
+    rows = [("aiwn_static_cnt", 0, 8, 0, 8)]
+    names = ("NORMAL_KEY_SCAN_DECODE_TABLE", "SHIFT_KEY_SCAN_DECODE_TABLE",
+             "CTRL_KEY_SCAN_DECODE_TABLE", "scan_code_map", "num_lock_map")
+    keyboard = source("Keyboard.HC")
+    for name in names:
+        decl = re.search(r"\bU8\s+"+name+r"\[(0x[\da-f]+|\d+)\]\s*=\s*\{(.*?)^\s*\};",
+                         keyboard, re.S|re.M)
+        if not decl:
+            raise ValueError(f"Missing scan table {name}")
+        # Separate only at commas outside quotes (the comma key is a literal).
+        items = tokens.findall(decl[2])
+        remainder = tokens.sub("T", decl[2])
+        if not re.fullmatch(r"\s*T(?:\s*,\s*T)*\s*,?\s*", remainder):
+            raise ValueError(f"Unrecognized token in {name}")
+        size = int(decl[1], 0)
+        if len(items) != size:
+            raise ValueError(f"Partial scan table {name}: {len(items)} vs {size}")
+        for offset, token in enumerate(items):
+            if token.startswith("'"):
+                ch = token[1:-1]
+                value = ord(esc[ch[1:]] if ch[0] == "\\" else ch)
+            else:
+                value = numbers[token] if token in numbers else int(token, 0)
+            rows.append((name, offset, 1, value, size))
+    if not re.search(r"\bI64\s+kb_mtx\s*=\s*0;", keyboard):
+        raise ValueError("Unexpected kb_mtx")
+    rows.append(("kb_mtx", 0, 8, 0, 8))
+    return rows

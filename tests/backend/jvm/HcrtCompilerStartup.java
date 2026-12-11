@@ -5,7 +5,9 @@ import air.runtime.TaskContext;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -18,18 +20,30 @@ public final class HcrtCompilerStartup implements AutoCloseable {
     private final Map<Long, Site> symbols = new HashMap<>();
     private final Class<?> guest;
     private final DataHeap data;
-    private final long adam, cmp;
+    private final long adam, adamField, cmp;
+    private final Map<String,Long> liveGlobals;
+    private final List<GuestStrings.Source> sources = new ArrayList<>();
     private final GuestStrings.ModuleSource strings;
 
-    public HcrtCompilerStartup(Class<?> guest, long adam, GuestStrings stringScope) throws Exception {
+    public HcrtCompilerStartup(Class<?> guest, long adam, long adamField, GuestStrings stringScope,
+                               Map<String,Long> addresses, List<MemorySegment> blobs) throws Exception {
         if (ACTIVE.get() != null || TaskContext.load(0, 0xf0) != adam)
             throw new IllegalStateException("Boot compiler needs Adam's active task");
         this.guest = guest;
         this.adam = adam;
+        this.adamField = adamField;
+        this.liveGlobals = addresses;
         data = DataHeap.currentOwner();
         cmp = DataHeap.calloc((long)guest.getMethod("CmpBytes").invoke(null), 0);
         strings = stringScope.registerModule(guest);
-        ACTIVE.set(this);
+        try {
+            for (var blob : blobs) sources.add(stringScope.registerSource(blob));
+            ACTIVE.set(this);
+        } catch (RuntimeException | Error failure) {
+            for (var source : sources) source.close();
+            strings.close();
+            throw failure;
+        }
     }
 
     private static HcrtCompilerStartup current() {
@@ -99,10 +113,17 @@ public final class HcrtCompilerStartup implements AutoCloseable {
     /** Entry point of the original compiled startup thunk. */
     public static long loadDefines() throws Exception { current().guest.getMethod("CmpLoadDefines").invoke(null); return 0; }
     public static long fillTables() throws Exception { current().guest.getMethod("CmpFillTables").invoke(null); return 0; }
+    public static long initMisc() throws Exception { current().guest.getMethod("CMiscInit").invoke(null); return 0; }
     public static long cmp() { return current().cmp; }
+    public static long adamField() { return current().adamField; }
+    public static long internalTypes() {
+        Long address = current().liveGlobals.get("internal_types_table");
+        if (address == null) throw new IllegalStateException("Type table not initialized");
+        return address;
+    }
 
     public void verify(String[] records) throws Exception {
-        if (records.length != 2) throw new IllegalArgumentException("Expected 2 ordered compiler records");
+        if (records.length != 3) throw new IllegalArgumentException("Expected 3 ordered compiler records");
         var name = guest.getMethod("DefName", long.class);
         var digest = guest.getMethod("DefDigest", long.class);
         var link = guest.getMethod("DefLink", long.class);
@@ -124,7 +145,15 @@ public final class HcrtCompilerStartup implements AutoCloseable {
             System.out.printf("boot-def %s %016X%n",keyText,hash);
         }
         Class.forName(records[1]).getMethod("run").invoke(null);
-        System.out.printf("boot-cmp %016X%n",(long)guest.getMethod("CmpDigest").invoke(null));
+        long cmpDigest = (long)guest.getMethod("CmpDigest").invoke(null);
+        System.out.printf("boot-cmp %016X%n",cmpDigest);
+        Class.forName(records[2]).getMethod("run").invoke(null);
+        if ((long)guest.getMethod("CmpDigest").invoke(null) != cmpDigest)
+            throw new AssertionError("CMiscInit overwrote the earlier token maps");
+        long misc = (long)guest.getMethod("MiscDigest").invoke(null);
+        if (misc == 0 || (misc >= 0xBAD00000L && misc < 0xBAD01000L))
+            throw new AssertionError("Invalid compiler hash state: " + Long.toHexString(misc));
+        System.out.printf("boot-misc %016X%n", misc);
     }
 
     public void verifySite(long address) {
@@ -135,7 +164,9 @@ public final class HcrtCompilerStartup implements AutoCloseable {
 
     @Override public void close() {
         if (ACTIVE.get() != this) throw new IllegalStateException("Wrong compiler boot scope");
-        strings.close();
-        ACTIVE.remove();
+        try {
+            for (var source : sources) source.close();
+            strings.close();
+        } finally { ACTIVE.remove(); }
     }
 }

@@ -1,4 +1,5 @@
 import air.runtime.NativeMemory;
+import java.lang.foreign.MemorySegment;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,24 +15,36 @@ class HcrtLiteralStartup {
     private static final boolean LE = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN;
     private record Table(int bytes, int start) {}
     private record Write(String name, int at, int width, long bits, byte[] blob) {}
-    private record Blob(long base, byte[] guarded, int field) {}
-    interface BlobOwner { long blob(byte[] bytes, int align); }
+    private record Blob(MemorySegment segment, byte[] guarded, int field) {}
+    interface BlobOwner { MemorySegment blob(byte[] bytes); }
 
     interface Tail { void run() throws Exception; }
-    interface AtTask { void run(Tail rest) throws Exception; }
-    private static final String TASK = "#task-init";
+    record LiveStorage(Map<String,Long> addresses, List<MemorySegment> blobs) {
+        long address(String name) {
+            Long addr = addresses.get(name);
+            if (addr == null) throw new IllegalStateException("Boot table absent: " + name);
+            return addr;
+        }
+    }
+    interface AtTask { void run(Tail rest, java.util.function.Supplier<LiveStorage> storage, Tail afterCompiler) throws Exception; }
+    private static final String TASK = "#task-init", COMPILER = "#compiler-init";
     static void runTables(Path manifest, BlobOwner owner) throws Exception {
-        runTables(manifest, owner, Tail::run);
+        runTables(manifest, owner, (rest, storage, afterCompiler) -> { rest.run(); afterCompiler.run(); });
     }
     static void runTables(Path manifest, BlobOwner owner, AtTask task) throws Exception {
         Map<String,Table> tables = new HashMap<>();
         List<Write> writes = new ArrayList<>();
         int imageSize = PAD;
-        int split = -1;
+        int split = -1, compilerSplit = -1;
         for (String line : Files.readAllLines(manifest)) {
             if (line.equals(TASK)) {
                 if (split != -1) throw new IllegalArgumentException("Repeated task boundary");
                 split = writes.size();
+                continue;
+            }
+            if (line.equals(COMPILER)) {
+                if (split == -1 || compilerSplit != -1) throw new IllegalArgumentException("Invalid compiler boundary");
+                compilerSplit = writes.size();
                 continue;
             }
             String[] fields = line.split(" ", -1);
@@ -65,15 +78,22 @@ class HcrtLiteralStartup {
                 // runs inside setTask while Fs, both heaps and the original task live.
                 int boundary = split < 0 ? writes.size() : split;
                 runWrites(writes.subList(0, boundary), storage, cell, expected, owner, active);
-                boolean[] continued = {false};
+                int compilerBoundary = compilerSplit < 0 ? writes.size() : compilerSplit;
+                boolean[] continued = {false, false};
+                Map<String,Long> addresses = new HashMap<>();
+                tables.forEach((name, table) -> addresses.put(name, storage + table.start()));
                 task.run(() -> {
                     if (continued[0]) throw new AssertionError("Startup continuation ran twice");
                     continued[0] = true;
-                    runWrites(writes.subList(boundary, writes.size()), storage, cell, expected, owner, active);
+                    runWrites(writes.subList(boundary, compilerBoundary), storage, cell, expected, owner, active);
+                }, () -> new LiveStorage(Map.copyOf(addresses), active.stream().map(Blob::segment).toList()), () -> {
+                    if (!continued[0] || continued[1]) throw new AssertionError("Compiler continuation ran out of order");
+                    continued[1] = true;
+                    runWrites(writes.subList(compilerBoundary, writes.size()), storage, cell, expected, owner, active);
                 });
-                if (!continued[0]) throw new AssertionError("Startup continuation was skipped");
+                if (!continued[0] || !continued[1]) throw new AssertionError("Startup continuation was skipped");
                 for (Blob blob : active)
-                    if (NativeMemory.load(storage+blob.field(), 8) != blob.base()+PAD)
+                    if (NativeMemory.load(storage+blob.field(), 8) != blob.segment().address()+PAD)
                         throw new AssertionError("Lost a static pointer after installing Fs");
             } finally { NativeMemory.free(cell); }
         } finally { NativeMemory.free(storage); }
@@ -92,10 +112,10 @@ class HcrtLiteralStartup {
                 byte[] guarded = new byte[write.blob().length + 2 * PAD];
                 Arrays.fill(guarded, (byte) CANARY);
                 System.arraycopy(write.blob(), 0, guarded, PAD, write.blob().length);
-                long base = owner.blob(guarded, 1);
-                bits = base + PAD;
+                MemorySegment blob = owner.blob(guarded);
+                bits = blob.address() + PAD;
                 init.getMethod("run", long.class, long.class).invoke(null, cell, bits);
-                active.add(new Blob(base, guarded, write.at()));
+                active.add(new Blob(blob, guarded, write.at()));
             }
             for (int i = 0; i < write.width(); ++i) {
                 int shift = 8 * (LE ? i : write.width()-1-i);
@@ -109,7 +129,7 @@ class HcrtLiteralStartup {
             // every later initializer, through the actual stored global value.
             for (Blob blob : active) {
                 long pointer = NativeMemory.load(storage+blob.field(), 8);
-                if (pointer != blob.base()+PAD)
+                if (pointer != blob.segment().address()+PAD)
                     throw new AssertionError("Static data pointer did not survive its initializer");
                 for (int i = 0; i < blob.guarded().length; ++i)
                     if (NativeMemory.load(pointer-PAD+i, 1) != Byte.toUnsignedInt(blob.guarded()[i]))
@@ -130,7 +150,7 @@ class HcrtLiteralStartup {
     static void report(Path manifest, int extra) throws Exception {
         var lines = Files.readAllLines(manifest);
         long blobs = lines.stream().filter(s -> s.contains(" @")).count();
-        int n = (int)lines.stream().filter(s -> !s.equals(TASK)).count();
+        int n = (int)lines.stream().filter(s -> !s.equals(TASK) && !s.equals(COMPILER)).count();
         System.out.printf("JVM HCRT initializers: %d/%d; %d scalar literal stores and %d persistent blob pointers matched source%n",
                 14+n+extra, 14+n+extra, n-blobs, blobs);
     }

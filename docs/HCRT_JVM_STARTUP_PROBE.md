@@ -1,6 +1,6 @@
 # Probe real HCRT startup statements on the JVM
 
-This developer test can run the first **3,171 ordered IET_MAIN records** from
+This developer test can run the first **3,936 ordered IET_MAIN records** from
 the x64 HCRT, with shorter modes for the earlier milestones. It is not
 a JVM boot of Aiwnios. Native Aiwnios performs the two
 self-hosted HolyC compilations; a separate JVM runs the resulting startup
@@ -287,9 +287,9 @@ table using `DefineLstLoad`; it is not another static table write.
 
 ## Execute the first compiler initialization calls
 
-Add `--compiler-init` to the `--compiler-tables` run. The two original
+Add `--compiler-init` to the `--compiler-tables` run. The original
 nullary call thunks after the data tables now invoke the generated HolyC
-`CmpLoadDefines` and `CmpFillTables` while Adam is current, with his data
+`CmpLoadDefines`, `CmpFillTables`, and `CMiscInit` while Adam is current, with his data
 heap set as the default. `DefineLstLoad`, hashing, and bucket insertion
 are unchanged HolyC bodies. Fifteen definition names are looked up in
 Adam's live hash table; their string bytes and sub-index contents, and
@@ -302,8 +302,20 @@ receives a copied Java `long[]`, never a pointer into an expired frame.
 The debugger source links resolve to the genuine generating class, method
 and bytecode site; these virtual addresses are not native return PCs.
 This is not a full portable MStrPrint, native stack unwinder, or HolyC REPL.
-The next record, 3,172, calls `CMiscInit` to create the compiler's internal
-classes and keyword hash entries.
+Record 3,172 calls the original `CMiscInit`, which reads the same live
+packed type table that records 1,128–1,178 wrote. The generated HolyC
+`PrsClassNew`, `HashTableNew`, and `CmpAddKw` build and link the actual
+compiler hash table. The native oracle compares all 17 class descriptors
+and their pointer-depth variants, the raw-type aliases, and all 60 keyword
+names/tokens. Atomic bit set on a packed class uses CAS on the naturally
+aligned word containing the bit; the base field itself need not be aligned.
+
+The next 764 original scalar stores initialize the compiler static counter,
+the five keyboard/scan-code tables and the keyboard mutex. They run in
+the same static image, after CMiscInit, with the original task still live.
+The probe stops at record 3,937, `SetKBCallback(&KBCb)`. Both the native
+relocations and live AIR confirm that call edge. Boot needs an actual
+managed keyboard callback, not a discarded registration.
 
 ## Run the captured boot without Aiwnios's native library
 

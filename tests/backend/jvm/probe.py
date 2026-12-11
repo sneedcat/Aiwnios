@@ -217,12 +217,14 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
             (root/name).symlink_to(ROOT/name)
         wanted_tables = table_literals(strings) if tables else []
         task_records = 2 if strings else 0
-        from boot_tables import literals as compiler_data
+        from boot_tables import literals as compiler_data, keyboard_literals
         after_task = compiler_data(source, ARRAY, array_literals) if compiler_tables else []
-        if len(wanted_tables)+len(after_task)+len(PREFIX)+4+task_records+int(task_init) > 32768:
+        after_compiler = keyboard_literals(source) if compiler_init else []
+        if (len(wanted_tables)+len(after_task)+len(after_compiler)+len(PREFIX)
+                +4+task_records+int(task_init)+3 > 32768):
             raise ValueError("startup tables exceed the bounded capture request")
         baseline_limit = len(PREFIX)+4+len(wanted_tables)+task_records+int(task_init)+len(after_task)
-        baseline_limit += 2 if compiler_init else 0
+        baseline_limit += 3 + len(after_compiler) if compiler_init else 0
         bootstrap(binary, root, env)
         initial = inventory(root/"HCRT2.BIN", baseline_limit)
         validate(initial)
@@ -319,22 +321,25 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                         append_tables(initial[-1][count:count+len(after_task)], after_task)
                         count += len(after_task)
                         if compiler_init:
-                            records = initial[-1][count:count+2]
+                            records = initial[-1][count:count+3]
                             expected_calls = [(f"{entry:x}",name) for (entry,refs),name in
-                                              zip(records,("CmpLoadDefines","CmpFillTables"),strict=True)]
+                                              zip(records,("CmpLoadDefines","CmpFillTables","CMiscInit"),strict=True)]
                             if re.findall(r"^hcrt-jvm: boot-call (\w+) (\w+)$", log, re.M) != expected_calls:
                                 raise ValueError(f"Original compiler thunks not captured: {expected_calls}")
                             from compiler_start import prepare
                             native_compiler = prepare(binary, root, out, module_env)
                             boot_opts = ["-Dhcrt.compilerRecords="+",".join("HcrtInit"+rip for rip,name in expected_calls)]
-                            count += 2
+                            count += 3
+                            rows.append("#compiler-init\n")
+                            append_tables(initial[-1][count:count+len(after_compiler)], after_compiler)
+                            count += len(after_compiler)
                     next_entry, refs = initial[-1][count]
             elif ("sys_pos_pows_lets", 0, 11) not in refs:
                 raise ValueError(f"unexpected next startup record {count+1}: {refs!r}")
             manifest.write_text("".join(rows))
-            if compiler_tables:
+            if compiler_tables and not compiler_init:
                 boundary = re.findall(rf"^hcrt-jvm: unresolved-startup-call {next_entry:x} (\w+)$", log, re.M)
-                if boundary != (["CMiscInit"] if compiler_init else ["CmpLoadDefines"]):
+                if boundary != ["CmpLoadDefines"]:
                     raise ValueError(f"Unknown boundary after compiler tables: {count+1}, {boundary}")
             blob_rows = re.findall(r"^hcrt-jvm: static-data ([0-9a-f]+) ([0-9a-f]+)$", log, re.M)
             if len(blob_rows) != len(blobs) or dict(blob_rows) != blobs:
@@ -350,8 +355,10 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                 raise ValueError(f"AIR literal width or bits disagree with HolyC source: {errors[:8]}")
         got = re.findall(r"^hcrt-jvm: emitted ([^\r\n]+)$", log, re.M)
         if sorted(got) != sorted(expected) or "duplicate or unwritable" in log:
-            raise ValueError(f"missing, ambiguous or different capture; "
-                             f"build with -DAIWN_JVM_HCRT_PROBE=ON; got {got!r}")
+            missing = list((Counter(expected)-Counter(got)).elements())
+            extra = list((Counter(got)-Counter(expected)).elements())
+            raise ValueError(f"missing, ambiguous or different capture; build with -DAIWN_JVM_HCRT_PROBE=ON; "
+                             f"missing {missing[:8]}, unexpected {extra[:8]}")
         if capture_only:
             print("Captured AIR bytecode for all 14 records. No JVM execution requested.")
             return
@@ -408,7 +415,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                 print(started.stdout, end="")
                 jvm_task = re.findall(r"^task-(?:second|yield|spawn) [^\r\n]+$", started.stdout, re.M)
                 if compiler_init:
-                    states = re.findall(r"^boot-(?:def|cmp) [^\r\n]+$", started.stdout, re.M)
+                    states = re.findall(r"^boot-(?:def|cmp|misc) [^\r\n]+$", started.stdout, re.M)
                     if states != native_compiler:
                         raise ValueError(f"Native/JVM definition or token table mismatch: {states!r} != {native_compiler!r}")
                 if second_task and sorted(jvm_task) != sorted(native_task):
@@ -421,7 +428,10 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
             else:
                 subprocess.run([java, "-Xverify:all", "-cp", out, main, *args], check=True, timeout=45)
         if compiler_init:
-            print(f"Stopped before record {count+1} ({next_entry:#x}): {boundary[0]}() must install the internal classes and keywords.")
+            callbacks = re.findall(rf"^hcrt-jvm: unresolved-callback {next_entry:x} (\w+) (\w+)$", log, re.M)
+            if callbacks != [("SetKBCallback","KBCb")] or ("SetKBCallback",0,11) not in refs:
+                raise ValueError(f"Unknown boundary after keyboard tables at {next_entry:#x}: {refs!r}")
+            print(f"Stopped before record {count+1} ({next_entry:#x}): SetKBCallback(&KBCb) needs a live keyboard callback.")
         elif compiler_tables:
             print(f"Stopped before record {count+1} ({next_entry:#x}): {boundary[0]}() must install definitions in Adam's existing hash table.")
         elif task_init:

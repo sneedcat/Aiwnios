@@ -184,7 +184,13 @@ public final class PromptHost {
     }
 
     public static void parserError(long cc,long message) {
-        Session s=current();
+        Session s=ACTIVE.get();
+        if(s==null) {
+            // The one-file image shares parser bytecode with embedded modules,
+            // which report ordinary compile errors rather than terminal exceptions.
+            LoopHost.LexExcept(cc,message);
+            return;
+        }
         if(cc!=s.cc) throw new IllegalStateException("Compiler diagnostic from another task");
         throw new SourceFailure(message==0 ? "HolyC parser rejected source" : text(s,message).strip());
     }

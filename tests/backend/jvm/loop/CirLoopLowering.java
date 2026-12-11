@@ -89,6 +89,7 @@ final class CirLoopLowering {
         update.put((long)control.invokeExact(12L),ADD);
         update.put((long)control.invokeExact(13L),SUB);
         update.put((long)control.invokeExact(14L),SUB);
+        long postInc=(long)control.invokeExact(12L), postDec=(long)control.invokeExact(14L);
         var labels=new HashMap<Long,Integer>();
         var handlers=new HashMap<Long,Long>();
         var excluded=new BitSet();
@@ -182,16 +183,25 @@ final class CirLoopLowering {
                 value=convert(values,value,valueType,target.type());
                 if(target.memory()!=0) add(values,target.type()==F64?FSTORE:STORE,target.value(),value,target.memory());
                 else add(values,VSET,value,0,variable);
+                // The native terminal appends a RET to the top-level
+                // assignment CIR. Ordinary statements still discard it.
+                if(i<count && (long)node.invokeExact(cc,i+1,0L)==ret)
+                    expr.push(new Operand(value,target.type()));
             } else if(update.containsKey(op)) {
                 if(expr.size()!=1 || bits!=1)
                     throw new UnsupportedOperationException("Only a complete word increment/decrement is bound");
                 var target=expr.pop();
-                if(target.var()<0) throw new UnsupportedOperationException("CIR update needs a virtual variable");
+                if(target.var()<0 && target.memory()==0)
+                    throw new UnsupportedOperationException("CIR update needs an lvalue");
                 int old=load(values,target);
                 var mathOp=update.get(op);
                 int one=target.type()==F64 ? add(values,FIMM,0,0,Double.doubleToRawLongBits(1.0))
                                            : add(values,IMM,0,0,1);
-                add(values,VSET,add(values,target.type()==F64?floatOp(mathOp):mathOp,old,one,0),0,target.var());
+                int updated=add(values,target.type()==F64?floatOp(mathOp):mathOp,old,one,0);
+                if(target.memory()!=0) add(values,STORE,target.value(),updated,target.memory());
+                else add(values,VSET,updated,0,target.var());
+                if(i<count && (long)node.invokeExact(cc,i+1,0L)==ret)
+                    expr.push(new Operand(op==postInc || op==postDec ? old : updated,target.type()));
             } else if(op==call) {
                 int n=Math.toIntExact((long)detail.invokeExact(cc,i,6L));
                 if(n<0 || n>16 || expr.size()<n+1)

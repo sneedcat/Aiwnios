@@ -30,6 +30,7 @@ public final class PromptHost {
     public record SessionResult(int commands,int errors,Result last,int definitions) {}
 
     private record Definition(AirWordClass.Function prototype,MethodHandle handle) {}
+    private record Global(String name,long address) {}
 
     /** Only explicit source diagnostics take the guest compiler recovery path. */
     private static final class SourceFailure extends IllegalArgumentException {
@@ -41,13 +42,15 @@ public final class PromptHost {
         final Class<?> guest,lexer;
         final ProgramLinker program;
         final ProgramLinker.Publication platform;
-        final long bitmap;
+        final long bitmap,durableHeap;
         final MethodHandle prompt,stop,node,opcode,control,detail,count,valid,answer;
         final LinkedHashMap<String,Definition> definitions=new LinkedHashMap<>();
+        final LinkedHashMap<String,Global> globals=new LinkedHashMap<>();
+        Global pendingGlobal;
         long cc,token;
         int reads,compiled,errors;
         final boolean continuous;
-        boolean eof;
+        boolean eof,guestFailure;
         String diagnostic;
         Result last;
         DataHeap.Scope compilerScope;
@@ -55,9 +58,10 @@ public final class PromptHost {
         ProgramLinker.Publication pending;
 
         Session(DataHeap heap,Class<?> guest,Class<?> lexer,ProgramLinker program,
-                ProgramLinker.Publication platform,long bitmap,boolean continuous) throws ReflectiveOperationException {
+                ProgramLinker.Publication platform,long bitmap,long durableHeap,boolean continuous) throws ReflectiveOperationException {
             this.heap=heap; this.guest=guest; this.lexer=lexer; this.program=program; this.platform=platform; this.bitmap=bitmap;
             this.continuous=continuous;
+            this.durableHeap=durableHeap;
             prompt=method(guest,"CmdLinePmt",long.class,0);
             stop=method(guest,"PromptStop",void.class,1);
             node=method(guest,"ExpressionNode",long.class,3);
@@ -214,9 +218,19 @@ public final class PromptHost {
         Session s=current();
         String name=text(s,nameAddress);
         if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
-        if(s.definitions.containsKey(name)) throw new SourceFailure("Prompt symbol already defined");
+        if(s.definitions.containsKey(name) || s.globals.containsKey(name))
+            throw new SourceFailure("Prompt symbol already defined");
         if(s.definitions.size()>=24) throw new SourceFailure("Too many functions in the terminal scope");
         return s.definitions.size()+1L;
+    }
+
+    private static void bindSymbol(Session s,MethodHandle bind,String label,long slot,long argc,long shape) throws Throwable {
+        byte[] utf8=(label+'\0').getBytes(StandardCharsets.UTF_8);
+        long name=DataHeap.calloc(utf8.length,0);
+        try {
+            MemorySegment.copy(MemorySegment.ofArray(utf8),0,s.heap.allocation(name),0,utf8.length);
+            bind.invokeExact(s.cc,name,slot,argc,shape);
+        } finally { DataHeap.free(name); }
     }
 
     private static void bindDefinitions(Session s) throws Throwable {
@@ -226,13 +240,44 @@ public final class PromptHost {
             var f=definition.prototype();
             long mask=f.result()==AirWordClass.Type.F64 ? 1L<<16 : 0;
             for(int i=0;i<f.argc();i++) if(f.arguments().get(i)==AirWordClass.Type.F64) mask|=1L<<i;
-            byte[] utf8=(f.name()+'\0').getBytes(StandardCharsets.UTF_8);
-            long name=DataHeap.calloc(utf8.length,0);
-            try {
-                MemorySegment.copy(MemorySegment.ofArray(utf8),0,s.heap.allocation(name),0,utf8.length);
-                bind.invokeExact(s.cc,name,slot++,(long)f.argc(),mask);
-            } finally { DataHeap.free(name); }
+            bindSymbol(s,bind,f.name(),slot++,f.argc(),mask);
         }
+        for(var global:s.globals.values())
+            bindSymbol(s,bind,global.name(),global.address(),-1,0);
+    }
+
+    public static long allocateGlobal(long nameAddress) {
+        Session s=current();
+        if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
+        if(s.pendingGlobal!=null) throw new IllegalStateException("Another prompt global is being initialized");
+        String name=text(s,nameAddress);
+        if(s.definitions.containsKey(name) || s.globals.containsKey(name))
+            throw new SourceFailure("Prompt symbol already defined");
+        if(s.globals.size()>=256) throw new SourceFailure("Too many globals in the terminal scope");
+        long address=DataHeap.calloc(8,s.durableHeap);
+        s.pendingGlobal=new Global(name,address);
+        return address;
+    }
+
+    public static void installGlobal(long cc,long initialized) throws Throwable {
+        Session s=current();
+        if(s.cc!=cc || s.pendingGlobal==null) throw new IllegalStateException("Missing prompt global initializer");
+        var global=s.pendingGlobal;
+        if(initialized!=0) {
+            long count=(long)s.count.invokeExact(cc);
+            if((long)s.valid.invokeExact(cc,count)==0) throw new IllegalStateException("Invalid global initializer CIR");
+            AirWordClass.Function body;
+            try {
+                body=CirLoopLowering.lower("$PromptInitializer",0,List.of(),List.of(),AirWordClass.Type.I64,
+                    cc,count,s.opcode,s.node,s.control,s.detail,0);
+            } catch(UnsupportedOperationException rejected) {
+                throw new SourceFailure(rejected.getMessage());
+            }
+            long bits=(long)emit(s,body).invokeExact();
+            s.heap.allocation(global.address()).set(LONG,0,bits);
+        }
+        s.globals.put(global.name(),global);
+        s.pendingGlobal=null;
     }
 
     /** Package prior declarations as existing typed AIR imports. This class
@@ -320,6 +365,10 @@ public final class PromptHost {
 
     private static void retireCompiler(Session s) {
         s.release();
+        if(s.pendingGlobal!=null) {
+            DataHeap.free(s.pendingGlobal.address());
+            s.pendingGlobal=null;
+        }
         LoopHost.clearCompiler();
         try {
             if(s.compilerScope!=null) s.compilerScope.close();
@@ -347,6 +396,15 @@ public final class PromptHost {
             method(s.guest,"PromptCatch",void.class,0).invokeExact();
             if((long)s.answer.invokeExact(8L)==0) throw rejected; // native EndCatch contract
             return s.eof ? 0 : 1;
+        } catch(GuestExceptions.Thrown rejected) {
+            // Generated HolyC already populated Fs->except_ch. Keep the
+            // original guest catch path, but do not label it a compiler error.
+            s.diagnostic=rejected.getMessage();
+            s.guestFailure=true;
+            s.errors++;
+            method(s.guest,"PromptCatch",void.class,0).invokeExact();
+            if((long)s.answer.invokeExact(8L)==0) throw rejected;
+            return s.eof ? 0 : 1;
         } finally {
             // Recover abandoned compiler/context allocations on both a guest
             // throw and any unexpected host failure, before leaving this task.
@@ -363,8 +421,9 @@ public final class PromptHost {
     public static void putExcept(long catchIt) throws Throwable {
         Session s=current();
         if(s.diagnostic==null) throw new IllegalStateException("Unexpected prompt exception");
-        output(s,"Compiler: "+s.diagnostic+"\n");
+        output(s,(s.guestFailure ? "" : "Compiler: ")+s.diagnostic+"\n");
         s.diagnostic=null;
+        s.guestFailure=false;
         method(s.guest,"PromptCatchExcept",void.class,1).invokeExact(catchIt);
     }
 
@@ -462,7 +521,7 @@ public final class PromptHost {
                     if(bits.length!=64) throw new IllegalStateException("Invalid prompt whitespace bitmap");
                     MemorySegment.copy(MemorySegment.ofArray(bits),0,data.allocation(bitmap),0,bits.length);
                 }
-                var session=new Session(data,guest,lexer,program,platform,bitmap,continuous);
+                var session=new Session(data,guest,lexer,program,platform,bitmap,heap,continuous);
                 if(ACTIVE.get()!=null) throw new IllegalStateException("Prompt context is already active");
                 ACTIVE.set(session);
                 try {
@@ -471,9 +530,9 @@ public final class PromptHost {
                         if(initial==0) throw new IllegalStateException("UserTaskCont requires its initialized task compiler queue");
                         method(guest,"UserTaskCont",void.class,0).invokeExact();
                         if(!session.eof || session.cc!=0 || session.pending!=null ||
-                           initial!=(long)session.answer.invokeExact(7L))
+                           session.pendingGlobal!=null || initial!=(long)session.answer.invokeExact(7L))
                             throw new IllegalStateException("UserTaskCont did not restore its runtime scopes");
-                        return new SessionResult(session.compiled,session.errors,session.last,session.definitions.size());
+                        return new SessionResult(session.compiled,session.errors,session.last,session.definitions.size()+session.globals.size());
                     }
                     session.cc=LoopHost.initialize(lexer,guest,data,new byte[0]);
                     method(guest,"PromptStart",void.class,1).invokeExact(session.cc);

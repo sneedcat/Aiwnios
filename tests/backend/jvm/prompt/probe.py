@@ -86,12 +86,30 @@ def definitions(binary,native,env,argv,options):
         ('I64 Draft(I64 n){return n + ;}','error'), (draft,None),
         ('Draft(20);',22), (square,'error'), ('Both(13);',179),
     ]
+    persistent_cases(binary,native,env,argv,options,'prompt-functions',cases,b'session 5 3 179\ndefinitions 4')
+
+
+def globals_cases(binary,native,env,argv,options):
+    cases=[
+        ('I64 Saved=13+29;',None), ('Saved;',42), ('Saved+=9;',51),
+        ('++Saved;',52), ('Saved++;',52), ('Saved--;',53), ('1 + ;','error'),
+        ('Saved;',52), ('I64 B=Saved*3;',None), ('B;',156),
+        ('I64 ReadSaved(I64 n){return B+Saved+n;}',None), ('ReadSaved(5);',213),
+        ('I64 RaiseAt(I64 n){if(n==0) throw(666);return n;}',None),
+        ('I64 Retry=RaiseAt(0);','throw'), ('I64 Retry=RaiseAt(8);',None), ('Saved+Retry;',60),
+        ('I64 Broken=1 + ;','error'), ('I64 Broken=2;',None), ('Broken;',2),
+        ('I64 Saved=0;','error'), ('Saved;',52), ('I64 Bare;',None), ('Bare;',0),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-globals',cases,b'session 12 4 0\ndefinitions 7')
+
+
+def persistent_cases(binary,native,env,argv,options,kind,cases,summary):
     script=[]
     for source,want in cases:
         if want is None: script.append(f'ExePutS2("{source}");\n')
         elif isinstance(want,int): script.append(f'"declaration %d\\n",ExePutS2("{source}");\n')
-    (native/'PromptDefinitions.HC').write_text(''.join(script)+'ExitAiwnios(0);\n')
-    oracle=subprocess.run([binary,'-F','-dc','PromptDefinitions.HC'],cwd=native,env=env,
+    (native/(kind+".HC")).write_text(''.join(script)+'ExitAiwnios(0);\n')
+    oracle=subprocess.run([binary,'-F','-dc',kind+'.HC'],cwd=native,env=env,
         stdin=subprocess.DEVNULL,capture_output=True,check=True,timeout=30)
     native_answers=[int(line.split()[1]) for line in oracle.stdout.splitlines() if line.startswith(b'declaration ')]
     if native_answers!=[want for _,want in cases if isinstance(want,int)]:
@@ -104,15 +122,16 @@ def definitions(binary,native,env,argv,options):
                 jvm.stdin.flush()
                 got=read_prompt(jvm)
                 if (want is None and got!=b'>') or (want=='error' and not got.startswith(b'Compiler: ')) or (
+                    want=='throw' and got!=b'HolyC throw (0x29a)\n>') or (
                     isinstance(want,int) and not got.endswith(f'={want}\n>'.encode())):
                     raise ValueError(f'Persistent declaration failed at {source!r}: {got!r} vs {want!r}')
             out,err=jvm.communicate(timeout=10)
         except BaseException:
             jvm.kill()
             raise
-        if jvm.returncode or out.strip()!=b'session 5 3 179\ndefinitions 4':
+        if jvm.returncode or out.strip()!=summary:
             raise ValueError(f'Terminal scope was not cleaned: {out!r}, {err!r}')
-    print(f'{len(native_answers)} persistent prompt function results matched native, including calls across lines and errors.')
+    print(f'{len(native_answers)} persistent {kind} results matched native, including later lines and recovery.')
 
 
 def options_for_run(options):
@@ -186,6 +205,7 @@ def run(binary,boot,jdk,air,out):
     print(f'{len(expected)} live JVM prompt submissions matched native ExePutS2 and updated Fs answer state.')
     continuous(argv,options,source,expected)
     definitions(binary,native,env,argv,options)
+    globals_cases(binary,native,env,argv,options)
 
 
 if __name__=='__main__':

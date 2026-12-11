@@ -167,8 +167,18 @@ def build(work,binary,boot,jdk,prompt=False):
         if parser.count(original)!=1:
             raise ValueError(f'plain-expression profile needs updating: {original!r}')
         parser=parser.replace(original,stub)
+    if extension:
+        # Keep the real global lvalue lowering, marking only the resolved
+        # address from a guest symbol bound to the session's checked heap.
+        parser=replace_one(parser,b"""cc->hash_entry(CHashGlblVar*)->data_addr,
+		      cmp.internal_types[RT_I64-RT_I0],
+		      );""",b"""cc->hash_entry(CHashGlblVar*)->data_addr,
+		      cmp.internal_types[RT_I64-RT_I0],
+		      );
+                rpn->length=JVM_GLOBAL_LITERAL;""")
     guest=work/'LoopCompiler.HC'
     guest.write_bytes(b'\n'.join([
+        b'#define JVM_GLOBAL_LITERAL 0x474C4F42\n'
         b'extern CPrsStk *prs_stk_free;\nextern I64 aiwn_static_cnt;'
         b'\nextern U0 AiwnAddrImportFinish(CCmpCtrl *cc,CIRNode *n);',
         chunk(header,b'class CIntermediateStruct',b'extern CHashClass *PrsClassNew('),

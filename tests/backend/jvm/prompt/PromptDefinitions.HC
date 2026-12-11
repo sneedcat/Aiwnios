@@ -2,9 +2,22 @@
 // HolyC hash table. This never borrows a previous context's allocations.
 U0 PromptBindSymbol(CCmpCtrl *cc,U8 *name,I64 slot,I64 nargs,I64 floats)
 {
-  CHashFun *fn=PrsFunNew;
+  CHashFun *fn;
+  CHashGlblVar *global;
   CMemberLst *arg;
   I64 n;
+  if(nargs<0) {
+    global=CAlloc(sizeof(CHashGlblVar));
+    global->str=StrNew(name);
+    global->size=8;
+    global->type=HTT_GLBL_VAR;
+    global->var_class=cmp.internal_types[RT_I64-RT_I0];
+    global->dim.total_cnt=1;
+    global->data_addr=slot;
+    HashAdd(global,cc->htc.glbl_hash_table);
+    return;
+  }
+  fn=PrsFunNew;
   fn->str=StrNew(name);
   fn->exe_addr=slot;
   fn->return_class=cmp.internal_types[RT_I64-RT_I0];
@@ -31,6 +44,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
   CHashFun *fn;
   CMemberLst *arg;
   I64 i,slot,level=cc->stmt_lvl;
+  Bool initialized;
   decl->klass=saved_tmpc;
   decl->mode=saved_mode;
   type=PrsType(cc,&decl->klass,&decl->mode,NULL,&decl->name,
@@ -39,12 +53,33 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
   if(!name || decl->fun_ptr || decl->symbol || decl->dim.next ||
      (saved_mode&255)!=PRS0_NULL || fsp_flags ||
      (type!=cmp.internal_types[RT_I64-RT_I0] && type!=cmp.internal_types[RT_F64-RT_I0]))
-    LexExcept(cc,"Only new scalar functions are supported by this prompt");
+    LexExcept(cc,"Only new scalar declarations are supported by this prompt");
   if(HashFind(name,cc->htc.glbl_hash_table,HTG_TYPE_MASK))
     LexExcept(cc,"Prompt symbol already defined");
   Free(decl);
-  if(cc->token!='(')
-    LexExcept(cc,"Expected a function definition at the prompt");
+  if(cc->token!='(') {
+    if(type!=cmp.internal_types[RT_I64-RT_I0])
+      LexExcept(cc,"Only I64 global storage is supported by this prompt");
+    slot=PromptAllocateGlobal(name);
+    PromptBindSymbol(cc,name,slot,-1,0);
+    initialized=cc->token=='=';
+    if(initialized) {
+      COCPush(cc);
+      COCInit(cc);
+      Lex(cc);
+      if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
+        LexExcept(cc,"Expected a scalar initializer");
+      RPNAddNew(cc,IC_RET,0,type,FALSE);
+    }
+    if(cc->token!=';') LexExcept(cc,"Missing ';' after the prompt global");
+    PromptInstallGlobal(cc,initialized);
+    if(initialized) {
+      COCPop(cc);
+      CirOrderRebuild(cc,cc->coc.coc_ir_head);
+    }
+    PrsStmtNext(cc,CMPF_PMT_BOUNDARY);
+    return;
+  }
   slot=PromptFunctionSlot(name);
   fn=PrsFunJoin(cc,type,name,0);
   if(fn->arg_cnt>16 || cc->token!='{')

@@ -208,6 +208,7 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
     // IC_DEREF and repeats the offset in ic_data solely as metadata.
     if(!CirArg1Cls(cc,node) || !CirArg1Cls(cc,node)->ptr_stars_cnt)
       if(!cc->ir->node[node->arg1]->ic_dim &&
+         cc->ir->node[node->arg1]->length!=JVM_GLOBAL_LITERAL &&
          cc->ir->node[node->arg1]->length!=CIR_ADDR_FIELD &&
          cc->ir->node[node->arg1]->length!=CIR_ADDR_SCALE) return 0;
     if(node->ic_class && node->ic_class->ptr_stars_cnt==1) return 8;

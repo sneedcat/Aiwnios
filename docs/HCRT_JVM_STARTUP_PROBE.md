@@ -476,16 +476,18 @@ original `TaskInit` and guest task queues. It runs the startup body used by
 `WinMgrTask` and the same frame routine used by `WinMgrSleep`, checks that
 the child owns the drawing state and presents the same original frame,
 then reaps it. The bounded headless run does not enter the desktop event
-loop. Neither mode starts the outer `WinMgrTask` menu and window-control
-loop, DolDoc applications, multicore, screen recording or nonempty ODE
-services. The fixture fails if it reaches an unbound service rather than
-substituting a Java implementation for guest graphics.
+loop. The live view runs the original outer `WinMgrTaskLoop`. Its sample
+has no attached menu or DolDoc, and the checkpoint does not verify active
+menus, document layout, or closing a guest task from its window border.
+Multicore, screen recording and nonempty ODE services are also unbound.
+The fixture reports unbound services rather than substituting a Java
+implementation for guest graphics.
 
 Use `java --illegal-native-access=deny -Xverify:all -jar AiwniosGraphics.jar
 --guest-desktop` to open a plain Java framebuffer view of the scheduled HolyC
-window manager's sample. The scheduled guest redraws and yields through
-`WinMgrSleep`, collecting keyboard and pointer input through the original
-`KbdMsgsQue` and `WinQueIPMsgs` paths. The original guest `TaskMsg` delivers
+window manager's sample. The scheduled guest runs the persistent manager
+loop, redraws and yields through `WinMgrSleep`, and collects keyboard and
+pointer input through the original `KbdMsgsQue` and `WinQueIPMsgs` paths. The original guest `TaskMsg` delivers
 both to the focused Adam task. Press Ctrl+Alt+F to see the original guest
 font change; close the window to reap the manager. There is no Java
 terminal toolbar in this view.

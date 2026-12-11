@@ -8,6 +8,7 @@ I64 GraphicsBytes(I64 field) {
   case 5: return sizeof(CMsStateGlbls);
   case 6: return sizeof(CD3I64);
   case 7: return sizeof(CMusicGlbls);
+  case 8: return sizeof(CAutoCompleteGlbls);
   }
   return 0;
 }

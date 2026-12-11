@@ -464,7 +464,7 @@ U0 WinMgrStart()
   WinZBufUpdate;
 }
 
-U0 WinMgrTask(I64)
+U0 WinMgrTaskLoop()
 {
   CTask *task=Fs;
   CDoc *doc;
@@ -473,7 +473,6 @@ U0 WinMgrTask(I64)
 	my_ms_z=0,left,top;
   Bool has_border;
   CCtrl *c;
-  WinMgrStart;
   while (TRUE) {
     try {
 wmt_start:
@@ -893,6 +892,12 @@ wmt_start:
       task=Fs;
     }
   }
+}
+
+U0 WinMgrTask(I64)
+{
+  WinMgrStart;
+  WinMgrTaskLoop;
 }
 
 public F64 SetFPS(F64 target) {

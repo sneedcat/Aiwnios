@@ -29,7 +29,8 @@ public final class HcrtGraphics implements AutoCloseable {
     private final Class<?> guest=Class.forName("HcrtCompiledGraphics");
     private final DataHeap heap=DataHeap.currentOwner();
     private final MemorySegment gr,winmgr,stdPalette,currentPalette,manager,drawTask,ode,setPalette;
-    private final MemorySegment oldMouse,clickOrigin,music;
+    private final MemorySegment oldMouse,clickOrigin,music,autoComplete,menuEntry;
+    private GuestWindow desktop;
     private final List<NativeCalls.Registration> registrations=new ArrayList<>();
     private final long cpuBytes, taskBytes;
     private final long adam=HcrtCompilerStartup.adamField();
@@ -53,6 +54,8 @@ public final class HcrtGraphics implements AutoCloseable {
             oldMouse=arena.allocate((long)bytes.invoke(null,5L),8);
             clickOrigin=arena.allocate((long)bytes.invoke(null,6L),8);
             music=arena.allocate((long)bytes.invoke(null,7L),8);
+            autoComplete=arena.allocate((long)bytes.invoke(null,8L),8);
+            menuEntry=arena.allocate(Long.BYTES,Long.BYTES);
             if (cpuBytes!=64L*272) throw new IllegalStateException("Unexpected HolyC CPU ABI");
             register("PaletteSetStd",0);
             register("DCTransform",4);
@@ -246,11 +249,16 @@ public final class HcrtGraphics implements AutoCloseable {
                         check.hash=graphics.frame(environment.display());
                         check.frames++;
                         if (window!=null) {
-                            var sleep=graphics.guest.getMethod("WinMgrSleep",long.class);
-                            while (!window.closeRequested()) {
-                                graphics.invoke("GraphicsWriteSample");
-                                sleep.invoke(null,0L);
-                                check.frames++;
+                            long startFrame=environment.display().frameNumber();
+                            graphics.desktop=window;
+                            try {
+                                graphics.invoke("WinMgrTaskLoop");
+                                throw new IllegalStateException("Original WinMgrTaskLoop returned unexpectedly");
+                            } catch (java.lang.reflect.InvocationTargetException failure) {
+                                if (!(failure.getCause() instanceof DesktopClosed)) throw failure;
+                            } finally {
+                                graphics.desktop=null;
+                                check.frames+=Math.toIntExact(environment.display().frameNumber()-startFrame);
                             }
                         }
                     } finally {
@@ -267,7 +275,7 @@ public final class HcrtGraphics implements AutoCloseable {
 
     // Only graphics-owned storage and scoped DataHeap blocks can enter these host APIs.
     private MemorySegment span(long address) {
-        for (MemorySegment s : new MemorySegment[]{gr,winmgr,stdPalette,currentPalette,manager,drawTask,ode,setPalette,oldMouse,clickOrigin,music}) {
+        for (MemorySegment s : new MemorySegment[]{gr,winmgr,stdPalette,currentPalette,manager,drawTask,ode,setPalette,oldMouse,clickOrigin,music,autoComplete,menuEntry}) {
             long off=address-s.address();
             if (Long.compareUnsigned(off,s.byteSize())<0) return s.asSlice(off);
         }
@@ -297,6 +305,8 @@ public final class HcrtGraphics implements AutoCloseable {
     public static long oldMouse() { return active().oldMouse.address(); }
     public static long clickOrigin() { return active().clickOrigin.address(); }
     public static long music() { return active().music.address(); }
+    public static long autoComplete() { return active().autoComplete.address(); }
+    public static long menuEntry() { return active().menuEntry.address(); }
     public static long stdPalette() { return active().stdPalette.address(); }
     public static long currentPalette() { return active().currentPalette.address(); }
     public static long manager() { return active().manager.address(); }
@@ -371,6 +381,23 @@ public final class HcrtGraphics implements AutoCloseable {
     public static long unsupportedCommand(long source) {
         throw new UnsupportedOperationException("Guest job string compilation has no graphics binding");
     }
+    private static final class DesktopClosed extends RuntimeException {
+        DesktopClosed() { super(null,null,false,false); }
+    }
+
+    public static void desktopPoll() {
+        var desktop=active().desktop;
+        if (desktop!=null && desktop.closeRequested()) throw new DesktopClosed();
+    }
+
+    public static long strLen(long address) { return active().cString(address).length; }
+    public static long unsupportedKill(long task,long wait,long breakOnly) {
+        throw new UnsupportedOperationException("Closing a guest window task is not yet bound");
+    }
+    public static long unsupportedRecalc(long document,long flags) {
+        throw new UnsupportedOperationException("DolDoc cursor layout is not loaded");
+    }
+
     public static void unsupportedMedia() {
         throw new UnsupportedOperationException("Guest screen recording and song playback are not loaded");
     }

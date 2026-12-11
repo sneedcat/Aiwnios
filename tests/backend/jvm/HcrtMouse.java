@@ -15,13 +15,15 @@ public final class HcrtMouse implements AutoCloseable {
     private final Class<?> guest = Class.forName("HcrtCompiledMouse");
     private final MemorySegment state, last, grid, hardware, hardwareLast;
     private final long mutex;
+    private final GuestDisplay display;
     private final NativeCalls.Registration target;
     private long registered;
     private boolean ready;
 
-    public HcrtMouse(long mutex) throws Exception {
+    public HcrtMouse(long mutex,GuestDisplay display) throws Exception {
         if (ACTIVE.get() != null || mutex == 0) throw new IllegalStateException("Expected live mouse globals");
         this.mutex = mutex;
+        this.display = display;
         try {
             var size = guest.getMethod("MouseSize",long.class);
             long soft = (long)size.invoke(null,0L), hard = (long)size.invoke(null,1L);
@@ -103,34 +105,14 @@ public final class HcrtMouse implements AutoCloseable {
         if (m.registered != 0 || token != m.target.handle())
             throw new IllegalStateException("Expected one live generated HMSSet4 registration");
         m.registered = token;
+        GuestDisplay.setMouseCallback(token);
         return 0;
     }
 
     private void emit(long[] args) {
         if (!ready || registered == 0) throw new IllegalStateException("Guest mouse is not initialized");
-        NativeCalls.invokeManaged(registered,args,SIGNATURE);
-    }
-
-    /** Browser/Wasm SDL mouse adapter from c/windows.c:MSCallback. */
-    private static final class SdlMouse {
-        private long x,y,z,buttons;
-        private static long scale(long pos,long origin,long extent,long logical) {
-            if (pos < origin) return 0;
-            if (pos >= origin+extent) return logical-1;
-            return (long)((pos-origin)*(double)logical/extent);
-        }
-        long[] event(long[] e,long vx,long vy,long w,long h) {
-            boolean relative = e[7]!=0;
-            switch ((int)e[0]) {
-                case 0 -> { x=e[1]; y=e[2]; }
-                case 1 -> { x=e[1]; y=e[2]; buttons |= e[3]==1 ? 2 : 1; }
-                case 2 -> { x=e[1]; y=e[2]; buttons &= ~(e[3]==1 ? 2 : 1); }
-                case 3 -> z -= e[4];
-                default -> throw new IllegalArgumentException("Invalid SDL mouse event");
-            }
-            if (relative) return new long[]{320+(e[0]==0?e[5]:0),240+(e[0]==0?e[6]:0),z,buttons};
-            return new long[]{scale(x,vx,w,640),scale(y,vy,h,480),z,buttons};
-        }
+        if (!display.postMouse(args[0],args[1],args[2],args[3]) || display.drainInput(1)!=1)
+            throw new IllegalStateException("Mouse event was not delivered to the guest");
     }
 
     private static final long[][] SDL_EVENTS = {
@@ -150,11 +132,17 @@ public final class HcrtMouse implements AutoCloseable {
             guest.getMethod("MsInit2").invoke(null);
             guest.getMethod("MsInit").invoke(null);
             ready = true;
-            var adapter = new SdlMouse();
+            var adapter = new GuestDisplay.MouseTransport();
+            var view = new GuestDisplay.Viewport(8,16,1280,960);
             for (long[] event : SDL_EVENTS) {
-                var args = adapter.event(event,8,16,1280,960);
+                var action=GuestDisplay.MouseAction.values()[(int)event[0]];
+                var source=new GuestDisplay.MouseEvent(action,(int)event[1],(int)event[2],
+                        event[3]==1,(int)event[4],(int)event[5],(int)event[6]);
+                var args=adapter.translate(source,view,event[7]!=0);
                 System.out.printf("boot-mouse-sdl %d %d %d %d%n",args[0],args[1],args[2],args[3]);
-                emit(args);
+                GuestDisplay.setCaptureMouse(event[7]);
+                if (!display.postMouse(source,view) || display.drainInput(1)!=1)
+                    throw new IllegalStateException("SDL-style mouse event was not delivered");
                 if ((long)read.invoke(null,14L) != 0) throw new AssertionError("Mouse lock not released");
                 var output = new StringBuilder("boot-mouse");
                 for (long i=0;i<17;i++) output.append(' ').append((long)read.invoke(null,i));
@@ -166,6 +154,7 @@ public final class HcrtMouse implements AutoCloseable {
     @Override public void close() {
         if (ACTIVE.get() != this) throw new IllegalStateException("Wrong mouse scope");
         try {
+            GuestDisplay.setMouseCallback(0);
             target.close();
             arena.close();
         } finally { ACTIVE.remove(); }

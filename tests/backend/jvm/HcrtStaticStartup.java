@@ -66,11 +66,13 @@ class HcrtStaticStartup {
                         if (startup != null) startup.verify(compiler.split(","));
                         afterCompiler.run();
                         String keyRecord = System.getProperty("hcrt.keyboardRecord");
-                        try (var keyboard = keyRecord == null ? null : new HcrtKeyboard(task, counts, globals.addresses())) {
+                        try (var display = keyRecord == null ? null : runtime.createDisplay();
+                             var displayScope = display == null ? null : display.enter();
+                             var keyboard = keyRecord == null ? null : new HcrtKeyboard(task,counts,globals.addresses(),display)) {
                             if (keyboard != null) keyboard.install(keyRecord);
                             afterKeyboard.run();
                             String mouseRecord = System.getProperty("hcrt.mouseRecord");
-                            try (var mouse = mouseRecord == null ? null : new HcrtMouse(globals.address("ms_mtx"))) {
+                            try (var mouse = mouseRecord == null ? null : new HcrtMouse(globals.address("ms_mtx"),display)) {
                                 if (mouse != null) mouse.install(mouseRecord);
                                 afterMouse.run();
                                 if (keyboard != null) keyboard.exercise();

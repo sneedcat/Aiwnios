@@ -1,12 +1,14 @@
 package aiwnios.runtime;
 
 import air.runtime.ModuleBlobs;
+import air.runtime.NativeMemory;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -25,7 +27,7 @@ import java.util.function.LongSupplier;
 /**
  * JVM host bindings for Aiwnios's Wasm-style filesystem, terminal and clocks.
  * Mounts are explicit trusted host directories. Guest strings and I/O buffers
- * must be in a registered guest allocation, or a registered immutable module.
+ * must be in a live guest allocation or frame, or a registered immutable module.
  */
 public final class GuestHostIO implements AutoCloseable {
     private static final long FILE_LIMIT = 64L << 20;
@@ -149,13 +151,32 @@ public final class GuestHostIO implements AutoCloseable {
         return task;
     }
 
-    private static MemorySegment buffer(Task task, long ptr, long size) {
-        if (size < 0 || size > FILE_LIMIT) throw new IllegalArgumentException("Guest I/O size out of range");
-        if (size == 0) return MemorySegment.NULL;
-        var segment = task.heap.allocationTail(ptr);
-        if (segment == null || segment.byteSize() < size)
-            throw new IndexOutOfBoundsException("Guest I/O buffer outside its allocation");
-        return segment.asSlice(0, size);
+    private record GuestBuffer(MemorySegment segment,long frame,int capacity) {
+        ByteBuffer forRead() {
+            if(capacity==0) return ByteBuffer.allocate(0);
+            return segment!=null ? segment.asByteBuffer() : ByteBuffer.wrap(NativeMemory.readFrame(frame,capacity));
+        }
+        ByteBuffer forWrite() {
+            return segment!=null ? segment.asByteBuffer() : ByteBuffer.allocate(capacity);
+        }
+        void finishWrite(ByteBuffer bytes) {
+            if(segment==null && bytes.position()!=0) NativeMemory.writeFrame(frame,bytes.array(),bytes.position());
+        }
+        void setLong(long value) {
+            if(segment!=null) segment.set(LONG,0,value);
+            else NativeMemory.writeFrame(frame,ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(value).array(),8);
+        }
+    }
+
+    private static GuestBuffer buffer(Task task,long ptr,long size) {
+        if(size<0 || size>FILE_LIMIT) throw new IllegalArgumentException("Guest I/O size out of range");
+        if(size==0) return new GuestBuffer(null,0,0);
+        var segment=task.heap.allocationTail(ptr);
+        if(segment!=null && segment.byteSize()>=size)
+            return new GuestBuffer(segment.asSlice(0,size),0,(int)size);
+        if(segment==null && NativeMemory.frameBytesRemaining(ptr)>=size)
+            return new GuestBuffer(null,ptr,(int)size);
+        throw new IndexOutOfBoundsException("Guest I/O buffer outside its allocation or live frame");
     }
 
     private static byte[] cString(Task task, long ptr) {
@@ -165,6 +186,8 @@ public final class GuestHostIO implements AutoCloseable {
             for (long i = 0; i < length; i++)
                 if (segment.get(ValueLayout.JAVA_BYTE, i)==0)
                     return segment.asSlice(0, i).toArray(ValueLayout.JAVA_BYTE);
+        } else if (NativeMemory.frameBytesRemaining(ptr)>0) {
+            return NativeMemory.readFrameCString(ptr,CSTRING_LIMIT);
         } else {
             synchronized (task.host) {
                 for (Class<?> owner : task.host.modules) {
@@ -292,8 +315,8 @@ public final class GuestHostIO implements AutoCloseable {
 
     public static long read(long ptr,long lengthAddress) {
         Task t=active();
-        MemorySegment length=lengthAddress==0?null:buffer(t,lengthAddress,8);
-        if(length!=null) length.set(LONG,0,0);
+        GuestBuffer length=lengthAddress==0?null:buffer(t,lengthAddress,8);
+        if(length!=null) length.setLong(0);
         if(ptr==0) return 0;
         Path p=t.host.local(t,pathString(t,ptr),false);
         if(!Files.isRegularFile(p,NO_LINK)) return 0;
@@ -302,7 +325,7 @@ public final class GuestHostIO implements AutoCloseable {
             if(data.length>FILE_LIMIT) throw new IllegalArgumentException("Guest file exceeds host I/O limit");
             long result=DataHeap.calloc(data.length+1L,0);
             MemorySegment.copy(data,0,t.heap.allocation(result),ValueLayout.JAVA_BYTE,0,data.length);
-            if(length!=null) length.set(LONG,0,data.length);
+            if(length!=null) length.setLong(data.length);
             return result;
         } catch(IOException failure) { return 0; }
     }
@@ -314,7 +337,7 @@ public final class GuestHostIO implements AutoCloseable {
         Path p=t.host.local(t,pathString(t,ptr),true);
         var source=buffer(t,data,size);
         try(var file=FileChannel.open(p,StandardOpenOption.CREATE,StandardOpenOption.WRITE,NO_LINK)) {
-            return size!=0 && writeAll(file,source.asByteBuffer()) ? 1 : 0;
+            return size!=0 && writeAll(file,source.forRead()) ? 1 : 0;
         } catch(IOException failure) { throw new UncheckedIOException(failure); }
     }
 
@@ -390,9 +413,12 @@ public final class GuestHostIO implements AutoCloseable {
             Descriptor f=t.host.files.get(handle);
             if(f==null) return 0;
             try {
-                ByteBuffer target=buffer(t,address,blockSize(size,count)).asByteBuffer();
-                while(target.hasRemaining()) if(f.channel.read(target)<=0) return 0;
-                return 1;
+                GuestBuffer destination=buffer(t,address,blockSize(size,count));
+                ByteBuffer target=destination.forWrite();
+                try {
+                    while(target.hasRemaining()) if(f.channel.read(target)<=0) return 0;
+                    return 1;
+                } finally { destination.finishWrite(target); }
             } catch(IOException failure) { return 0; }
         }
     }
@@ -401,7 +427,7 @@ public final class GuestHostIO implements AutoCloseable {
         synchronized(t.host) {
             Descriptor f=t.host.files.get(handle);
             if(f==null || !f.writable) return 0;
-            try { return writeAll(f.channel,buffer(t,address,blockSize(size,count)).asByteBuffer())?1:0; }
+            try { return writeAll(f.channel,buffer(t,address,blockSize(size,count)).forRead())?1:0; }
             catch(IOException failure) { return 0; }
         }
     }

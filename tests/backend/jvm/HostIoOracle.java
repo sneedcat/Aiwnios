@@ -53,6 +53,8 @@ public final class HostIoOracle {
                 long len=DataHeap.calloc(8,0);
                 same((long)module.getMethod("HostIoRoundTrip",long.class).invoke(null,len),44711);
                 equal(output.toString(StandardCharsets.UTF_8),"host io from HolyC\n");
+                same((long)module.getMethod("HostIoFrame").invoke(null),3);
+                equal(output.toString(StandardCharsets.UTF_8),"host io from HolyC\nOK\n");
                 equal(Files.readString(persist.resolve("copy.bin")),"AIR");
                 same(heap.allocation(len).get(ValueLayout.JAVA_LONG,0),3);
                 long payload=text(heap,"copy.bin");

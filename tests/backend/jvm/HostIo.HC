@@ -9,3 +9,14 @@ I64 HostIoRoundTrip(I64 *size) {
     PutS("host io from HolyC\n");
     return __GetTicksHP+__GetTicks+UnixNow;
 }
+
+I64 HostIoFrame() {
+    I64 size=0;
+    U8 *data=VFsFRead("payload.bin",&size);
+    U8 marker[4];
+    if (!data || size!=3) return -1;
+    marker[0]='O';marker[1]='K';marker[2]='\n';marker[3]=0;
+    PutS(marker);
+    Free(data);
+    return size;
+}

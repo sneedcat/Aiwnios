@@ -14,9 +14,9 @@ TESTS={
     'VFsExists':('exists','(J)J'),
     'VFsIsDir':('isDir','(J)J'),
     'VFsFSize':('fileSize','(J)J'),
-    'VFsFRead':('read','(JJ)J'),
+    'VFsFRead':('read','(JJ)J@2'),
     'VFsFWrite':('write','(JJJ)J'),
-    'PutS':('putS','(J)V'),
+    'PutS':('putS','(J)V@1'),
     'Free':('free','(J)V'),
     '__GetTicksHP':('ticksMicros','()J'),
     '__GetTicks':('ticksMillis','()J'),
@@ -44,7 +44,7 @@ def main():
                  for arg in ('--import',f'{name}={HOST if name!="Free" else "aiwnios/runtime/HostIoOracle"}.{method}:{signature}')]
         run(sys.executable,ROOT/'tools/holyc-to-jvm.py','--module','--unsafe',*imports,
             a.compiler.resolve(strict=True),a.boot.resolve(strict=True),HERE/'HostIo.HC',
-            'HostIoRoundTrip',tmp/'HostIoGuest.class',env=env)
+            'HostIoRoundTrip,HostIoFrame',tmp/'HostIoGuest.class',env=env)
         host=ROOT/'runtime/jvm/aiwnios/runtime'
         run(j/'bin/javac','--release','22','-cp',tmp,'-d',tmp,
             host/'DataHeap.java',host/'GuestHostIO.java',air/'TaskContext.java',air/'StaticData.java',

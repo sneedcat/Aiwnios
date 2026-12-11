@@ -38,5 +38,5 @@ python3 tests/backend/jvm/host_io.py /path/to/aiwnios /path/to/boot \
 This tests real guest import calls, bounded buffers, the separate task
 working directories, negative and EOF cases, symlink rejection, and
 persistence across two host instances. The prototype currently admits
-heap allocations and registered module strings, not pointers into generic
-emitted stack frames. The full HCRT startup has not yet been wired to this host.
+heap allocations, registered module strings and bounded live
+emitted stack frames on the guest’s current thread. The full HCRT startup has not yet been wired to this host.

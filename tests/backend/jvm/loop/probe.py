@@ -254,7 +254,7 @@ def build(work,binary,boot,jdk,prompt=False):
     run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,stub,HERE/'LoopHost.java',HERE/'LiveDataMemory.java',
         (ROOT/'runtime/jvm/aiwnios/runtime/GuestExceptions.java'),
         HERE/'CirLoopLowering.java',HERE.parent/'expression/CirWordLowering.java',
-        HERE/'LiveCompilerTaskOracle.java',HERE/'LiveArrayOracle.java',HERE/'LiveRecordOracle.java',HERE/'LiveImportsOracle.java',HERE/'LiveFloatOracle.java',HERE/'LiveExceptionOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
+        HERE/'LiveCompilerTaskOracle.java',HERE/'LiveArrayOracle.java',HERE/'LiveRecordOracle.java',HERE/'LiveImportsOracle.java',HERE/'LiveFloatOracle.java',HERE/'LiveFloatMemoryOracle.java',HERE/'LiveExceptionOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
         runtime/'ProgramLinker.java',
         AIR_ROOT/'runtime/java/air/runtime/TaskContext.java',
         AIR_ROOT/'runtime/java22/air/runtime/NativeCalls.java',
@@ -506,6 +506,39 @@ ExitAiwnios(0);
                   env=runtime_env,stdout=subprocess.PIPE).stdout.splitlines()
     if got_float!=expected_floats:
         raise ValueError(f'Native/JVM F64 mismatch: {got_float!r} vs {expected_floats!r}')
+    mem_src=(ROOT/'examples/holyc-jvm/live/FloatMemory.HC').read_bytes()
+    (native/'NativeFloatMemory.HC').write_bytes(mem_src+b"""
+F64 arr[4];
+FloatRecord row;
+F64 *unaligned=(arr(U8 *)+1)(F64 *);
+I64 nan_bits=0x7ff8000000000442;
+F64 nan=nan_bits(F64);
+"fmem %016x\\n",StoreFloat(arr,0,-0.0)(I64);
+"fmem %016x\\n",StoreFloat(arr,1,nan)(I64);
+"fmem %016x\\n",StoreFloat(unaligned,2,5.75)(I64);
+"fmem %016x\\n",AddFloat(unaligned,2,-3.25)(I64);
+"fmem %016x\\n",PackedFloat(&row,-0.0)(I64);
+"fmem %016x\\n",row.sample(I64);
+F64 *stored = (&row)(U8 *)+17;
+"fmem %016x\\n",stored[0](I64);
+"fmem %016x\\n",PackedFloat(&row,11.5)(I64);
+"fmem %016x\\n",LocalFloat(nan,0)(I64);
+"fmem %016x\\n",LocalFloat(nan,1)(I64);
+"fmem %016x\\n",LocalFloat(nan,2)(I64);
+ExitAiwnios(0);
+""")
+    ref_mem=run(binary,'-F','-dc','NativeFloatMemory.HC',cwd=native,env=env,stdin=subprocess.DEVNULL,
+                  stdout=subprocess.PIPE,stderr=subprocess.STDOUT).stdout
+    expected_mem=[r for r in ref_mem.splitlines() if r.startswith(b'fmem ')]
+    if len(expected_mem)!=11:
+        raise ValueError(f'native compiler did not run F64 memory fixtures: {ref_mem[-2000:]!r}')
+    mem_file=separate/'FloatMemory.HC'
+    mem_file.write_bytes(mem_src)
+    got_mem=run(*java[:-1],'aiwnios.runtime.LiveFloatMemoryOracle',mem_file,cwd=separate,
+                env=runtime_env,stdout=subprocess.PIPE).stdout.splitlines()
+    if got_mem!=expected_mem:
+        raise ValueError(f'Native/JVM F64 memory mismatch: {got_mem!r} vs {expected_mem!r}')
+    print(f'{len(expected_mem)} F64 memory results matched native bit-for-bit; direct array indexing and frame bounds passed.')
     print(f'{len(expected_floats)} typed I64/F64 results matched native, including NaN and signed zero.')
     print(f'{len(expected_imports)} cross-module extern results matched native; unload, rebind and ABI checks passed.')
     print('Packed and fixed-array fields, struct indexing and union overlay matched native.')

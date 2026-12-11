@@ -20,6 +20,12 @@ public final class LiveDataMemory {
         return address;
     }
     public static void leaveFrame(long address) { DataHeap.free(address); }
+    public static double loadF64(long addr) {
+        return range(addr,Double.BYTES).get(ValueLayout.JAVA_DOUBLE_UNALIGNED,0);
+    }
+    public static void storeF64(long addr,double value) {
+        range(addr,Double.BYTES).set(ValueLayout.JAVA_DOUBLE_UNALIGNED,0,value);
+    }
     public static long load(long addr,int width) {
         return switch(width) {
         case 1 -> Byte.toUnsignedLong(range(addr,1).get(ValueLayout.JAVA_BYTE,0));

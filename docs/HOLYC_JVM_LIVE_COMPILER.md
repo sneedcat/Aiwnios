@@ -101,8 +101,20 @@ The native AIR differential covers unordered NaN comparisons, zero/nonzero
 branches, signed zero, direct mixed-type calls, an exact typed imported call,
 and F64-to-I64 conversion for NaN, infinities and finite values. Tested
 conversions truncate toward zero, saturate on overflow, and yield zero for
-NaN. Floating memory, casts that reinterpret raw bits, modulo, advanced
-operators and full source semantics are not yet in this profile.
+NaN.
+
+[FloatMemory.HC](../examples/holyc-jvm/live/FloatMemory.HC) reads and writes
+F64 through allocated guest buffers, packed record fields, and fixed local
+arrays. AIR emits typed double loads and stores; width checks are shared
+with integer memory, including unaligned fields. The differential checks
+11 raw results, including the sign of zero and a noncanonical NaN payload.
+Native AIR/MIR in the reference build faults on direct indexing of
+F64 array declarators; the differential uses explicitly typed pointer
+aliases for native execution, and a separate JVM assertion exercises
+direct source indexing of both local arrays and array fields.
+
+Casts that reinterpret raw bits, modulo, advanced operators and full
+source semantics are not yet in this profile.
 
 ## Limits
 

@@ -147,4 +147,9 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
   native symbol lookup/data imports are not bound.
 * Live JVM compiler: actual typed I64/F64 parameters, results, locals, branches,
   direct calls and explicit imports, with 17 bit-exact native AIR comparisons
-  including NaN and signed zero. Floating-point pointers and fields remain open.
+  including NaN and signed zero.
+* Live JVM compiler: typed F64 loads/stores through checked guest heap and
+  frame memory. Verified 11 bit-for-bit native AIR comparisons via typed
+  pointer aliases and separate JVM direct local/field array indexing.
+  Direct native F64 array indexing in the reference compiler remains a
+  separate parity issue.

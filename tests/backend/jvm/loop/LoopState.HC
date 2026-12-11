@@ -43,7 +43,7 @@ U0 LoopExceptBuiltin(CHashTable *table,CHashClass *word,U8 *name,I64 slot,I64 na
 
 U0 LoopBind(CCmpCtrl *cc) {
   CHashTable *h=HashTableNew(64);
-  CHashClass *i=PrsClassNew,*byte_type=PrsClassNew;
+  CHashClass *i=PrsClassNew,*byte_type=PrsClassNew,*f=PrsClassNew;
   i->size=8; i->raw_type=RT_I64; i->type=HTT_INTERNAL_TYPE;
   byte_type->size=1; byte_type->raw_type=RT_U8; byte_type->type=HTT_INTERNAL_TYPE;
   cmp.internal_types[RT_PTR-RT_I0]=cmp.internal_types[RT_I64-RT_I0]=i;
@@ -54,8 +54,10 @@ U0 LoopBind(CCmpCtrl *cc) {
   HashAdd(i,h);
   byte_type->str=StrNew("U8");
   HashAdd(byte_type,h);
-  cmp.internal_types[RT_F64-RT_I0]->str=StrNew("F64");
-  HashAdd(cmp.internal_types[RT_F64-RT_I0],h);
+  f->size=8; f->raw_type=RT_F64; f->type=HTT_INTERNAL_TYPE;
+  f->str=StrNew("F64");
+  cmp.internal_types[RT_F64-RT_I0]=f;
+  HashAdd(f,h);
   CmpAddKw(h,"extern",KW_EXTERN);
   CmpAddKw(h,"class",KW_CLASS);
   CmpAddKw(h,"union",KW_UNION);
@@ -138,9 +140,10 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
   for(m=f->member_lst_and_root;m;m=m->next) {
     if(m->dim.next) {
       if((m->member_class!=cmp.internal_types[RT_I64-RT_I0] &&
-          m->member_class!=cmp.internal_types[RT_U8-RT_I0]) || m->offset>=0 ||
+          m->member_class!=cmp.internal_types[RT_U8-RT_I0] &&
+          m->member_class!=cmp.internal_types[RT_F64-RT_I0]) || m->offset>=0 ||
          m->flags&MLF_STATIC)
-        LexExcept(cc,"Only fixed I64 and U8 local arrays in the JVM profile");
+        LexExcept(cc,"Only fixed I64, U8 and F64 local arrays in the JVM profile");
     } else if(!LoopDataType(m->member_class) || !m->cir_local_id)
       LexExcept(cc,"Only typed word locals or fixed arrays in the JVM profile");
   }
@@ -209,7 +212,8 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
          cc->ir->node[node->arg1]->length!=CIR_ADDR_SCALE) return 0;
     if(node->ic_class && node->ic_class->ptr_stars_cnt==1) return 8;
     if(node->ic_class==cmp.internal_types[RT_U8-RT_I0]) return 1;
-    if(node->ic_class==cmp.internal_types[RT_I64-RT_I0]) return 8;
+    if(node->ic_class==cmp.internal_types[RT_I64-RT_I0] ||
+       node->ic_class==cmp.internal_types[RT_F64-RT_I0]) return 8;
     return 0;
   case 8: return node->ic_class==cmp.internal_types[RT_F64-RT_I0];
   case 9: return node->ic_dim!=NULL;

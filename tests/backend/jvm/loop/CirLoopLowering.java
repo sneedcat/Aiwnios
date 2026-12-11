@@ -30,7 +30,7 @@ final class CirLoopLowering {
     }
     private static int load(ArrayList<AirWordClass.Value> out,Operand v) {
         if(v.symbol()>=0) throw new UnsupportedOperationException("Function value outside a direct call");
-        if(v.memory()!=0) return add(out,LOAD,v.value(),0,v.memory());
+        if(v.memory()!=0) return add(out,v.type()==F64?FLOAD:LOAD,v.value(),0,v.memory());
         return v.var()<0?v.value():add(out,VGET,0,0,v.var());
     }
     private static int convert(ArrayList<AirWordClass.Value> out, int v, Type from, Type to) {
@@ -157,7 +157,8 @@ final class CirLoopLowering {
                 if(width==0) throw new UnsupportedOperationException("Unsupported CIR memory shape");
                 var address=expr.pop();
                 if(address.type()!=I64) throw new UnsupportedOperationException("Non-integer pointer");
-                expr.push(new Operand(load(values,address),-1,-1,width,I64));
+                Type cell=(long)detail.invokeExact(cc,i,8L)!=0 ? F64 : I64;
+                expr.push(new Operand(load(values,address),-1,-1,width,cell));
             } else if(op==set || compound.containsKey(op)) {
                 if(expr.size()!=2)
                     throw new UnsupportedOperationException("Only a complete assignment statement is bound");
@@ -179,7 +180,7 @@ final class CirLoopLowering {
                     value=add(values,mathOp,old,value,0);
                 }
                 value=convert(values,value,valueType,target.type());
-                if(target.memory()!=0) add(values,STORE,target.value(),value,target.memory());
+                if(target.memory()!=0) add(values,target.type()==F64?FSTORE:STORE,target.value(),value,target.memory());
                 else add(values,VSET,value,0,variable);
             } else if(update.containsKey(op)) {
                 if(expr.size()!=1 || bits!=1)

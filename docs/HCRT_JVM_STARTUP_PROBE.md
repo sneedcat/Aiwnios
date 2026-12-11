@@ -189,3 +189,13 @@ attribute. Both heap descriptors, 1,046 task/queue/hash state checks, a
 This is 615 ordered startup records, not full boot. The probe stops before
 record 616 (`sys_font_std[0]`). It does not switch onto the guest stack,
 provide executable code-heap allocations, or launch a scheduler.
+
+## Indirect guest calls
+
+`tests/backend/jvm/indirect_guest.py` exports a HolyC indirect caller and two
+different HolyC targets ahead of time. In a separate JVM with native access
+denied, it registers both generated methods and makes 8,192 calls by
+function handle across eight simulated task contexts. The targets read the
+live Fs or Gs binding, and bogus, stale, and wrong-signature handles reject.
+This uses the single-function JVM export. It does not test compiling HolyC
+inside the JVM, module-level indirect calls, or the real task scheduler.

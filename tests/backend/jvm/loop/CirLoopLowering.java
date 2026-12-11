@@ -217,6 +217,11 @@ final class CirLoopLowering {
         // If a scalar's address is a direct call argument, all uses must
         // share one checked guest frame cell, also on paths before the call.
         // Do not turn virtual locals into escaping return values.
+        // The original parser gives records a frame offset, not a scalar
+        // variable id. Carry their addresses only through field/subscript
+        // arithmetic into a dereference or call. Do not return or store them.
+        var recordBases=new java.util.HashSet<Long>();
+        var recordAddresses=new java.util.HashSet<Long>();
         var localNodes=new HashMap<Long,Integer>();
         var addresses=new HashMap<Long,Integer>();
         var callOperands=new java.util.HashSet<Long>();
@@ -231,6 +236,15 @@ final class CirLoopLowering {
                 long local=(long)detail.invokeExact(cc,i,3L);
                 int index=variables.indexOf(local);
                 if(local!=0 && index>=0) localNodes.put(id,index);
+                if(local==0) {
+                    long size=(long)detail.invokeExact(cc,i,16L);
+                    if(size>0) {
+                        long offset=(long)node.invokeExact(cc,i,1L);
+                        if(offset < -frameBytes || offset > -size)
+                            throw new UnsupportedOperationException("Record outside live HolyC frame");
+                        recordBases.add(id);
+                    }
+                }
             }
             long arity=(long)detail.invokeExact(cc,i,31L), start=i, rhs=i;
             if(arity<0 || arity>17) throw new UnsupportedOperationException("Unsupported CIR operand count");
@@ -238,6 +252,15 @@ final class CirLoopLowering {
                 long operand=(long)detail.invokeExact(cc,i,32+j);
                 used.add(operand);
                 if(opcode==call) callOperands.add(operand);
+                if(recordBases.contains(operand)) {
+                    if(opcode!=addressOf)
+                        throw new UnsupportedOperationException("Local records require a field or address");
+                    recordAddresses.add(id);
+                } else if(recordAddresses.contains(operand)) {
+                    if(ops.get(opcode)==ADD) recordAddresses.add(id);
+                    else if(opcode!=deref && opcode!=call)
+                        throw new UnsupportedOperationException("A local record address cannot escape its frame");
+                }
                 if(opcode==addressOf && localNodes.containsKey(operand))
                     addresses.put(id,localNodes.get(operand));
                 long operandStart=beginnings.getOrDefault(operand,i);
@@ -252,7 +275,7 @@ final class CirLoopLowering {
             }
             beginnings.put(id,start);
         }
-        int arrayBytes=frameBytes;
+        int aggregateBytes=frameBytes;
         for(var entry:addresses.entrySet()) {
             if(!callOperands.contains(entry.getKey()))
                 throw new UnsupportedOperationException("Address of a virtual local must be a direct call argument");
@@ -349,8 +372,9 @@ final class CirLoopLowering {
             } else if(op==base) {
                 long local=(long)detail.invokeExact(cc,i,3L);
                 int var=variables.indexOf(local);
-                if(local==0 && arrayBytes>0 && bits>=-arrayBytes && bits<0 &&
-                   (long)detail.invokeExact(cc,i,9L)!=0) {
+                if(local==0 && aggregateBytes>0 && bits>=-aggregateBytes && bits<0 &&
+                   ((long)detail.invokeExact(cc,i,9L)!=0 ||
+                    recordBases.contains((long)detail.invokeExact(cc,i,0L)))) {
                     expr.push(new Operand(add(values,FRAME_ADDR,frameBytes,0,frameBytes+bits),-1,-1));
                 } else {
                     if(local==0 || var<0 || (long)detail.invokeExact(cc,i,4L)==0)

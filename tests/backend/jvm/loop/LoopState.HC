@@ -131,6 +131,12 @@ Bool LoopDataType(CHashClass *t) {
   if(t->ptr_stars_cnt==1 && t->type&HTT_CLASS) return TRUE;
   return !t->ptr_stars_cnt && (RT_I8<=t->raw_type<=RT_U64 || t->raw_type==RT_F64);
 }
+I64 LoopRecordBytes(CHashClass *t) {
+  if(!t || t->ptr_stars_cnt || !(t->type&HTT_CLASS) || t->raw_type!=RT_PTR)
+    return 0;
+  if(0<t->size<=65536) return t->size;
+  return 0;
+}
 U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
   ManagedDeclScratch *decl;
   CHashClass *type;
@@ -190,10 +196,10 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
   if(!(cc->flags&CCF_HAS_RETURN))
     LexExcept(cc,"Expected explicit return");
   for(m=f->member_lst_and_root;m;m=m->next) {
-    if(m->dim.next) {
-      if(!LoopDataType(m->member_class) || m->member_class->ptr_stars_cnt ||
-         m->offset>=0 || m->flags&MLF_STATIC)
-        LexExcept(cc,"Only fixed word, narrow or F64 local arrays in the JVM profile");
+    if(m->dim.next || LoopRecordBytes(m->member_class)) {
+      if((!LoopDataType(m->member_class) && !LoopRecordBytes(m->member_class)) ||
+         m->member_class->ptr_stars_cnt || m->offset>=0 || m->flags&MLF_STATIC)
+        LexExcept(cc,"Expected a fixed array or record in the local frame");
     } else if(!LoopDataType(m->member_class) || !m->cir_local_id)
       LexExcept(cc,"Only typed word locals or fixed arrays in the JVM profile");
   }
@@ -211,7 +217,8 @@ I64 LoopSignature(CCmpCtrl *cc,I64 field) {
   if(!field) return cc->htc.fun->arg_cnt;
   if(field==4) {
     for(m=cc->htc.fun->member_lst_and_root;m;m=m->next)
-      if(m->dim.next) return -cc->htc.fun->size;
+      if(m->dim.next || (m->offset<0 && !m->cir_local_id && LoopRecordBytes(m->member_class)))
+        return -cc->htc.fun->size;
     return 0;
   }
   if(field==1) return cc->htc.fun->member_cnt;
@@ -294,11 +301,16 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
     if(!node->arg1) return 0;
     // PrsMembers emits a byte offset as IC_ADD(CIR_ADDR_FIELD) before
     // IC_DEREF and repeats the offset in ic_data solely as metadata.
-    if(!CirArg1Cls(cc,node) || !CirArg1Cls(cc,node)->ptr_stars_cnt)
-      if(!cc->ir->node[node->arg1]->ic_dim &&
-         cc->ir->node[node->arg1]->length!=JVM_GLOBAL_LITERAL &&
-         cc->ir->node[node->arg1]->length!=CIR_ADDR_FIELD &&
-         cc->ir->node[node->arg1]->length!=CIR_ADDR_SCALE) return 0;
+    if(!CirArg1Cls(cc,node) || !CirArg1Cls(cc,node)->ptr_stars_cnt) {
+      arg=cc->ir->node[node->arg1];
+      if(!arg->ic_dim && arg->length!=JVM_GLOBAL_LITERAL &&
+         arg->length!=CIR_ADDR_FIELD && arg->length!=CIR_ADDR_SCALE) {
+        // For a field at byte zero, PrsMembers omits the ADD entirely.
+        if(arg->type!=IC_ADDR || !arg->arg1) return 0;
+        arg=cc->ir->node[arg->arg1];
+        if(arg->type!=HC_C_BASE_PTR || !LoopRecordBytes(arg->ic_class)) return 0;
+      }
+    }
     if(!LoopDataType(node->ic_class)) return 0;
     if(node->ic_class->ptr_stars_cnt) return 8;
     return node->ic_class->size;
@@ -314,6 +326,7 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
            (node->ic_class->ptr_stars_cnt || node->ic_class->raw_type!=RT_F64);
   case 14: if(node->type==IC_STR_CONST) return node->ic_data(CCodeMisc*)->str; return 0;
   case 15: if(node->type==IC_STR_CONST) return node->ic_data(CCodeMisc*)->st_len; return 0;
+  case 16: if(node->type==HC_C_BASE_PTR) return LoopRecordBytes(node->ic_class); return 0;
   }
   return 0;
 }

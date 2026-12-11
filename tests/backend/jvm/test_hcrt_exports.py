@@ -46,6 +46,9 @@ CASES = [
     ("D3DistSqr(&p,&q);", 0.0),
     ("D3MulEqu(&q,2.)==&q;", 1),
     ("D3Norm(D3Sub(&q,&q,&p));", 5.0),
+    ("F64 LocalNormal(){CD3 a,b,t;D3Equ(&a,8.,6.);D3Equ(&b,5.,2.);"
+     "return D3NormSqr(D3Sub(&t,&a,&b))+t.x;}", None),
+    ("LocalNormal;", 28.0),
     ("CD3I32 v;", None),
     ("v.x=4;", 4),
     ("v.z=3;", 3),
@@ -129,7 +132,7 @@ def main():
         options = dict(cwd=isolate, env={"PATH": "", "LC_ALL": "C"},
                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         persistent_cases(args.native.resolve(), native, env, java, options,
-                         "matrix-exports", CASES, b"session 35 1 51\ndefinitions 14")
+                         "matrix-exports", CASES, b"session 36 1 51\ndefinitions 15")
         persistent_cases(args.native.resolve(), native, env, java, options,
                          "memory-exports", MEMORY_CASES, b"session 27 1 51\ndefinitions 4")
 

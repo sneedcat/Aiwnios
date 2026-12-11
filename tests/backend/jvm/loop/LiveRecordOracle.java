@@ -26,6 +26,10 @@ public final class LiveRecordOracle {
                 System.out.printf("field-array %d %d %d %d%n",i,n,
                     LiveDataMemory.load(packet+1+8L*i,8), LiveDataMemory.load(packet+26,1));
             }
+            var local=LoopHost.compile(("class A{U8 tag;I64 value;};"+
+                "I64 F(I64 n){A a,b[2];a.tag=7;a.value=n;b[1].value=3;"+
+                "return a.tag*100+a.value+b[1].value;}").getBytes());
+            if(local.invoke("F",14)!=717) throw new AssertionError("Wrong packed frame layout");
             // No silent lowering of an unknown field, including in otherwise valid code.
             rejects("class A {I64 n;}; I64 F(A *p){return p->missing;}");
             rejects("class A {I64 a[0];}; I64 F(A *p){return 1;}");

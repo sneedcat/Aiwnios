@@ -277,6 +277,33 @@ def layout_queries(binary,native,env,argv,options):
                      b'session 12 1 4\ndefinitions 4')
 
 
+def record_locals(binary,native,env,argv,options):
+    cases=[
+        ('class TinyRecord{U8 tag;I64 value;I16 flags[3];}; TinyRecord state;',None),
+        ('I64 Bump(I64 *p){*p+=2;return *p;}',None),
+        ('I64 Update(TinyRecord *p){p->tag=5;p->value=31;return p->tag;}',None),
+        ('I64 Packed(I64 n){TinyRecord r;r.tag=7;r.value=n;r.flags[1]=-9;'
+         'Bump(&r.value);return r.tag*1000+r.value*10+r.flags[1];}',None),
+        ('Packed(8);',7091), ('Packed(-3);',6981),
+        ('I64 Address(){TinyRecord r;Update(&r);return r.tag+r.value;}',None),
+        ('Address;',36),
+        ('I64 Array(I64 n){TinyRecord cells[2];cells[0].value=n;cells[1].value=21;'
+         'return cells[0].value+cells[1].value;}',None),
+        ('Array(42);',63),
+        ('I64 Mix(I64 n){TinyRecord r;I64 x=n,buf[2];r.tag=7;r.value=30;buf[1]=1;'
+         'Bump(&x);Bump(&r.value);return x+r.tag+r.value+buf[1];}',None),
+        ('Mix(10);',52),
+        ('I64 Nest(I64 n){TinyRecord r;I64 q=0;r.value=n;if(n>1)q=Nest(n-1);return q+r.value;}',None),
+        ('Nest(8);',36),
+        ('I64 Leak(){TinyRecord r;return &r;}','error'),
+        ('I64 LeakField(){TinyRecord r;return &r.value;}','error'),
+        ('I64 LeakArray(){TinyRecord r[2];return &r[1].value;}','error'),
+        ('Packed(4);',7051),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-record-locals',cases,
+                     b'session 7 3 7051\ndefinitions 8')
+
+
 def addressable_locals(binary,native,env,argv,options):
     cases=[
         ('I64 Bump(I64 *p){*p=*p+3;return *p;}',None),
@@ -694,6 +721,7 @@ def run(binary,boot,jdk,air,out):
     short_circuit(binary,native,env,argv,options)
     comparisons(binary,native,env,argv,options)
     layout_queries(binary,native,env,argv,options)
+    record_locals(binary,native,env,argv,options)
     addressable_locals(binary,native,env,argv,options)
     assignment_expressions(binary,native,env,argv,options)
     compound_division(binary,native,env,argv,options)

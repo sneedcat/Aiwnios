@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 /** Compile source inside one live managed task and invoke it from another. */
 public final class LiveCompilerTaskOracle {
@@ -18,7 +19,9 @@ public final class LiveCompilerTaskOracle {
     private static final MethodType ENTRY=MethodType.methodType(void.class,long.class);
     private static final BufferedReader INPUT=new BufferedReader(
         new InputStreamReader(System.in,StandardCharsets.UTF_8));
-    private static volatile LoopHost.RegisteredModule linked;
+    private static ProgramLinker program;
+    private static ProgramLinker.Publication imports;
+    private static volatile ProgramLinker.Publication linked;
 
     private static void same(long got,long want) {
         if(got!=want) throw new AssertionError(got+" != "+want);
@@ -36,7 +39,7 @@ public final class LiveCompilerTaskOracle {
         System.out.flush();
         String file=INPUT.readLine();
         if(file==null) throw new IllegalArgumentException("Expected a fresh .HC file");
-        linked=LoopHost.compile(Files.readAllBytes(Path.of(file))).registerManaged();
+        linked=LoopHost.compile(Files.readAllBytes(Path.of(file))).publish(program,"live.NumberTools");
         if(DataHeap.currentOwner()!=outer)
             throw new AssertionError("Compilation did not restore the task data heap scope");
         task(self);
@@ -46,7 +49,7 @@ public final class LiveCompilerTaskOracle {
     }
 
     private static long invoke(String name,long... values) {
-        return NativeCalls.invokeManaged(linked.handle(name),values,"J".repeat(values.length)+":J");
+        return imports.invokeImport(name,values);
     }
 
     public static void worker(long self) throws Throwable {
@@ -59,7 +62,16 @@ public final class LiveCompilerTaskOracle {
     }
 
     public static void main(String[] args) throws Throwable {
-        try(var heap=DataHeap.shared(1L<<20)) {
+        try(var heap=DataHeap.shared(1L<<20); var namespace=new ProgramLinker()) {
+            program=namespace;
+            imports=program.publish(new ProgramLinker.Definition("peer",Map.of(),Map.of(
+                "ScoredGcd",new ProgramLinker.Import("ScoredGcd",new ProgramLinker.CallType("JJJ:J"),true),
+                "Gcd",new ProgramLinker.Import("Gcd",new ProgramLinker.CallType("JJ:J"),true),
+                "WeightedSum",new ProgramLinker.Import("WeightedSum",new ProgramLinker.CallType("JJ:J"),true),
+                "RecursiveCount",new ProgramLinker.Import("RecursiveCount",new ProgramLinker.CallType("J:J"),true),
+                "WindowSize",new ProgramLinker.Import("WindowSize",new ProgramLinker.CallType(":J"),true))));
+            if(imports.importToken("Gcd").isPresent())
+                throw new AssertionError("Deferred import was linked before source compilation");
             long owner=heap.registerHeap();
             long a,b;
             try(var scope=heap.enter(owner)) {
@@ -75,8 +87,11 @@ public final class LiveCompilerTaskOracle {
                 try {
                     GuestScheduler.run(heap,FS,GS,CPU,List.of(
                         new GuestScheduler.Entry(a,compiler,a),new GuestScheduler.Entry(b,worker,b)));
-                    long token=linked.handle("Gcd");
+                    long token=imports.importToken("Gcd").orElseThrow();
+                    same(token,linked.exportToken("Gcd"));
                     linked.close();
+                    if(imports.importToken("Gcd").isPresent())
+                        throw new AssertionError("Retired module left a bound import");
                     try {
                         NativeCalls.invokeManaged(token,new long[]{12,8},"JJ:J");
                         throw new AssertionError("Closed module remained callable");

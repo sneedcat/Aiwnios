@@ -3,7 +3,7 @@ import aiwnios.runtime.HcrtKeyboard;
 import aiwnios.runtime.HcrtMouse;
 import aiwnios.runtime.HcrtCompilerStartup;
 import aiwnios.runtime.HcrtSecondScheduler;
-import air.runtime.NativeCalls;
+import aiwnios.runtime.ProgramLinker;
 import air.runtime.NativeMemory;
 import air.runtime.StaticData;
 import air.runtime.TaskContext;
@@ -13,6 +13,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Map;
 
 class HcrtStaticStartup {
     private static final long CANARY = 0x7d7d7d7d7d7d7d7dL;
@@ -44,8 +45,13 @@ class HcrtStaticStartup {
             throw new AssertionError("adam_task did not receive the live boot task");
         var setter = MethodHandles.lookup().findStatic(HcrtStaticStartup.class, "setFs",
                 MethodType.methodType(long.class, long.class));
-        try (var managed = NativeCalls.registerManaged(setter, "J:J")) {
-            long callbackCell = data.cell(managed.handle());
+        var setFsType = new ProgramLinker.CallType("J:J");
+        try (var program = new ProgramLinker();
+             var platform = program.publish(new ProgramLinker.Definition("hcrt.platform",
+                 Map.of("SetFs",new ProgramLinker.Code(setter,setFsType)),Map.of()));
+             var boot = program.publish(new ProgramLinker.Definition("hcrt.boot",
+                 Map.of(),Map.of("setFs",new ProgramLinker.Import("SetFs",setFsType,false))))) {
+            long callbackCell = data.cell(boot.importToken("setFs").orElseThrow());
             Class.forName(set).getMethod("run", long.class, long.class).invoke(null, callbackCell, adamCell);
             if (setFsCalls != 1 || TaskContext.load(0, FS) != task || TaskContext.load(1, GS) != oldGs ||
                 NativeMemory.load(adam+8, 8) != task || NativeMemory.load(bootField, 8) != task)

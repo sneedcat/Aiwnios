@@ -206,6 +206,7 @@ def build(work,binary,boot,jdk):
     run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,stub,HERE/'LoopHost.java',
         HERE/'CirLoopLowering.java',HERE.parent/'expression/CirWordLowering.java',
         HERE/'LiveCompilerTaskOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
+        runtime/'ProgramLinker.java',
         AIR_ROOT/'runtime/java/air/runtime/TaskContext.java',
         AIR_ROOT/'runtime/java22/air/runtime/NativeCalls.java',
         AIR_ROOT/'runtime/java24/air/runtime/AirWordClass.java')

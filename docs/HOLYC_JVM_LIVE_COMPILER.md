@@ -78,3 +78,6 @@ java -Xverify:all --illegal-native-access=deny -jar /tmp/AiwniosJvmCompiler.jar 
 The packager verifies a separate, freshly written two-function program,
 negative arguments, and rejection of incorrect call arity before exposing
 the JAR. The runtime package requires JDK 24+ and trusted HolyC source.
+
+The [Java runtime linker](JVM_PROGRAM_LINKER.md) is shared by the live compiler
+and the ordered HCRT SetFs relocation.

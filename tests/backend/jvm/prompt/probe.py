@@ -104,6 +104,25 @@ def globals_cases(binary,native,env,argv,options):
     persistent_cases(binary,native,env,argv,options,'prompt-globals',cases,b'session 12 4 0\ndefinitions 7')
 
 
+def global_arrays(binary,native,env,argv,options):
+    cases=[
+        ('I64 Slots[16], Neighbor[16];',None), ('Slots[2];',0),
+        ('Slots[2]=41;',41), ('Neighbor[2];',0),
+        ('U8 Small[16];',None), ('Small[8]=255;',255), ('Small[8];',255),
+        ('I16 Words[8];',None), ('Words[3]=-2;',-2), ('Words[3];',-2),
+        ('F64 Gains[4];',None), ('Gains[1]=0.125;',0.125), ('Gains[1];',0.125),
+        ('I64 TooMany[257];','error'), ('I64 Nested[2][3];','error'),
+        ('I64 Initialized[2]={1,2};','error'),
+        ('I64 Across(I64 n){return Slots[n]+Small[8]+Words[3];}',None), ('Across(2);',294),
+    ]
+    # The native strict AIR target currently traps on a global F64 array
+    # element assignment. Use the independent native MIR oracle here;
+    # neither backend is present in the JVM that consumes the commands.
+    native_arrays={**env,'AIWN_BLOCK_BACKEND':'0','AIWN_BLOCK_STRICT':'0'}
+    persistent_cases(binary,native,native_arrays,argv,options,'prompt-global-arrays',cases,
+                     b'session 10 3 294\ndefinitions 6')
+
+
 def float_globals(binary,native,env,argv,options):
     cases=[
         ('F64 Gain=-0.0;',None), ('Gain;',-0.0), ('Gain=7;',7.0),
@@ -188,15 +207,17 @@ def includes(binary,native,env,argv,options):
     demo.write_bytes(original.read_bytes())
     (isolate/'Unmapped.HC').symlink_to(native/'SourceFiles/Entry.HC')
     input_data=(command+b'FileFunction(5);\n#include "T:/missing.HC";\n'
-        b'#include "T:/Unmapped.HC";\n#include "T:/Collision.HC";\n4*3;\n')
+        b'#include "T:/Unmapped.HC";\n#include "T:/Collision.HC";\n'
+        b'ball_x[63]+ball_velocity_y[63];\n4*3;\n')
     result=subprocess.run([*argv,'--definitions'],input=input_data,timeout=30,**options_for_run(options))
     wanted=(
         b' ans=0x00000034=52\n>',
         b'Compiler: HolyC source not found: T:/missing.HC\n>',
         b'Compiler: Guest path uses a symlink\n>',
-        b'Compiler: Array extent needs a local or a record member\n>',
+        b'Compiler: Undefined identifier at\n>',
+        b' ans=0x00000000=0\n>',
         b' ans=0x0000000C=12\n>',
-        b'\nsession 2 3 12\ndefinitions 1\n',
+        b'\nsession 3 3 12\ndefinitions 5\n',
     )
     if result.returncode or not all(text in result.stdout for text in wanted) or not result.stdout.endswith(wanted[-1]):
         raise ValueError(f'Included source or prompt recovery differed: {result.stdout!r} {result.stderr[-2000:]!r}')
@@ -276,6 +297,7 @@ def run(binary,boot,jdk,air,out):
     definitions(binary,native,env,argv,options)
     globals_cases(binary,native,env,argv,options)
     float_globals(binary,native,env,argv,options)
+    global_arrays(binary,native,env,argv,options)
     includes(binary,native,env,argv,options)
 
 

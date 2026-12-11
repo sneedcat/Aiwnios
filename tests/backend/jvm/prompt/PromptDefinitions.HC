@@ -5,15 +5,24 @@ U0 PromptBindSymbol(CCmpCtrl *cc,U8 *name,I64 slot,I64 nargs,I64 floats)
   CHashFun *fn;
   CHashGlblVar *global;
   CMemberLst *arg;
-  I64 n;
+  I64 n,extent;
+  // Function shapes use a float mask. Global shapes use the raw type
+  // and a negative arity encoding the one-dimensional extent.
   if(nargs<0) {
+    extent=-nargs-1;
     global=CAlloc(sizeof(CHashGlblVar));
     global->str=StrNew(name);
-    global->size=8;
     global->type=HTT_GLBL_VAR;
-    global->var_class=cmp.internal_types[RT_I64-RT_I0];
-    if(floats) global->var_class=cmp.internal_types[RT_F64-RT_I0];
+    global->var_class=cmp.internal_types[floats-RT_I0];
     global->dim.total_cnt=1;
+    if(extent) {
+      global->dim.next=CAlloc(sizeof(CArrayDim));
+      global->dim.next->cnt=extent;
+      global->dim.next->total_cnt=1;
+      global->dim.total_cnt=extent;
+      global->flags|=GVF_ARRAY;
+    }
+    global->size=global->var_class->size*global->dim.total_cnt;
     global->data_addr=slot;
     HashAdd(global,cc->htc.glbl_hash_table);
     return;
@@ -34,34 +43,44 @@ U0 PromptBindSymbol(CCmpCtrl *cc,U8 *name,I64 slot,I64 nargs,I64 floats)
   HashAdd(fn,cc->htc.glbl_hash_table);
 }
 
-// JVM projection of PrsGlblVarLst/PrsFun for new simple declarations. The
+// JVM projection of PrsGlblVarLst/PrsFun for managed declarations. The
 // actual type, function header, and statement parsers consume the tokens.
 U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
   I64 saved_val,I64 fsp_flags)
 {
-  ManagedDeclScratch *decl=CAlloc(sizeof(ManagedDeclScratch));
+  ManagedDeclScratch *decl;
   CHashClass *type;
   U8 *name;
   CHashFun *fn;
   CMemberLst *arg;
-  I64 i,slot,level=cc->stmt_lvl;
-  Bool initialized;
-  decl->klass=saved_tmpc;
-  decl->mode=saved_mode;
-  type=PrsType(cc,&decl->klass,&decl->mode,NULL,&decl->name,
-               &decl->fun_ptr,&decl->symbol,&decl->dim,fsp_flags);
-  name=decl->name;
-  if(!name || decl->fun_ptr || decl->symbol || decl->dim.next ||
-     (saved_mode&255)!=PRS0_NULL || fsp_flags ||
-     (type!=cmp.internal_types[RT_I64-RT_I0] && type!=cmp.internal_types[RT_F64-RT_I0]))
-    LexExcept(cc,"Only new scalar declarations are supported by this prompt");
-  if(HashFind(name,cc->htc.glbl_hash_table,HTG_TYPE_MASK))
-    LexExcept(cc,"Prompt symbol already defined");
-  Free(decl);
-  if(cc->token!='(') {
-    slot=PromptAllocateGlobal(name,type==cmp.internal_types[RT_F64-RT_I0]);
-    PromptBindSymbol(cc,name,slot,-1,type==cmp.internal_types[RT_F64-RT_I0]);
+  I64 i,slot,level=cc->stmt_lvl,extent,raw;
+  Bool initialized,is_float;
+  while(TRUE) {
+    decl=CAlloc(sizeof(ManagedDeclScratch));
+    decl->klass=saved_tmpc;
+    decl->mode=saved_mode;
+    type=PrsType(cc,&decl->klass,&decl->mode,NULL,&decl->name,
+                 &decl->fun_ptr,&decl->symbol,&decl->dim,fsp_flags);
+    name=decl->name;
+    raw=type->raw_type;
+    extent=0;
+    if(decl->dim.next) extent=decl->dim.total_cnt;
+    is_float=type==cmp.internal_types[RT_F64-RT_I0];
+    if(!name || decl->fun_ptr || decl->symbol || type->ptr_stars_cnt ||
+       (saved_mode&255)!=PRS0_NULL || fsp_flags ||
+       (!is_float && !(RT_I8<=raw<=RT_U64 && (extent || raw==RT_I64))))
+      LexExcept(cc,"Expected a plain scalar or fixed primitive array declaration");
+    if(HashFind(name,cc->htc.glbl_hash_table,HTG_TYPE_MASK))
+      LexExcept(cc,"Prompt symbol already defined");
+    Free(decl);
+    if(cc->token=='(') {
+      if(extent) LexExcept(cc,"A function cannot have an array return type");
+      break;
+    }
     initialized=cc->token=='=';
+    if(initialized && extent) LexExcept(cc,"Array initializers are not bound");
+    slot=PromptAllocateGlobal(name,type->size,extent,raw,is_float);
+    PromptBindSymbol(cc,name,slot,-1-extent,raw);
     if(initialized) {
       COCPush(cc);
       COCInit(cc);
@@ -70,14 +89,18 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
         LexExcept(cc,"Expected a scalar initializer");
       RPNAddNew(cc,IC_RET,0,type,FALSE);
     }
-    if(cc->token!=';') LexExcept(cc,"Missing ';' after the prompt global");
+    if(cc->token!=';' && cc->token!=',')
+      LexExcept(cc,"Missing ';' or ',' after the prompt global");
     PromptInstallGlobal(cc,initialized);
     if(initialized) {
       COCPop(cc);
       CirOrderRebuild(cc,cc->coc.coc_ir_head);
     }
-    PrsStmtNext(cc,CMPF_PMT_BOUNDARY);
-    return;
+    if(cc->token==';') {
+      PrsStmtNext(cc,CMPF_PMT_BOUNDARY);
+      return;
+    }
+    Lex(cc);
   }
   slot=PromptFunctionSlot(name);
   fn=PrsFunJoin(cc,type,name,0);

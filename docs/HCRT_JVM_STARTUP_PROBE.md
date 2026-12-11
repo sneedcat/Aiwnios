@@ -595,9 +595,16 @@ The JVM limits each command to 64 source reads, 4 MiB of included bytes, and
 32 nested include/macro frames. This does not load DolDoc binary attachments
 or compressed sources. The original source NUL remains the end-of-text marker.
 
-The unchanged stock `Demo/Games/Collision.HC` now reaches its first file-scope
-array declaration. The current prompt rejects it with
-`Array extent needs a local or a record member`; this is not a playable JVM game.
+The managed prompt supports persistent, zero-initialized primitive arrays with
+one fixed extent (1–256 elements), including grouped declarations and narrow
+integer/F64 element reads and writes across commands. Array initializers and
+multiple dimensions are not yet bound. The original HolyC parser supplies the
+dimension and lvalue CIR, and the managed task data heap owns the storage.
+
+The unchanged stock `Demo/Games/Collision.HC` now publishes all four of its
+64-element state arrays. The next blocker is the first drawing-function
+declaration at line 15: the prompt has no live bindings for the kernel types
+used by `U0 DrawIt(CTask *,CDC *dc)`. Collision is not yet a playable JVM game.
 The native workload oracle separately runs the original game to actual moving
-pixels and Escape. Source inclusion itself is tested against native with a
-nested file, a macro and a real compiled function called after the include.
+pixels and Escape. Source inclusion and fixed-size arrays are independently
+checked against native.

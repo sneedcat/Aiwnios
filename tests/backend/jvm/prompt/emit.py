@@ -59,7 +59,7 @@ extern I64 PromptInvokeFloat(U8 *code);
 extern Bool PromptTry(CCmpCtrl *cc);
 extern I64 PromptFunctionSlot(U8 *name);
 extern U0 PromptInstallFunction(CCmpCtrl *cc,U8 *name);
-extern I64 PromptAllocateGlobal(U8 *name,Bool f64);
+extern I64 PromptAllocateGlobal(U8 *name,I64 width,I64 extent,I64 raw,Bool f64);
 extern U0 PromptInstallGlobal(CCmpCtrl *cc,Bool initialized);
 extern U0 AOTSwitchSection(CCmpCtrl *cc,I64 section);
 extern U0 AOTStoreCodeBuf(CCmpCtrl *cc,U8 *src,I64 bytes);
@@ -79,7 +79,7 @@ IMPORTS={
     'PromptTry':f'{HOST}.tryIteration:(J)J',
     'PromptFunctionSlot':f'{HOST}.functionSlot:(J)J',
     'PromptInstallFunction':f'{HOST}.installFunction:(JJ)V',
-    'PromptAllocateGlobal':f'{HOST}.allocateGlobal:(JJ)J',
+    'PromptAllocateGlobal':f'{HOST}.allocateGlobal:(JJJJJ)J',
     'PromptInstallGlobal':f'{HOST}.installGlobal:(JJ)V',
     'CmpCtrlNew':f'{HOST}.newContext:(JJJ)J',
     'CmpCtrlDel':f'{HOST}.deleteContext:(J)V',

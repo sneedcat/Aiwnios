@@ -5,7 +5,11 @@ U0 ManagedArrayDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim) {
   dim->cnt=0;
   dim->total_cnt=1;
   if(cc->token!='[') return;
-  if(mode.u8[1]!=PRS1B_CLASS && mode.u8[1]!=PRS1B_LOCAL_VAR)
+  if(mode.u8[1]!=PRS1B_CLASS && mode.u8[1]!=PRS1B_LOCAL_VAR
+#ifdef JVM_SOURCE_FILES
+     && (mode.u8[1]!=PRS1B_NULL || mode.u8[0]!=PRS0_NULL)
+#endif
+    )
     LexExcept(cc,"Array extent needs a local or a record member");
   Lex(cc);
   if(cc->token!=TK_I64 || cc->cur_i64<1 || cc->cur_i64>256)

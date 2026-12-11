@@ -30,7 +30,7 @@ public final class PromptHost {
     public record SessionResult(int commands,int errors,Result last,int definitions) {}
 
     private record Definition(AirWordClass.Function prototype,MethodHandle handle) {}
-    private record Global(String name,long address,AirWordClass.Type type) {}
+    private record Global(String name,long address,long raw,long extent,AirWordClass.Type type) {}
 
     /** Only explicit source diagnostics take the guest compiler recovery path. */
     private static final class SourceFailure extends IllegalArgumentException {
@@ -288,10 +288,10 @@ public final class PromptHost {
             bindSymbol(s,bind,f.name(),slot++,f.argc(),mask);
         }
         for(var global:s.globals.values())
-            bindSymbol(s,bind,global.name(),global.address(),-1,global.type()==AirWordClass.Type.F64 ? 1 : 0);
+            bindSymbol(s,bind,global.name(),global.address(),-1-global.extent(),global.raw());
     }
 
-    public static long allocateGlobal(long nameAddress,long f64) {
+    public static long allocateGlobal(long nameAddress,long width,long extent,long raw,long f64) {
         Session s=current();
         if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
         if(s.pendingGlobal!=null) throw new IllegalStateException("Another prompt global is being initialized");
@@ -299,8 +299,11 @@ public final class PromptHost {
         if(s.definitions.containsKey(name) || s.globals.containsKey(name))
             throw new SourceFailure("Prompt symbol already defined");
         if(s.globals.size()>=256) throw new SourceFailure("Too many globals in the terminal scope");
-        long address=DataHeap.calloc(8,s.durableHeap);
-        s.pendingGlobal=new Global(name,address,f64!=0 ? AirWordClass.Type.F64 : AirWordClass.Type.I64);
+        if(extent<0 || extent>256 || (width!=1 && width!=2 && width!=4 && width!=8) || (extent==0 && width!=8))
+            throw new IllegalStateException("Invalid HolyC primitive array storage");
+        long address=DataHeap.calloc(width*Math.max(1,extent),s.durableHeap);
+        if(address==0) throw new OutOfMemoryError("HolyC global data");
+        s.pendingGlobal=new Global(name,address,raw,extent,f64!=0 ? AirWordClass.Type.F64 : AirWordClass.Type.I64);
         return address;
     }
 
@@ -309,6 +312,7 @@ public final class PromptHost {
         if(s.cc!=cc || s.pendingGlobal==null) throw new IllegalStateException("Missing prompt global initializer");
         var global=s.pendingGlobal;
         if(initialized!=0) {
+            if(global.extent()!=0) throw new IllegalStateException("Unsupported managed array initializer");
             long count=(long)s.count.invokeExact(cc);
             if((long)s.valid.invokeExact(cc,count)==0) throw new IllegalStateException("Invalid global initializer CIR");
             AirWordClass.Function body;

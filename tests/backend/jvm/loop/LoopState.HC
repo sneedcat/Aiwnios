@@ -105,6 +105,8 @@ U0 LoopBind(CCmpCtrl *cc) {
   CmpAddKw(h,"include",KW_INCLUDE);
   CmpAddKw(h,"define",KW_DEFINE);
 #endif
+  CmpAddKw(h,"sizeof",KW_SIZEOF);
+  CmpAddKw(h,"offset",KW_OFFSET);
   CmpAddKw(h,"extern",KW_EXTERN);
   CmpAddKw(h,"class",KW_CLASS);
   CmpAddKw(h,"union",KW_UNION);

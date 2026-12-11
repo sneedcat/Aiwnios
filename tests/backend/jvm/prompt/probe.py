@@ -261,6 +261,22 @@ def assignment_expressions(binary,native,env,argv,options):
                      b'session 14 1 -202\ndefinitions 10')
 
 
+def layout_queries(binary,native,env,argv,options):
+    cases=[
+        ('sizeof(I64);',8), ('sizeof(U8*);',8), ('sizeof(F64);',8),
+        ('I16 a[3][4];',None), ('sizeof(a);',24),
+        ('class TinyRecord{U8 tag;I64 value;I16 flags[3];}; TinyRecord state;',None),
+        ('sizeof(TinyRecord);',15), ('offset(TinyRecord.value);',1),
+        ('offset(state.flags);',9), ('sizeof(TinyRecord.flags);',6),
+        ('sizeof(state.flags);',6),
+        ('I64 LocalSize(){I16 cells[6];return sizeof(cells);}',None), ('LocalSize;',12),
+        ('I64 TinySize(){TinyRecord x;return sizeof(x)+offset(x.value);}',None), ('TinySize;',16),
+        ('offset(TinyRecord.nope);','error'), ('sizeof(I32);',4),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-layout-queries',cases,
+                     b'session 12 1 4\ndefinitions 4')
+
+
 def addressable_locals(binary,native,env,argv,options):
     cases=[
         ('I64 Bump(I64 *p){*p=*p+3;return *p;}',None),
@@ -677,6 +693,7 @@ def run(binary,boot,jdk,air,out):
     discarded_calls(binary,native,env,argv,options)
     short_circuit(binary,native,env,argv,options)
     comparisons(binary,native,env,argv,options)
+    layout_queries(binary,native,env,argv,options)
     addressable_locals(binary,native,env,argv,options)
     assignment_expressions(binary,native,env,argv,options)
     compound_division(binary,native,env,argv,options)

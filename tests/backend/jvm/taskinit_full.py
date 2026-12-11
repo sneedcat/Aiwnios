@@ -12,8 +12,8 @@ from probe import ROOT
 
 
 HERE = Path(__file__).resolve().parent
-METHODS = "TaskInit,JobCtrlInit,QueInit,HashTableNew,Layout,TaskInspect,ExpectedCount"
-EXTERNALS = b"extern CBlkDevGlbls blkdev;\nextern CTextGlbls text;\n"
+METHODS = "TaskInit,JobCtrlInit,QueInit,HashTableNew,Seed,Layout,TaskInspect,ExpectedCount"
+EXTERNALS = b"extern CBlkDevGlbls blkdev;\nextern CTextGlbls text;\nextern CCntsGlbls cnts;\n"
 
 
 def unchanged():
@@ -28,6 +28,7 @@ def unchanged():
         (src / "CQue.HC").read_bytes(),
         body("Job.HC", b"U0 JobCtrlInit(", b"\nU0 TaskRst"),
         body("KHashB.HC", b"CHashTable *HashTableNew(", b"\nU0 HashDel("),
+        body("KMathB.HC", b"I64 Seed(", b"I64 AbsI64("),
         body("KTask.HC", b"I64 TaskInit(", b"\nU0 CallPooPoo()"),
         (HERE / "TaskFullLayout.HC").read_bytes(),
         (HERE / "TaskPrefixChecks.HC").read_bytes(),
@@ -66,7 +67,7 @@ def run(aiwnios, boot, jdk):
                         "--import", "MAlloc=aiwnios/runtime/DataHeap.malloc:(JJ)J",
                         "--import", "DrvTextAttrGet=aiwnios/runtime/TaskHost.driveTextAttr:(J)J",
                         "--import", "StrNew=aiwnios/runtime/GuestStrings.strNew:(JJ)J",
-                        "--import", "Seed=aiwnios/runtime/TaskHost.seed:(JJ)J",
+                        "--data-import", "cnts=aiwnios/runtime/TaskHost.counts:()J",
                         aiwnios, root, guest_source, METHODS, d / "KernelTaskHarness.class"],
                        env=env, timeout=60, check=True)
         host = ROOT / "runtime/jvm/aiwnios/runtime"

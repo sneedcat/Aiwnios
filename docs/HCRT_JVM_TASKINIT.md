@@ -71,8 +71,9 @@ Identical native and JVM result rows cover the default `/Home`, an inherited
 current directory, and a configured drive/home. Each covers 1,046 task,
 queue, and hash-table checks, plus stack size, display and current directory.
 The Java fixture also checks the drive pointer and deterministic seed update.
+The original HolyC Seed runs in JVM bytecode, including its locked bit reset.
 
-The fixture provides owned global regions and the task/drive/seed host
+The fixture provides owned global regions and the task and drive host
 bindings. These are not an OS bootstrap or a scheduler. The code heap
 contains an initialized descriptor but no executable allocation support.
 This independently verifies TaskInit; the real ordered HCRT probe still

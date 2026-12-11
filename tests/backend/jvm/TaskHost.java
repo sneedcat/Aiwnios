@@ -13,10 +13,9 @@ public final class TaskHost {
     private static HeapBootstrap heap;
     private static DataHeap data;
     private static DataHeap.TaskBinding binding;
-    private static MemorySegment text, blkdev;
+    private static MemorySegment text, blkdev, counts;
     private static final long JIFFIES=0xaabb998812345678L, INITIAL_SEED=0x456789fe13L;
     private static final ValueLayout.OfLong LONG=ValueLayout.JAVA_LONG_UNALIGNED;
-    private static final java.lang.invoke.VarHandle FLAGS=ValueLayout.JAVA_INT.varHandle();
 
     public static long heapCtrlInit(long control,long task,long kind) {
         long handle=heap.heapCtrlInit(control,task,kind);
@@ -25,6 +24,7 @@ public final class TaskHost {
     }
     public static long text() { return text.address(); }
     public static long blkdev() { return blkdev.address(); }
+    public static long counts() { return counts.address(); }
     public static long driveTextAttr(long letter) {
         if (letter!=':') throw new AssertionError("Unexpected drive query");
         int c=Character.toUpperCase(blkdev.get(ValueLayout.JAVA_BYTE,layout[5]));
@@ -32,16 +32,6 @@ public final class TaskHost {
         int bg=c<='B' ? 11 : c<='L' ? 2 : c<='P' ? 10 : c<='S' ? 12 : 2;
         return bg*16+new int[]{0,1,4}[c%3];
     }
-    public static long seed(long seed,long task) {
-        if (seed!=0 || task==0) throw new AssertionError("Unexpected seed input");
-        MemorySegment t=data.allocation(task);
-        FLAGS.getAndBitwiseAnd(t,layout[7],~(1 << (int) layout[17]));
-        long result=INITIAL_SEED ^ JIFFIES;
-        same(t.get(LONG,layout[6]),INITIAL_SEED);
-        t.set(LONG,layout[6],result);
-        return result;
-    }
-
     private static Method method(String name,int argc) throws Exception {
         Class<?>[] types=new Class<?>[argc];
         java.util.Arrays.fill(types,long.class);
@@ -60,6 +50,8 @@ public final class TaskHost {
             MemorySegment fs=d.allocation(previous);
             text=a.allocate(layout[1],16);
             blkdev=a.allocate(layout[2],16);
+            counts=a.allocate(layout[18],16);
+            counts.set(LONG,layout[19],JIFFIES);
             char boot="ADS".charAt(branch);
             text.set(LONG,layout[3],84+branch);
             text.set(LONG,layout[4],29+branch);
@@ -104,6 +96,7 @@ public final class TaskHost {
                 heap=null;
                 text=null;
                 blkdev=null;
+                counts=null;
                 data=null;
             }
         }
@@ -111,7 +104,7 @@ public final class TaskHost {
 
     public static void main(String[] args) throws Exception {
         guest=Class.forName("KernelTaskHarness");
-        layout=new long[18];
+        layout=new long[20];
         for (int i=0;i<layout.length;i++) layout[i]=(long)method("Layout",1).invoke(null,(long)i);
         for (int branch=0;branch<3;branch++) one(branch);
     }

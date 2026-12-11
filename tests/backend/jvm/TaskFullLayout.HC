@@ -18,6 +18,8 @@ I64 Layout(I64 n) {
   case 15: return offset(CBlkDevGlbls.let_to_drv);
   case 16: return MEM_DFT_STK;
   case 17: return TASKf_NONTIMER_RAND;
+  case 18: return sizeof(CCntsGlbls);
+  case 19: return offset(CCntsGlbls.jiffies);
   default: return -1;
   }
 }

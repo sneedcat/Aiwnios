@@ -65,11 +65,13 @@ public final class HcrtSecondScheduler {
         try {
             guest.getMethod("SchedulePrepare", long.class, long.class, long.class, long.class)
                     .invoke(null, child, adam, cpu, output);
+            long childStack;
             try (var state = runtime.initializeChild(child, 0)) {
                 long fields = (long)guest.getMethod("TaskInspect", long.class).invoke(null, child);
                 same(fields, (long)guest.getMethod("ExpectedCount").invoke(null));
                 long childHeap = inspect(child, 7);
-                if (childHeap == parentHeap || childHeap == 0 || inspect(child, 10) == 0)
+                childStack = inspect(child, 10);
+                if (childHeap == parentHeap || childHeap == 0 || childStack == 0)
                     throw new AssertionError("Child lacks its own heap or stack");
                 guest.getMethod("ScheduleLink", long.class, long.class).invoke(null, child, adam);
                 long flagsOff = (long)guest.getMethod("Layout", long.class).invoke(null, 7L);
@@ -129,9 +131,13 @@ public final class HcrtSecondScheduler {
                 same(NativeMemory.load(adam+flagsOff, 4), parentFlags);
                 System.out.printf("Second HolyC task ran exactly once: %d TaskInit checks, child heap, Adam links restored%n", fields);
             }
+            try {
+                DataHeap.msize(childStack);
+                throw new AssertionError("Finished child stack allocation was not reclaimed");
+            } catch (IllegalArgumentException expected) {}
         } finally {
-            // The common bounded probe arena also owns the task's auxiliary
-            // allocations. No long-running TaskEnd/reaper is installed here.
+            // The child-owned heap was retired after guest unlinking.
+            // These two allocations belong to Adam's heap.
             DataHeap.free(output);
             DataHeap.free(child);
         }

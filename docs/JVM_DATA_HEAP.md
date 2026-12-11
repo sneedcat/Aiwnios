@@ -151,3 +151,10 @@ still confines the heap to its creating thread.
 This does not make AIR raw-pointer loads/stores atomic or give a parked
 task's addresses a lifetime guarantee. The scheduler must coordinate guest
 reads, writes and release of any memory that a guest still uses.
+
+After task exit, the host may retire a heap with `retireHeap(handle)`. This
+requires no active scope or task binding against that heap and refuses to
+reclaim a block that still backs a registered task. It releases the heap's
+control block and allocations, including stack backing, without touching
+the parent heap. The scheduler must already have removed the task from all
+guest queues and stopped anyone holding escaped addresses.

@@ -22,7 +22,6 @@ public final class DataHeap implements AutoCloseable {
     private static final long TASK_SIGNATURE = 8, TASK_DATA_HEAP = 40;
     private static final long TASK_PREFIX = TASK_DATA_HEAP + Long.BYTES;
     private static final ThreadLocal<Scope> current = new ThreadLocal<>();
-    private final Arena controls;
     private final boolean shared;
     private final Map<Long, Heap> heaps = new HashMap<>();
     private final NavigableMap<Long, Block> blocks = new TreeMap<>(Long::compareUnsigned);
@@ -34,10 +33,15 @@ public final class DataHeap implements AutoCloseable {
     private boolean closed;
 
     private static final class Heap {
+        final Arena arena;
         final MemorySegment control;
         long used;
+        int scopes;
 
-        Heap(MemorySegment control) { this.control = control; }
+        Heap(Arena arena, MemorySegment control) {
+            this.arena = arena;
+            this.control = control;
+        }
 
         void account(long difference) {
             used += difference;
@@ -65,7 +69,6 @@ public final class DataHeap implements AutoCloseable {
     private DataHeap(long maxBytes, boolean shared) {
         if (maxBytes < CTRL_BYTES) throw new IllegalArgumentException("Data-heap budget is too small");
         this.shared = shared;
-        controls = arena();
         limit = maxBytes;
     }
 
@@ -77,11 +80,54 @@ public final class DataHeap implements AutoCloseable {
     public synchronized long registerHeap() {
         checkOpen();
         if (limit - committed < CTRL_BYTES) throw new IllegalStateException("Data-heap budget exhausted");
-        MemorySegment control = controls.allocate(CTRL_BYTES, 16);
-        control.set(ValueLayout.JAVA_INT, CTRL_SIGNATURE, 'H');
-        heaps.put(control.address(), new Heap(control));
-        committed += CTRL_BYTES;
-        return control.address();
+        Arena arena = arena();
+        try {
+            MemorySegment control = arena.allocate(CTRL_BYTES, 16);
+            control.set(ValueLayout.JAVA_INT, CTRL_SIGNATURE, 'H');
+            heaps.put(control.address(), new Heap(arena, control));
+            committed += CTRL_BYTES;
+            return control.address();
+        } catch (RuntimeException | Error failure) {
+            arena.close();
+            throw failure;
+        }
+    }
+
+    /**
+     * Retire a heap after its guest has stopped and unbound its task. Releases
+     * only allocations charged to that heap. The scheduler must already have
+     * quiesced anyone with its escaped raw addresses.
+     */
+    public synchronized void retireHeap(long handle) {
+        checkOpen();
+        Heap heap = heaps.get(handle);
+        if (heap == null) throw new IllegalArgumentException("Unregistered Aiwnios data heap");
+        if (heap.scopes != 0)
+            throw new IllegalStateException("Data heap still has active scopes");
+        for (TaskBinding binding : tasks.values())
+            if (binding.heap == heap)
+                throw new IllegalStateException("Data heap still has a registered task");
+        var it = blocks.entrySet().iterator();
+        while (it.hasNext()) {
+            var entry = it.next();
+            Block block = entry.getValue();
+            if (block.heap != heap) continue;
+            // Do not reclaim another still-bound task allocated in this heap.
+            if (tasks.containsKey(entry.getKey()))
+                throw new IllegalStateException("Data heap still owns a registered task allocation");
+        }
+        it = blocks.entrySet().iterator();
+        while (it.hasNext()) {
+            Block block = it.next().getValue();
+            if (block.heap != heap) continue;
+            block.arena.close();
+            it.remove();
+            heap.account(-block.total);
+            committed -= block.total + ALIGNED_HEADER - HEADER;
+        }
+        heap.arena.close();
+        heaps.remove(handle);
+        committed -= CTRL_BYTES;
     }
 
     // Checked segment for the same-package bootstrap host, never a reinterpretation.
@@ -163,9 +209,11 @@ public final class DataHeap implements AutoCloseable {
     /** Establish the registered heap that native t=0 would get from Fs. */
     public synchronized Scope enter(long defaultHeap) {
         checkOpen();
-        if (!heaps.containsKey(defaultHeap)) throw new IllegalArgumentException("Unregistered default data heap");
+        Heap heap = heaps.get(defaultHeap);
+        if (heap == null) throw new IllegalArgumentException("Unregistered default data heap");
         Scope scope = new Scope(this, defaultHeap, current.get());
         current.set(scope);
+        ++heap.scopes;
         ++scopes;
         return scope;
     }
@@ -190,7 +238,10 @@ public final class DataHeap implements AutoCloseable {
             if (current.get() != this) throw new IllegalStateException("Data-heap scopes must close in reverse order");
             if (previous == null) current.remove();
             else current.set(previous);
-            synchronized (owner) { --owner.scopes; }
+            synchronized (owner) {
+                --owner.heaps.get(defaultHeap).scopes;
+                --owner.scopes;
+            }
         }
     }
 
@@ -296,7 +347,7 @@ public final class DataHeap implements AutoCloseable {
         if (scopes != 0) throw new IllegalStateException("Close active data-heap scopes first");
         tasks.clear();
         for (Block block : blocks.values()) block.arena.close();
-        controls.close();
+        for (Heap heap : heaps.values()) heap.arena.close();
         blocks.clear();
         heaps.clear();
         closed = true;

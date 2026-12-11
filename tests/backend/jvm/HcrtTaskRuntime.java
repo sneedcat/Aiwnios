@@ -86,7 +86,10 @@ public final class HcrtTaskRuntime implements AutoCloseable {
         ChildBootstrap child = scope.initializingChild;
         if (child != null) {
             long result = child.heaps.heapCtrlInit(control, task, kind);
-            if (kind == 0) child.binding = scope.data.bindTask(task, result);
+            if (kind == 0) {
+                child.dataHandle = result;
+                child.binding = scope.data.bindTask(task, result);
+            }
             return result;
         }
         long result = scope.heaps.heapCtrlInit(control, task, kind);
@@ -125,12 +128,23 @@ public final class HcrtTaskRuntime implements AutoCloseable {
     public static void free(long pointer) { DataHeap.free(pointer); }
 
     static final class ChildBootstrap implements AutoCloseable {
+        private final DataHeap owner;
         private final HeapBootstrap heaps;
+        private long dataHandle;
         private DataHeap.TaskBinding binding;
-        ChildBootstrap(DataHeap owner, long address) { heaps = new HeapBootstrap(owner, address); }
+
+        ChildBootstrap(DataHeap owner, long address) {
+            this.owner = owner;
+            heaps = new HeapBootstrap(owner, address);
+        }
+
         @Override public void close() {
-            if (binding != null) binding.close();
-            heaps.close();
+            try {
+                if (binding != null) binding.close();
+                if (dataHandle != 0) owner.retireHeap(dataHandle);
+            } finally {
+                heaps.close();
+            }
         }
     }
 

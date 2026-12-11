@@ -84,6 +84,39 @@ public final class SharedHeapOracle {
                 DataHeap.free(task);
             }
         }
-        System.out.println("Shared JVM heap: 1,600 allocations, eight virtual threads, ownership and close checks passed");
+        try (var owner = DataHeap.shared(8192)) {
+            long parent = owner.registerHeap();
+            long child = owner.registerHeap();
+            long task;
+            long childAllocation;
+            var control = owner.control(child);
+            try (var main = owner.enter(parent)) {
+                task = DataHeap.calloc(64, 0);
+                owner.allocation(task).set(ValueLayout.JAVA_LONG, 40, child);
+                try (var binding = owner.bindTask(task, child)) {
+                    rejected(() -> owner.retireHeap(child));
+                    rejected(() -> owner.retireHeap(parent));
+                    try (var scope = owner.enterTask(task)) {
+                        childAllocation = DataHeap.calloc(4096, 0);
+                        same(DataHeap.msize(childAllocation), 4096);
+                        rejected(() -> owner.retireHeap(child));
+                    }
+                }
+                owner.retireHeap(child);
+                if (control.scope().isAlive()) throw new AssertionError("Retired heap control remains alive");
+                same(DataHeap.msize(task), 72);
+                try {
+                    DataHeap.msize(childAllocation);
+                    throw new AssertionError("Child allocation survived retirement");
+                } catch (IllegalArgumentException expected) {}
+                same(owner.allocation(task).byteSize(), 64);
+                long returnedBudget = DataHeap.calloc(4096, 0);
+                if (returnedBudget == 0) throw new AssertionError("Heap budget was not reclaimed");
+                DataHeap.free(returnedBudget);
+                DataHeap.free(task);
+            }
+            owner.retireHeap(parent);
+        }
+        System.out.println("Shared JVM heap: 1,600 allocations, eight virtual threads, ownership, retirement and close checks passed");
     }
 }

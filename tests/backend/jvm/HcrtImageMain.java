@@ -14,7 +14,14 @@ public final class HcrtImageMain {
 
     public static void main(String[] args) throws Exception {
         boolean prompt = args.length == 1 && args[0].equals("--prompt");
-        if (args.length != 0 && !prompt) throw new IllegalArgumentException("Only --prompt is accepted");
+        boolean desktop = args.length == 1 && args[0].equals("--desktop");
+        boolean terminalTest = args.length == 1 && args[0].equals("--terminal-test");
+        if (args.length != 0 && !prompt && !desktop && !terminalTest)
+            throw new IllegalArgumentException("Expected --prompt, --desktop, or --terminal-test");
+        if ((desktop || terminalTest) && HcrtImageMain.class.getResource("/boot/terminal") == null)
+            throw new IllegalArgumentException("This image has no desktop terminal");
+        if (desktop || terminalTest) System.setProperty("hcrt.terminal",desktop?"desktop":"headless");
+        else System.clearProperty("hcrt.terminal");
         if (prompt && HcrtImageMain.class.getResource("/boot/prompt") == null)
             throw new IllegalArgumentException("This image has no compiled HolyC prompt");
         System.setProperty("hcrt.prompt", Boolean.toString(prompt));

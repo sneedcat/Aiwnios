@@ -63,6 +63,16 @@ public final class HcrtDynamicSpawn {
         host.verifyRootReturnsFirst();
     }
 
+    /** Run a platform entry that can spawn one registered terminal task. */
+    static void runManaged(HcrtTaskRuntime runtime, MethodHandle desktop, MethodHandle terminal) throws Throwable {
+        if (!BODY.equals(desktop.type()) || !BODY.equals(terminal.type()))
+            throw new IllegalArgumentException("Invalid guest terminal entry");
+        var host = new HcrtDynamicSpawn(runtime);
+        long handle = NEXT_HANDLE.getAndIncrement();
+        host.entries.put(handle,terminal);
+        host.run(desktop,handle,1);
+    }
+
     /** Exact 64-bit HolyC Spawn import signature. */
     public static long spawn(long target, long argument, long name, long requestedCpu,
                              long parent, long stackSize, long flags) throws Throwable {
@@ -166,11 +176,15 @@ public final class HcrtDynamicSpawn {
     }
 
     private void run(String name, long argument, int expectedChildren) throws Throwable {
+        run(body(name),argument,expectedChildren);
+    }
+
+    private void run(MethodHandle root, long argument, int expectedChildren) throws Throwable {
         long childSentinel = inspect(adam, 3);
         Throwable failure = null;
         try {
             GuestScheduler.run(runtime.data(), FS, GS, cpu,
-                List.of(new GuestScheduler.Entry(adam, wrap(body(name)), argument)));
+                List.of(new GuestScheduler.Entry(adam, wrap(root), argument)));
         } catch (Throwable t) { failure = t; }
         // Keep each parent alive until all possible descendants are joined.
         // Then retire from newest descendant outwards, including failed runs.

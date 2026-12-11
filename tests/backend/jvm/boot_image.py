@@ -16,13 +16,14 @@ def emit(java, output, classes, args, startup_flags, checked):
     args[14] = "@tables"
     properties = dict(item[2:].split("=",1) for item in startup_flags if item.startswith("-D"))
     if ("hcrt.compilerRecords" not in properties or len(properties) != len(startup_flags) or
-            properties.keys() - {"hcrt.compilerRecords", "hcrt.keyboardRecord", "hcrt.mouseRecord", "hcrt.kmain", "hcrt.prompt"}):
+            properties.keys() - {"hcrt.compilerRecords", "hcrt.keyboardRecord", "hcrt.mouseRecord", "hcrt.kmain", "hcrt.prompt", "hcrt.terminal"}):
         raise ValueError("Missing or invalid compiled startup calls in standalone image")
     prompt = properties.get("hcrt.prompt") == "true"
+    terminal = properties.get("hcrt.terminal") == "headless"
     input_command = None
     if prompt:
         from prompt_start import SMOKE_COMMAND, resources
-        input_command = SMOKE_COMMAND
+        if not terminal: input_command = SMOKE_COMMAND
     with tempfile.TemporaryDirectory(prefix=".aiwn-jvm-image-", dir=output.parent) as work:
         d = Path(work)
         staged = d / "boot.jar"
@@ -40,6 +41,8 @@ def emit(java, output, classes, args, startup_flags, checked):
                 jar.writestr("boot/prompt", "true")
                 for path in resources(classes):
                     jar.write(path, str(path.relative_to(classes)))
+            if terminal:
+                jar.writestr("boot/terminal", "true")
             jar.write(classes / "tables.txt", "boot/tables.txt")
             for cls in sorted(classes.rglob("*.class")):
                 jar.write(cls, str(cls.relative_to(classes)))
@@ -48,11 +51,13 @@ def emit(java, output, classes, args, startup_flags, checked):
         sandbox = d / "run"
         sandbox.mkdir()
         options = [java, "--illegal-native-access=deny", "-Xverify:all", "-jar", staged]
-        if prompt:
+        if terminal:
+            options.append("--terminal-test")
+        elif prompt:
             options.append("--prompt")
         run = subprocess.run(options,cwd=sandbox, env={"PATH": "", "LC_ALL": "C"},
                              check=True, timeout=60, text=True, capture_output=True, input=input_command)
-        proof = r"^(?:boot-(?:def|cmp|misc|key|keyboard|mouse|mouse-sdl|kmain|prompt)|task-(?:second|yield|spawn)|JVM HCRT initializers:) [^\r\n]+$"
+        proof = r"^(?:boot-(?:def|cmp|misc|key|keyboard|mouse|mouse-sdl|kmain|prompt|terminal)|task-(?:second|yield|spawn)|JVM HCRT initializers:) [^\r\n]+$"
         if re.findall(proof, run.stdout, re.M) != re.findall(proof, checked, re.M):
             raise ValueError("Standalone boot differs from the checked JVM transcript")
         os.link(staged, output)

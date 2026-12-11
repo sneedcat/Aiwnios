@@ -14,7 +14,7 @@ import java.util.Map;
 public final class HcrtKeyboard implements AutoCloseable {
     private static final String DEFAULT_KEYS = "aAz-09", SIGNATURE = "JJ:J";
     private static final ThreadLocal<HcrtKeyboard> ACTIVE = new ThreadLocal<>();
-    private final Arena arena = Arena.ofConfined();
+    private final Arena arena = Arena.ofShared();
     private final GuestDisplay display;
     private final Class<?> guest;
     private final Map<String,Long> addresses;
@@ -56,6 +56,37 @@ public final class HcrtKeyboard implements AutoCloseable {
         if (scope == null || scope.task != TaskContext.load(0, 0xf0))
             throw new IllegalStateException("Inactive keyboard scope");
         return scope;
+    }
+
+    /** Only the scheduled Adam input pump may borrow the registered keyboard. */
+    AutoCloseable enterWorker() {
+        if (ACTIVE.get()!=null || task!=TaskContext.load(0,0xf0))
+            throw new IllegalStateException("Keyboard worker needs Adam context");
+        ACTIVE.set(this);
+        return () -> {
+            if (ACTIVE.get()!=this) throw new IllegalStateException("Mismatched keyboard worker");
+            ACTIVE.remove();
+        };
+    }
+
+    public long keyScan(char key, boolean ctrlAlt) throws Exception {
+        long scan=(long)guest.getMethod("Char2ScanCode",long.class,long.class).invoke(null,(long)key,0L);
+        if (scan==0) throw new IllegalArgumentException("Unknown HolyC key");
+        return scan | (ctrlAlt ? call("FontKeyFlags") : 0);
+    }
+
+    int routeKeys(long buffer, java.util.function.IntConsumer printable) throws Exception {
+        if (current()!=this || !ready) throw new IllegalStateException("Keyboard route needs Adam");
+        var pop=guest.getMethod("DispatchPop",long.class);
+        var decode=guest.getMethod("ScanCode2Char",long.class);
+        long mask=call("KeyUpFlag") | call("FontKeyFlags");
+        int count=0;
+        while ((long)pop.invoke(null,buffer)!=0) {
+            long scan=NativeMemory.load(buffer,8);
+            if ((scan & mask)==0) printable.accept((int)(long)decode.invoke(null,scan));
+            ++count;
+        }
+        return count;
     }
 
     private long address(String name) {

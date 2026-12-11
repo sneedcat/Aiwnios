@@ -204,7 +204,7 @@ def bootstrap(binary, root, env):
     return log
 
 def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, task_init=False,
-        second_task=False, live=None, compiler_tables=False, compiler_init=False, bundle=None, keyboard=False, mouse=False, kmain=False, prompt=False):
+        second_task=False, live=None, compiler_tables=False, compiler_init=False, bundle=None, keyboard=False, mouse=False, kmain=False, prompt=False, terminal=False):
     binary = binary.resolve(strict=True)
     env = {k:v for k,v in os.environ.items() if not k.startswith("AIWN_")}
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", AIWN_BLOCK_BACKEND="1",
@@ -431,6 +431,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 ROOT/"runtime/jvm/aiwnios/runtime/ProgramLinker.java",
                                 ROOT/"runtime/jvm/aiwnios/runtime/GuestScheduler.java",
                                 ROOT/"runtime/jvm/aiwnios/runtime/GuestDisplay.java",
+                                ROOT/"runtime/jvm/aiwnios/runtime/GuestWindow.java",
                                 Path(__file__).parent/"HcrtTaskRuntime.java",
                                 Path(__file__).parent/"HcrtCompilerStartup.java",
                                 Path(__file__).parent/"HcrtKeyboard.java",
@@ -439,6 +440,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 ROOT/"runtime/jvm/aiwnios/runtime/GuestEnvironment.java",
                                 ROOT/"runtime/jvm/aiwnios/runtime/HcrtDisk.java",
                                 Path(__file__).parent/"HcrtKernel.java",
+                                Path(__file__).parent/"HcrtTerminal.java",
                                 Path(__file__).parent/"HcrtSecondScheduler.java",
                                 Path(__file__).parent/"HcrtDynamicSpawn.java",
                                 Path(__file__).parent/"HcrtStaticStartup.java"))
@@ -454,6 +456,9 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                 prepare(binary, root, out, air, jdk)
                 input_command = SMOKE_COMMAND
                 boot_opts.append("-Dhcrt.prompt=true")
+            if terminal:
+                boot_opts.append("-Dhcrt.terminal=headless")
+                input_command = None
             # Native access is off unless the live-compiler experiment explicitly requests it.
             if second_task or compiler_init:
                 access = ["--enable-native-access=ALL-UNNAMED", "-Xcheck:jni"] if live else ["--illegal-native-access=deny"]
@@ -484,7 +489,9 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                     kernel = re.findall(r"^boot-kmain [^\r\n]+$", started.stdout, re.M)
                     if kernel != native_kernel:
                         raise ValueError(f"Native/JVM KMain mismatch: {native_kernel!r} != {kernel!r}")
-                if prompt and re.findall(r"^boot-prompt [^\r\n]+$", started.stdout, re.M) != [SMOKE_PROOF]:
+                if terminal and re.findall(r"^boot-terminal [^\r\n]+$", started.stdout, re.M) != ["boot-terminal 8 51"]:
+                    raise ValueError("The live focused terminal did not receive its physical keyboard command")
+                if prompt and not terminal and re.findall(r"^boot-prompt [^\r\n]+$", started.stdout, re.M) != [SMOKE_PROOF]:
                     raise ValueError("The live JVM prompt did not execute the supplied HolyC command")
                 if second_task and sorted(jvm_task) != sorted(native_task):
                     raise ValueError(f"Native/JVM child task mismatch: {native_task!r} != {jvm_task!r}")
@@ -549,7 +556,10 @@ if __name__ == "__main__":
     parser.add_argument("--bundle", type=Path, help="write the verified JVM-only boot to a new executable .jar")
     parser.add_argument("--kmain", action="store_true", help="execute original KMain against Java platform services")
     parser.add_argument("--prompt", action="store_true", help="run one live HolyC prompt command after --kmain")
+    parser.add_argument("--terminal", action="store_true", help="run a focused terminal task launched via the original guest key callback")
     args=parser.parse_args()
+    if args.terminal and not args.prompt:
+        parser.error("--terminal requires --prompt")
     if args.prompt and (not args.kmain or args.live_compiler or len(args.jdk or []) > 1):
         parser.error("--prompt requires --kmain and at most one --jdk, without --live-compiler")
     if args.kmain and not args.mouse:
@@ -581,6 +591,6 @@ if __name__ == "__main__":
         else:
             heap_source = args.heap_source.resolve(strict=True) if args.heap_source else None
             run(args.run,args.jdk,args.managed,args.air_runtime.resolve(strict=True),
-                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler,args.compiler_tables,args.compiler_init,args.bundle,args.keyboard,args.mouse,args.kmain,args.prompt)
+                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler,args.compiler_tables,args.compiler_init,args.bundle,args.keyboard,args.mouse,args.kmain,args.prompt,args.terminal)
     except (OSError,ValueError,struct.error,subprocess.SubprocessError) as e:
         raise SystemExit(str(e))

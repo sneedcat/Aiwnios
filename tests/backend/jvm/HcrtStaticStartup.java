@@ -1,5 +1,6 @@
 import aiwnios.runtime.GuestEnvironment;
 import aiwnios.runtime.HcrtKernel;
+import aiwnios.runtime.HcrtTerminal;
 import aiwnios.runtime.HcrtTaskRuntime;
 import aiwnios.runtime.HcrtKeyboard;
 import aiwnios.runtime.HcrtMouse;
@@ -84,12 +85,18 @@ class HcrtStaticStartup {
                         afterCompiler.run();
                         String keyRecord = System.getProperty("hcrt.keyboardRecord");
                         boolean kmain = Boolean.getBoolean("hcrt.kmain");
-                        try (var environment = kmain ? new GuestEnvironment(runtime.data(),System.in,System.out,4096) : null;
+                        String terminal = System.getProperty("hcrt.terminal");
+                        var desktopInput = terminal == null ? null : new HcrtTerminal.FocusedInput();
+                        var desktopConsole = terminal == null ? null : new HcrtTerminal.Console();
+                        try (var environment = kmain ? new GuestEnvironment(runtime.data(),
+                                     desktopInput == null ? System.in : desktopInput,
+                                     desktopConsole == null ? System.out : desktopConsole,4096) : null;
                              var legacyDisplay = keyRecord == null || kmain ? null : runtime.createDisplay();
                              var displayScope = legacyDisplay == null ? null : legacyDisplay.enter()) {
                             var display = environment == null ? legacyDisplay : environment.display();
                             if (environment != null) environment.io().mount('T',Path.of("."),false);
-                            try (var environmentScope = environment == null ? null : environment.enter(environment.io().newTask(runtime.data(),'T'));
+                            var adamIo=environment == null ? null : environment.io().newTask(runtime.data(),'T');
+                            try (var environmentScope = environment == null ? null : environment.enter(adamIo);
                                  var keyboard = keyRecord == null ? null : new HcrtKeyboard(task,counts,globals.addresses(),display)) {
                                 if (keyboard != null) keyboard.install(keyRecord);
                                 afterKeyboard.run();
@@ -101,7 +108,9 @@ class HcrtStaticStartup {
                                         if (keyboard != null) keyboard.exercise();
                                         if (mouse != null) mouse.exercise();
                                         if (environment != null && keyboard != null) keyboard.verifyFontShortcut();
-                                        if (environment != null && Boolean.getBoolean("hcrt.prompt")) runPrompt(environment);
+                                        if (desktopInput != null)
+                                            HcrtTerminal.run(runtime,environment,adamIo,keyboard,mouse,desktopInput,desktopConsole,terminal.equals("desktop"));
+                                        else if (environment != null && Boolean.getBoolean("hcrt.prompt")) runPrompt(environment);
                                     };
                                     if (environment != null)
                                         HcrtKernel.run(runtime,startup,environment,globals.addresses(),verifyInput);
@@ -138,7 +147,7 @@ class HcrtStaticStartup {
         String liveBoot = args.length == 21 ? args[20] : null;
         Path manifest = Path.of(args[14]);
         try (var data = new StaticData(1 << 20); var blobs = Arena.ofConfined()) {
-            HcrtHeapStartup.run(Arrays.copyOf(args, 14), secondTask, (bootCell, counts) ->
+            HcrtHeapStartup.run(Arrays.copyOf(args, 14), secondTask || System.getProperty("hcrt.terminal")!=null, (bootCell, counts) ->
                     HcrtLiteralStartup.runTables(manifest, bytes -> blobs.allocateFrom(java.lang.foreign.ValueLayout.JAVA_BYTE, bytes),
                         (rest, storage, afterCompiler, afterKeyboard, afterMouse) ->
                             setTask(data, bootCell, args[15], args[16], counts, taskRecord,

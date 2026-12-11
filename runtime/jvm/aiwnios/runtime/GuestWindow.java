@@ -1,10 +1,15 @@
 package aiwnios.runtime;
 
 import javax.swing.JFrame;
+import javax.swing.JButton;
+import javax.swing.JScrollPane;
+import javax.swing.JTextArea;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
+import java.awt.BorderLayout;
 import java.awt.Dimension;
+import java.awt.Font;
 import java.awt.EventQueue;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
@@ -31,6 +36,10 @@ public final class GuestWindow implements AutoCloseable {
     private final Screen panel;
     private final Timer redraw;
     private volatile long presented = -1;
+    private JButton openTerminal;
+    private JTextArea terminal;
+    private JScrollPane terminalView;
+    private int editableSince;
 
     private final class Screen extends JPanel {
         long frame = -1;
@@ -90,6 +99,61 @@ public final class GuestWindow implements AutoCloseable {
     public boolean closeRequested() { return closeRequested.get(); }
     public int droppedInput() { return dropped.get(); }
     public long presentedFrame() { return presented; }
+
+    /** Add a scoped terminal surface without changing the existing framebuffer input target. */
+    public void addTerminal(Runnable open) throws Exception {
+        EventQueue.invokeAndWait(() -> {
+            if (terminal!=null) throw new IllegalStateException("Terminal already attached");
+            var layout = new JPanel(new BorderLayout());
+            openTerminal=new JButton("Terminal  ·  Ctrl+Alt+T");
+            openTerminal.setFocusable(false);
+            openTerminal.addActionListener(event -> open.run());
+            terminal=new JTextArea(7,60);
+            terminal.setEditable(false);
+            terminal.setFocusable(false);
+            terminal.setFont(new Font(Font.MONOSPACED,Font.PLAIN,14));
+            terminalView=new JScrollPane(terminal);
+            terminalView.setFocusable(false);
+            terminalView.setVisible(false);
+            window.setContentPane(layout);
+            layout.add(openTerminal,BorderLayout.NORTH);
+            layout.add(panel,BorderLayout.CENTER);
+            layout.add(terminalView,BorderLayout.SOUTH);
+            window.pack();
+            panel.requestFocusInWindow();
+        });
+    }
+
+    /** Keep the originating guest screen panel focused for actual keyboard scancodes. */
+    public void revealTerminal() {
+        EventQueue.invokeLater(() -> {
+            if (terminalView==null || closeRequested.get()) return;
+            terminalView.setVisible(true);
+            openTerminal.setEnabled(false);
+            window.pack();
+            panel.requestFocusInWindow();
+        });
+    }
+
+    public void terminalOutput(String text) {
+        EventQueue.invokeLater(() -> {
+            if (terminal==null || closeRequested.get()) return;
+            terminal.append(text);
+            editableSince=terminal.getDocument().getLength();
+            terminal.setCaretPosition(editableSince);
+        });
+    }
+
+    public void terminalEcho(int character) {
+        EventQueue.invokeLater(() -> {
+            if (terminal==null || closeRequested.get()) return;
+            int n=terminal.getDocument().getLength();
+            if (character=='\b' && n>editableSince) terminal.replaceRange("",n-1,n);
+            else if (character=='\n' || character=='\r') terminal.append("\n");
+            else if (character>=32 && character<127) terminal.append(Character.toString(character));
+            terminal.setCaretPosition(terminal.getDocument().getLength());
+        });
+    }
 
     private void addInput() {
         panel.addKeyListener(new KeyAdapter() {

@@ -17,13 +17,14 @@ import java.util.Map;
 public final class HcrtKernel implements AutoCloseable {
     private static final ValueLayout.OfByte BYTE = ValueLayout.JAVA_BYTE;
     private static final ThreadLocal<HcrtKernel> ACTIVE = new ThreadLocal<>();
-    private final Arena arena = Arena.ofConfined();
+    private final Arena arena = Arena.ofShared();
     private final Class<?> guest;
     private final DataHeap heap;
     private final Map<String,Long> boot;
     private final MemorySegment[] fields = new MemorySegment[12];
     private final Map<String,NativeCalls.Registration> callbacks = new LinkedHashMap<>();
     private boolean muted;
+    private Runnable terminalLauncher;
 
     private HcrtKernel(DataHeap heap, Map<String,Long> boot, Class<?> guest) throws Exception {
         this.guest = guest;
@@ -99,6 +100,25 @@ public final class HcrtKernel implements AutoCloseable {
         if (k==null || DataHeap.currentOwner()!=k.heap)
             throw new IllegalStateException("No matching JVM kernel scope");
         return k;
+    }
+
+    static HcrtKernel boundKernel() { return active(); }
+
+    AutoCloseable enterWorker() {
+        if (ACTIVE.get()!=null || DataHeap.currentOwner()!=heap)
+            throw new IllegalStateException("Kernel worker needs the owning guest heap");
+        ACTIVE.set(this);
+        return () -> {
+            if (ACTIVE.get()!=this) throw new IllegalStateException("Mismatched kernel worker");
+            ACTIVE.remove();
+        };
+    }
+
+    AutoCloseable terminalLauncher(Runnable launcher) {
+        if (active()!=this || terminalLauncher!=null)
+            throw new IllegalStateException("A terminal launcher is already installed");
+        terminalLauncher=java.util.Objects.requireNonNull(launcher);
+        return () -> terminalLauncher=null;
     }
 
     private static long field(int i) { return active().fields[i].address(); }
@@ -198,7 +218,9 @@ public final class HcrtKernel implements AutoCloseable {
         throw new UnsupportedOperationException("HolyC RegWrite not available during JVM KMain");
     }
     public static void startUserTerminal() {
-        throw new UnsupportedOperationException("HolyC User terminal task not yet available");
+        Runnable launcher=active().terminalLauncher;
+        if (launcher==null) throw new IllegalStateException("No terminal listener in this Java environment");
+        launcher.run();
     }
     public static void message(long type,long a,long b,long flags) {
         throw new UnsupportedOperationException("HolyC task message routing not yet available");

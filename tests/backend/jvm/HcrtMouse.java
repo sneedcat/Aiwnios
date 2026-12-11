@@ -11,7 +11,7 @@ import java.lang.invoke.MethodType;
 public final class HcrtMouse implements AutoCloseable {
     private static final String SIGNATURE = "JJJJ:J";
     private static final ThreadLocal<HcrtMouse> ACTIVE = new ThreadLocal<>();
-    private final Arena arena = Arena.ofConfined();
+    private final Arena arena = Arena.ofShared();
     private final Class<?> guest = Class.forName("HcrtCompiledMouse");
     private final MemorySegment state, last, grid, hardware, hardwareLast;
     private final long mutex;
@@ -47,6 +47,15 @@ public final class HcrtMouse implements AutoCloseable {
         var scope = ACTIVE.get();
         if (scope == null) throw new IllegalStateException("Inactive mouse scope");
         return scope;
+    }
+
+    AutoCloseable enterWorker() {
+        if (ACTIVE.get()!=null) throw new IllegalStateException("Mouse worker already bound");
+        ACTIVE.set(this);
+        return () -> {
+            if (ACTIVE.get()!=this) throw new IllegalStateException("Mismatched mouse worker");
+            ACTIVE.remove();
+        };
     }
 
     public static void pause() {

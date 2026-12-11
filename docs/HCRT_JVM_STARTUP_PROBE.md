@@ -419,3 +419,33 @@ printf '21*2+9;\n' |
 
 It compiles one signed integer statement supplied on stdin and returns. Without
 the archive's `--prompt` argument, startup runs without reading stdin.
+
+### Launching the desktop terminal
+
+Add `--terminal` alongside `--prompt` when building the archive. Run the
+archive with `--desktop`. Click **Terminal** or press **Ctrl+Alt+T** while the
+guest window is focused, then type a signed integer HolyC statement ending
+with a semicolon. For example, `62*3-50;` displays `136`.
+
+The button posts the same physical scancode as the keyboard shortcut.
+The original `KBCb` and `CheckForKBData` invoke the guest's `CtrlAltT`
+handler. The Java terminal service creates a child with the real
+`TaskInit`, links it into the guest task queues and uses the managed
+scheduler. The input stream only accepts reads while the child is both
+the current task and the guest's focused task. On exit, the service
+restores Adam's focus and reaps the child. This is a Java desktop view of
+one terminal task and one statement, not the native desktop or a full
+session.
+
+The automatic headless test posts actual scancodes and checks that the
+scheduled child sees all eight bytes of `21*2+9;\n` and evaluates to
+`51`. It also puts a non-terminal character into Adam's queue before
+launch to verify that this input is not delivered to the child. To
+test the graphical path on an isolated X server:
+
+```sh
+javac -cp AiwniosJvmDesktop.jar -d /tmp/desktop-oracle \
+    tests/backend/jvm/DesktopTerminalOracle.java
+xvfb-run -a java --illegal-native-access=deny -Xverify:all \
+    -cp /tmp/desktop-oracle:AiwniosJvmDesktop.jar DesktopTerminalOracle
+```

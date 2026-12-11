@@ -194,6 +194,9 @@ public final class HcrtTaskRuntime implements AutoCloseable {
     Class<?> guest() { return guest; }
     long bootTask() { return task; }
     public DataHeap data() { return data; }
+    long runnableFlag() throws ReflectiveOperationException {
+        return (long)guest.getMethod("Layout",long.class).invoke(null,22L);
+    }
 
     public void verify() throws Exception {
         if (current() != this || calls != 1 || binding == null)

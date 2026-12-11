@@ -425,8 +425,8 @@ It accepts successive commands from stdin until EOF. Without the archive's
 
 Add `--terminal` alongside `--prompt` when building the archive. Run the
 archive with `--desktop`. Click **Terminal** or press **Ctrl+Alt+T** while the
-guest window is focused, then type a signed integer HolyC statement ending
-with a semicolon. For example, `62*3-50;` displays `136`. The prompt stays
+guest window is focused, then type a HolyC expression ending with a semicolon.
+For example, `62*3-50;` displays `136`, while `1.0/4.0;` displays `0.25`. The prompt stays
 open for the next command, including after a compile error. **Ctrl+D** ends the
 terminal session; close the window to stop Aiwnios.
 

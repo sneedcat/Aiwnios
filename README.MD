@@ -283,6 +283,12 @@ Run with `--tui` for a DolDoc environment in the terminal. Use `ExitAiwnios;` to
 AIR-enabled compiler. This experimental route runs compatible functions
 without starting Aiwnios in the JVM.
 
+The [JVM boot image](docs/HCRT_JVM_STARTUP_PROBE.md) starts Aiwnios without
+Wasm or a native compiler at runtime. It can run the original interactive
+HolyC prompt and a separate original-graphics checkpoint. The full
+WinMgr/DolDoc desktop is still in progress. See the [live compiler
+examples and supported features](docs/HOLYC_JVM_LIVE_COMPILER.md).
+
 ## Internals & Documentation
 
 Aiwnios lowers HolyC from both the stage-0 C frontend (`c/parser.c`,

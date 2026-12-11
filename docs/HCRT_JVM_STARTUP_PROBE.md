@@ -477,11 +477,11 @@ original `TaskInit` and guest task queues. It runs the startup body used by
 the child owns the drawing state and presents the same original frame,
 then reaps it. The bounded headless run does not enter the desktop event
 loop. The live view runs the original outer `WinMgrTaskLoop`. Its sample
-has no attached menu or DolDoc, and the checkpoint does not verify active
-menus, document layout, or closing a guest task from its window border.
-Multicore, screen recording and nonempty ODE services are also unbound.
-The fixture reports unbound services rather than substituting a Java
-implementation for guest graphics.
+has the original editor pulldown menu but no DolDoc display, so it
+does not execute editor command handlers, document layout, or closing a
+guest task from its window border. Multicore, screen recording and nonempty
+ODE services are also unbound. The fixture reports unbound services rather
+than substituting a Java implementation for guest graphics.
 
 Use `java --illegal-native-access=deny -Xverify:all -jar AiwniosGraphics.jar
 --guest-desktop` to open a plain Java framebuffer view of the scheduled HolyC
@@ -499,6 +499,15 @@ that the visible Swing surface transitions between the exact RGB checksums
 of the independently generated native frames. On systems where the default
 EGL tries a physical GPU under Xvfb, use Mesa software rendering and disable
 Xvfb's GLX extension.
+
+The boot image builds the six actual pulldowns from `Doc/EdPullDown.DD`
+using the native build-time `MenuFile` parser; the original Java-bytecode
+guest `DrawMenu` and `WinKeyNavMenu` read live `CMenu` entries at
+runtime. The probe compares all 307,200 menu pixels for File > Save with
+the original native renderer. The Robot oracle additionally opens File with
+Alt, selects Save with Down, and checks delivery of its original paired
+Ctrl+S jobs to the focused guest. It does not write a file or use any
+Java-native menu widgets.
 
 The probe additionally posts a paired message using the normal guest
 `TaskMsg` path and consumes it with `ScanMsg` and `JobsHndlr`. It verifies

@@ -16,7 +16,7 @@ DATA = {
     "winmgr": "winmgr", "old_ms": "oldMouse", "jvm_single_ms": "clickOrigin",
     "music": "music", "ac": "autoComplete", "sys_cur_submenu_entry": "menuEntry", "ode_alloced_factor": "odeFactor", "fp_set_std_palette": "setStdPalette",
 }
-CODE = {"PaletteSetStd": 0, "DCTransform": 4, "DCLighting": 5, "SCRoutine": 1}
+CODE = {"PaletteSetStd": 0, "DCTransform": 4, "DCLighting": 5, "SCRoutine": 1, "GraphicsMenuOverlay": 1}
 
 DECLS = b"""
 #define mp_cnt 1
@@ -51,6 +51,9 @@ extern U0 CheckForKBData();
 extern U0 JvmUnsupportedMedia();
 extern U0 JvmDesktopPoll();
 extern U0 GraphicsWriteSample();
+extern U0 DrawMenu(CDC *);
+extern U8 *ScanCode2KeyName(I64);
+extern U0 GraphicsMenuOverlay(CDC *);
 extern I64 JvmGraphicsMax(I64,I64);
 extern CMenuEntry *sys_cur_submenu_entry;
 
@@ -70,6 +73,44 @@ def strip_try(source, head, end):
     c = source.index(end, b)
     return source[:a] + source[a:b].replace(b"try {", b"{", 1).replace(b"try\n", b"\n", 1) + source[c:]
 
+
+
+def source_menu(binary,root,env):
+    # Parse the fixed boot document with the actual HolyC MenuFile at build time.
+    script=root/"GraphicsMenuDump.HC"
+    script.write_bytes(Path(__file__).with_name(script.name).read_bytes())
+    result=subprocess.check_output([binary,"-F","-dc",script.name],cwd=root,env=env,stderr=subprocess.STDOUT,
+                                   timeout=40)
+    metadata=re.findall(rb"^guest-menu-state (\d+) (\d+)$",result,re.M)
+    if len(metadata)!=1:
+        raise ValueError(f"Unable to build the guest menu: {result[-3000:]!r}")
+    flags,attr=map(int,metadata[0])
+    if not 0<=attr<=255:
+        raise ValueError("Invalid native menu text attribute")
+    rows=re.findall(rb"^guest-menu (-?\d+) (-?\d+) (-?\d+) (-?\d+) ([01]) ([A-Za-z0-9_]{1,31})$",
+                    result,re.M)
+    if len(rows)!=sum(row.startswith(b"guest-menu ") for row in result.splitlines()) or not rows:
+        raise ValueError("Malformed native menu graph")
+    stmts=[b"if (!m) return NULL;",b"CMenuEntry **top=&m->sub,**tail=NULL,*entry;",
+           b"m->task=task; m->flags=%d; m->attr=%d;" % (flags,attr)]
+    top_count=0
+    for parent,code,arg1,arg2,is_dir,name in rows:
+        parent,code,arg1,arg2,is_dir=map(int,(parent,code,arg1,arg2,is_dir))
+        stmts.append(b'entry=CAlloc(sizeof(CMenuEntry),task); if (!entry) {MenuDel(m);return NULL;}'
+                     b'StrCpy(entry->name,"%s");' % name)
+        stmts.append(b'entry->msg_code=%d; entry->arg1=%d; entry->arg2=%d; entry->dir=%d;' %
+                     (code,arg1,arg2,is_dir))
+        if parent==-1 and is_dir:
+            stmts.append(b"*top=entry; top=&entry->next; tail=&entry->sub;")
+            top_count+=1
+        elif parent==top_count-1 and parent>=0 and not is_dir:
+            stmts.append(b"*tail=entry; tail=&entry->next;")
+        else:
+            raise ValueError("Unexpected nesting in the native boot menu")
+    if result.splitlines().count(b"guest-menu-end %d" % top_count)!=1:
+        raise ValueError("Incomplete native menu graph")
+    return (b"CMenu *GraphicsMenuLoad(CTask *task) {\nCMenu *m=CAlloc(sizeof(CMenu),task);\n"+
+            b"\n".join(stmts)+b"\nreturn m;\n}\n")
 
 def prepare(binary, root, out, env):
     code = out / "GraphicsKernel.HC"
@@ -117,8 +158,32 @@ def prepare(binary, root, out, env):
         b"    } catch {\n      Beep;\n      Fs->catch_except=TRUE;\n      task=Fs;\n    }\n",b"    }\n",1)
     wm_task=wm_task.replace(b"      if (0) //TODO TRUE?\n\tTaskKillDying;\n",b"")
     if b"try {" in wm_task or b"} catch" in wm_task: raise ValueError("Unexpected WinMgrTask catch")
+    menu = body("Menu.HC",b"U0 DrawMenu(")
+    menu = re.sub(rb'GrPrint\(([^;\n]+),"%s",([^;\n]+)\);',rb'GrPutS(\1,\2);',menu)
+    if b"GrPrint" in menu:
+        raise ValueError("Unexpected menu format")
+    names = body("Keyboard.HC",b"U8 *Char2KeyName(",b"U0 KbdBuildSC(")
+    names = names.replace(b"U8 buf[STR_LEN]",b"U8 *buf=CAlloc(STR_LEN)")
+    names = re.sub(rb'CatPrint\(buf,("[^"]+")\);',rb'StrCpy(buf+StrLen(buf),\1);',names)
+    names = names.replace(b"return StrNew(buf);",b"return buf;")
+    if b"CatPrint" in names or b"buf[STR_LEN]" in names:
+        raise ValueError("Unexpected key name buffer or format")
+    rect = body("GrBitMap.HC",b"public I64 GrRect(",b"I64 GrRayLenMinus(")
+    rect = rect.replace(b"  CTask *win_task;",b"  CTask *win_task;\n  U16 swap_color;")
+    rect = rect.replace(b"SwapU16(&color.c0,&color.c1);",
+                        b"{swap_color=color.c0; color.c0=color.c1; color.c1=swap_color;}")
+    bitmap = body("StrA.HC",b"  char_bmp_printable[16]=",b"},")
+    bitmap_values=re.findall(rb"0x[0-9A-Fa-f]+|\b0\b",bitmap)
+    if len(bitmap_values)!=16:
+        raise ValueError("Unexpected native printable character table")
+    bitmap_init = b"U0 GraphicsPrintableInit() {\n"+b"\n".join(
+        b"char_bmp_printable[%d]=%s;" % (i,n) for i,n in enumerate(bitmap_values))+b"\n}"
     code.write_bytes(b"\n".join([
-        DECLS,graphics,pal_init,
+        DECLS,graphics,pal_init,bitmap_init,names,menu,rect,
+        body("Menu.HC",b"U0 MenuDelSub(",b"I64 MenuEntryWidth("),source_menu(binary,root,env),
+        body("GrBitMap.HC",b"public I64 GrPutChar(",b"I64 GrVPutS("),
+        body("GrAsm.HC",b"Bool IsPixCovered0(",b"U0 GrRopEquU8NoClipping("),
+        body("KMathB.HC",b"U64 CeilU64(",b"\n}")+b"\n}\n",
         body("FULL_PACKAGE.HC",b"U0 InitCPUs(",b"\nInitCPUs;"),
         (ROOT/"Src/CQue.HC").read_bytes(),
         body("Job.HC",b"U0 JobDel(",b"U0 JobQueDel("),
@@ -187,6 +252,7 @@ def prepare(binary, root, out, env):
         body("KTask.HC",b"Bool TaskValidate(",b"\nI64 TaskInit(").split(b"\n}\n",1)[0]+b"\n}\n",
         screen, body("GrScrn.HC",b"U0 GrFixZoomScale(",b"U8 term_colors["),
         body("GrScrn.HC",b"Bool GrUpdateScrn("), checks,
+        Path(__file__).with_name("GraphicsMenuChecks.HC").read_bytes(),
     ]))
     methods = [
         "TaskMsg","TaskRstAwaitingMsg","JobDel","Suspend","JobRunOne","JobsHndlr",
@@ -200,6 +266,8 @@ def prepare(binary, root, out, env):
         "WinMgrSleep","WinCalcIdles","WinQueIPMsgs","WinMsUpdate","WinRefocus","WinMgrTaskLoop",
         "WinInside","WinCursorPosSet","WinKeyNavMenu","WinOnTopWindows","WinToTop",
         "TaskQueIns","TaskQueRem","DocPut","DocDisplay","DocLock","DocUnlock","LBEqu","MenuTask","MenuEntryWidth",
+        "GraphicsPrintableInit","Char2KeyName","ScanCode2KeyName","DrawMenu","GrRect","GrPutChar","GrPutS",
+        "IsPixCovered0","CeilU64","GraphicsMenuOverlay","GraphicsMenuLoad","MenuDel","MenuDelSub","GraphicsMenuFixture",
         "KbdMsgsQue","FifoI64Flush","CtrlInsideRect","CtrlInside","SleepUntil","GrScaleZoom","tS","TaskDerivedValsUpdate","Blink","BreakLock","ClampI64","Clamp",
         "Max","SqrI64","DistSqrI64","AbsI64","RandU16","HashStr","HashMix","HashIdx","HashFind",
         "HashSingleTableFind","HashAdd","HashTableNew","HashLstAdd","HashDefineLstAdd","TaskValidate",
@@ -225,6 +293,7 @@ def prepare(binary, root, out, env):
         "FifoI64Rem":"aiwnios/runtime/HcrtKeyboard.fifoRemove:(JJ)J@2",
         "MsUpdate":"aiwnios/runtime/HcrtMouse.applyPosition:(JJJJJ)V",
         "JvmUnsupportedMedia":f"{HOST}.unsupportedMedia:()V","JvmDesktopPoll":f"{HOST}.desktopPoll:()V",
+        "Char2ScanCode":"aiwnios/runtime/HcrtKeyboard.encode:(JJ)J","StrCpy":f"{HOST}.strCpy:(JJ)J",
         "JvmGraphicsMax":"java/lang/Math.max:(JJ)J","StrLen":f"{HOST}.strLen:(J)J","DocRecalc":f"{HOST}.unsupportedRecalc:(JJ)J",
         "Kill":f"{HOST}.unsupportedKill:(JJJ)J",
         "__GetTicksHP":"aiwnios/runtime/GuestHostIO.ticksMicros:()J",
@@ -238,7 +307,7 @@ def prepare(binary, root, out, env):
         "JvmUnsupportedOde":f"{HOST}.unsupportedOde:(J)V","DocUpdateTaskDocs":f"{HOST}.unsupportedDocument:(J)V",
     }
     data = {n:f"{HOST}.{m}:()J" for n,m in DATA.items()}
-    data.update(sys_semas="aiwnios/runtime/HcrtKernel.semas:()J",
+    data.update(char_bmp_printable=f"{HOST}.printable:()J",sys_semas="aiwnios/runtime/HcrtKernel.semas:()J",
                 scrncast="aiwnios/runtime/HcrtKernel.screencast:()J",
                 ms="aiwnios/runtime/HcrtMouse.mouse:()J",ms_last="aiwnios/runtime/HcrtMouse.last:()J",
                 ms_hard="aiwnios/runtime/HcrtMouse.hardware:()J",
@@ -280,6 +349,19 @@ FileWrite("GraphicsFrameB.bin",gr.scrn_image->body,640*480);
 I64 i;
 "boot-graphics-jobs %d\\n", GraphicsJobsCheck;
 for(i=0;i<9;i++) "boot-graphics %d %d\\n", i, GraphicsInspect(i);
+KBCb('f',Char2ScanCode('f')|SCF_ALT|SCF_CTRL);
+CheckForKBData;
+extern CMenuEntry *sys_cur_submenu_entry;
+Fs->cur_menu=MenuFile("::/Doc/EdPullDown.DD");
+sys_focus_task=Fs;
+CDC *menu_frame=DCNew(GR_WIDTH,GR_HEIGHT,Fs);
+DCFill(menu_frame,BLUE);
+ms.pos.x=1; ms.pos.y=FONT_HEIGHT+1;
+DrawMenu(menu_frame);
+if (sys_cur_submenu_entry && sys_cur_submenu_entry->arg1==CH_CTRLS) {
+  "guest-menu-selection 1\\n";
+  FileWrite("GraphicsMenuFrame.bin",menu_frame->body,640*480);
+}
 ExitAiwnios(0);
 ''')
     run = subprocess.run([binary,"-F","-dc",script.name],cwd=root,env=env,
@@ -293,5 +375,10 @@ ExitAiwnios(0);
     frames = [(root / f"GraphicsFrame{s}.bin").read_bytes() for s in ("A","B")]
     if any(len(frame) != 640*480 for frame in frames) or frames[0] == frames[1]:
         raise ValueError("Native oracle did not render two distinct 640×480 images")
+    if "guest-menu-selection 1" not in run.stdout.splitlines():
+        raise ValueError(f"Native pulldown menu failed to select the original Save command: {run.stdout[-2000:]}")
+    menu=(root / "GraphicsMenuFrame.bin").read_bytes()
+    if len(menu)!=640*480 or not {1,14}.issubset(set(menu)):
+        raise ValueError("Native oracle did not draw the full active pulldown")
     return [f"boot-graphics-frame {i} {hashlib.sha256(frame).hexdigest()}"
-            for i,frame in enumerate(frames)] + values + jobs
+            for i,frame in enumerate(frames)] + values + jobs + [f"boot-graphics-menu {hashlib.sha256(menu).hexdigest()}"]

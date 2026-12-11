@@ -105,6 +105,8 @@ I64 GraphicsDrainJobs(I64 *words) {
     if (code==MSG_KEY_DOWN && words[0]=='x') flags|=1;
     if (code==MSG_KEY_UP && words[0]=='x') flags|=2;
     if (code==MSG_MS_MOVE && 100<=words[0]<=200 && 100<=words[1]<=200) flags|=4;
+    if (code==MSG_KEY_DOWN && words[0]==CH_CTRLS) flags|=8;
+    if (code==MSG_KEY_UP && words[0]==CH_CTRLS) flags|=16;
   }
   return (flags<<32)|n;
 }

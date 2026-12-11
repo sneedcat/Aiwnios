@@ -29,7 +29,7 @@ public final class HcrtGraphics implements AutoCloseable {
     private final Class<?> guest=Class.forName("HcrtCompiledGraphics");
     private final DataHeap heap=DataHeap.currentOwner();
     private final MemorySegment gr,winmgr,stdPalette,currentPalette,manager,drawTask,ode,setPalette;
-    private final MemorySegment oldMouse,clickOrigin,music,autoComplete,menuEntry;
+    private final MemorySegment oldMouse,clickOrigin,music,autoComplete,menuEntry,printable;
     private GuestWindow desktop;
     private final List<NativeCalls.Registration> registrations=new ArrayList<>();
     private final long cpuBytes, taskBytes;
@@ -56,11 +56,13 @@ public final class HcrtGraphics implements AutoCloseable {
             music=arena.allocate((long)bytes.invoke(null,7L),8);
             autoComplete=arena.allocate((long)bytes.invoke(null,8L),8);
             menuEntry=arena.allocate(Long.BYTES,Long.BYTES);
+            printable=arena.allocate(16L*Integer.BYTES,Integer.BYTES);
             if (cpuBytes!=64L*272) throw new IllegalStateException("Unexpected HolyC CPU ABI");
             register("PaletteSetStd",0);
             register("DCTransform",4);
             register("DCLighting",5);
             register("SCRoutine",1);
+            register("GraphicsMenuOverlay",1);
         } catch (Exception | Error failure) {
             close();
             throw failure;
@@ -98,6 +100,7 @@ public final class HcrtGraphics implements AutoCloseable {
                 g.invoke("InitCPUs");
                 g.invoke("GraphicsLoadPalette");
                 g.invoke("GraphicsInitOldMouse");
+                g.invoke("GraphicsPrintableInit");
                 g.invoke("GrInit1");
                 g.invoke("GrInit2");
                 g.invoke("GrSetUpTables");
@@ -117,10 +120,17 @@ public final class HcrtGraphics implements AutoCloseable {
                 if (jobs!=5) throw new AssertionError("Guest job queue did not deliver messages");
                 System.out.printf("boot-graphics-jobs %d%n",jobs);
                 if (g.inspect(11)!=1) throw new AssertionError("Graphics ran without original InitCPUs state");
-                try (var window = Boolean.getBoolean("hcrt.graphicsWindow")
-                        ? GuestWindow.open(environment.display(),"Aiwnios native HolyC frame") : null) {
-                    g.verifyScheduled(task,environment,adamIo,keyboard,mouse,window,first);
-                }
+                var menu=g.guest.getMethod("GraphicsMenuFixture",long.class,long.class);
+                long menuStatus=(long)menu.invoke(null,1L,0L);
+                if (menuStatus!=1 && menuStatus!=2)
+                    throw new IllegalStateException("Boot menu requires an unused guest menu slot");
+                try {
+                    System.out.printf("boot-graphics-menu %s%n",g.menuDigest(menu));
+                    try (var window = Boolean.getBoolean("hcrt.graphicsWindow")
+                            ? GuestWindow.open(environment.display(),"Aiwnios native HolyC frame") : null) {
+                        g.verifyScheduled(task,environment,adamIo,keyboard,mouse,window,first);
+                    }
+                } finally { menu.invoke(null,menuStatus==2?3L:0L,0L); }
             } finally { ACTIVE.remove(); }
         }
     }
@@ -137,6 +147,18 @@ public final class HcrtGraphics implements AutoCloseable {
             if (keyboard.routeKeys(word,ignored->{})!=1 || HcrtKernel.currentFont()==prior)
                 throw new AssertionError("HolyC keyboard did not swap the guest font");
         } finally { DataHeap.free(word); }
+    }
+
+    private String menuDigest(java.lang.reflect.Method menu) throws Exception {
+        var dcNew=guest.getMethod("DCNew",long.class,long.class,long.class,long.class);
+        long address=(long)dcNew.invoke(null,(long)WIDTH,(long)HEIGHT,0L,0L);
+        try {
+            guest.getMethod("DCFill",long.class,long.class).invoke(null,address,1L);
+            long pixels=(long)menu.invoke(null,2L,address);
+            if (pixels==0) throw new AssertionError("Original menu did not select File > Save");
+            byte[] paletteIndices=heap.allocation(pixels).asSlice(0L,WIDTH*HEIGHT).toArray(BYTE);
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(paletteIndices));
+        } finally { guest.getMethod("DCDel",long.class).invoke(null,address); }
     }
 
     private String frame(GuestDisplay display) throws Exception {
@@ -275,7 +297,7 @@ public final class HcrtGraphics implements AutoCloseable {
 
     // Only graphics-owned storage and scoped DataHeap blocks can enter these host APIs.
     private MemorySegment span(long address) {
-        for (MemorySegment s : new MemorySegment[]{gr,winmgr,stdPalette,currentPalette,manager,drawTask,ode,setPalette,oldMouse,clickOrigin,music,autoComplete,menuEntry}) {
+        for (MemorySegment s : new MemorySegment[]{gr,winmgr,stdPalette,currentPalette,manager,drawTask,ode,setPalette,oldMouse,clickOrigin,music,autoComplete,menuEntry,printable}) {
             long off=address-s.address();
             if (Long.compareUnsigned(off,s.byteSize())<0) return s.asSlice(off);
         }
@@ -307,6 +329,7 @@ public final class HcrtGraphics implements AutoCloseable {
     public static long music() { return active().music.address(); }
     public static long autoComplete() { return active().autoComplete.address(); }
     public static long menuEntry() { return active().menuEntry.address(); }
+    public static long printable() { return active().printable.address(); }
     public static long stdPalette() { return active().stdPalette.address(); }
     public static long currentPalette() { return active().currentPalette.address(); }
     public static long manager() { return active().manager.address(); }
@@ -317,6 +340,7 @@ public final class HcrtGraphics implements AutoCloseable {
     public static long DCTransform() { return active().registrations.get(1).handle(); }
     public static long DCLighting() { return active().registrations.get(2).handle(); }
     public static long SCRoutine() { return active().registrations.get(3).handle(); }
+    public static long GraphicsMenuOverlay() { return active().registrations.get(4).handle(); }
 
     // The ordered startup probe holds target_fps immediately before cnts.
     public static long counts() { return active().countAddress; }
@@ -391,6 +415,14 @@ public final class HcrtGraphics implements AutoCloseable {
     }
 
     public static long strLen(long address) { return active().cString(address).length; }
+    public static long strCpy(long destination,long source) {
+        var current=active();
+        byte[] bytes=current.cString(source);
+        var target=current.required(destination,bytes.length+1L);
+        MemorySegment.copy(MemorySegment.ofArray(bytes),0,target,0,bytes.length);
+        target.set(BYTE,bytes.length,(byte)0);
+        return destination;
+    }
     public static long unsupportedKill(long task,long wait,long breakOnly) {
         throw new UnsupportedOperationException("Closing a guest window task is not yet bound");
     }

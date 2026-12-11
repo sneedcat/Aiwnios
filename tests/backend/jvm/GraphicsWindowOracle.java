@@ -115,7 +115,30 @@ public final class GraphicsWindowOracle {
                 if(System.nanoTime()-time>=0) throw new AssertionError("Real key did not change the guest frame");
                 Thread.sleep(20);
             } while (after!=AUXILIARY);
-            output.printf("guest-graphics-window 640x480 keyboard changed pixels: %08x -> %08x%n",before,after);
+            output.printf("guest-graphics-window 640x480 keyboard changed pixels: %08x -> %08x%n",before,after);            robot.keyPress(KeyEvent.VK_ALT);
+            time=System.nanoTime()+TimeUnit.SECONDS.toNanos(6);
+            while ((paint(frame).getRGB(48,0)&0xffffff)!=0xffff55) {
+                if (failure.get()!=null) throw new AssertionError("Guest menu failed",failure.get());
+                if (System.nanoTime()-time>=0) throw new AssertionError("Physical Alt did not open File menu");
+                Thread.sleep(25);
+            }
+            robot.keyPress(KeyEvent.VK_DOWN);
+            Thread.sleep(250); // Ensure the original bitmap observes the press before the release.
+            robot.keyRelease(KeyEvent.VK_DOWN);
+            time=System.nanoTime()+TimeUnit.SECONDS.toNanos(6);
+            while ((paint(frame).getRGB(48,8)&0xffffff)!=0xffff55) {
+                if (failure.get()!=null) throw new AssertionError("Guest menu failed",failure.get());
+                if (System.nanoTime()-time>=0) throw new AssertionError("Down did not select File > Save");
+                Thread.sleep(25);
+            }
+            robot.keyRelease(KeyEvent.VK_ALT);
+            time=System.nanoTime()+TimeUnit.SECONDS.toNanos(6);
+            while (checksum(paint(frame))!=AUXILIARY) {
+                if (failure.get()!=null) throw new AssertionError("Guest menu failed",failure.get());
+                if (System.nanoTime()-time>=0) throw new AssertionError("Menu did not close after Alt release");
+                Thread.sleep(25);
+            }
+
         } finally {
             SwingUtilities.invokeAndWait(()->frame.dispatchEvent(new WindowEvent(frame,WindowEvent.WINDOW_CLOSING)));
         }
@@ -124,7 +147,8 @@ public final class GraphicsWindowOracle {
         String line=captured.toString().lines().filter(s->s.startsWith("boot-graphics-input-jobs "))
             .findFirst().orElseThrow(()->new AssertionError("Original window pump produced no guest Jobs report"));
         String[] parts=line.split(" ");
-        if (Long.parseLong(parts[1])<3 || Long.parseLong(parts[2])!=7)
-            throw new AssertionError("WinMgrSleep did not route the real X down/up and mouse movement: "+line);
+        if (Long.parseLong(parts[1])<5 || Long.parseLong(parts[2])!=31)
+            throw new AssertionError("WinMgr lost real pointer, X down/up, or the real menu command: "+line);
+        output.println("guest-graphics-menu physical Alt+Down selected File > Save and delivered its Ctrl+S jobs");
     }
 }

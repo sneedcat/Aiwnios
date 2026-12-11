@@ -81,6 +81,10 @@ public final class HcrtKeyboard implements AutoCloseable {
         keyboard.pump();
     }
 
+    public static long encode(long character,long flags) throws Exception {
+        return (long)current().guest.getMethod("Char2ScanCode",long.class,long.class).invoke(null,character,flags);
+    }
+
     public static long decode(long scan) throws Exception {
         return (long)current().guest.getMethod("ScanCode2Char",long.class).invoke(null,scan);
     }

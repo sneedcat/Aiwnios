@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Verify Wasm-style host I/O against actual HolyC code emitted to the JVM."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+HERE=Path(__file__).resolve().parent
+ROOT=HERE.parents[2]
+HOST='aiwnios/runtime/GuestHostIO'
+TESTS={
+    'VFsExists':('exists','(J)J'),
+    'VFsIsDir':('isDir','(J)J'),
+    'VFsFSize':('fileSize','(J)J'),
+    'VFsFRead':('read','(JJ)J'),
+    'VFsFWrite':('write','(JJJ)J'),
+    'PutS':('putS','(J)V'),
+    'Free':('free','(J)V'),
+    '__GetTicksHP':('ticksMicros','()J'),
+    '__GetTicks':('ticksMillis','()J'),
+    'UnixNow':('unixNow','()J'),
+}
+
+
+def run(*cmd,**kwargs):
+    return subprocess.run(cmd,check=True,timeout=60,**kwargs)
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('compiler',type=Path)
+    p.add_argument('boot',type=Path)
+    p.add_argument('--jdk',type=Path,required=True)
+    a=p.parse_args()
+    j=a.jdk.resolve(strict=True)
+    air=ROOT/'vendor/air/runtime/java/air/runtime'
+    env={k:v for k,v in os.environ.items() if not k.startswith('AIWN_')}
+    env.update(SDL_VIDEODRIVER='dummy',SDL_AUDIODRIVER='dummy',AIWN_BLOCK_BACKEND='1',AIWN_BLOCK_STRICT='1')
+    with tempfile.TemporaryDirectory(prefix='aiwnios-jvm-host-io-') as tmp:
+        tmp=Path(tmp)
+        imports=[arg for name,(method,signature) in TESTS.items()
+                 for arg in ('--import',f'{name}={HOST if name!="Free" else "aiwnios/runtime/HostIoOracle"}.{method}:{signature}')]
+        run(sys.executable,ROOT/'tools/holyc-to-jvm.py','--module','--unsafe',*imports,
+            a.compiler.resolve(strict=True),a.boot.resolve(strict=True),HERE/'HostIo.HC',
+            'HostIoRoundTrip',tmp/'HostIoGuest.class',env=env)
+        host=ROOT/'runtime/jvm/aiwnios/runtime'
+        run(j/'bin/javac','--release','22','-cp',tmp,'-d',tmp,
+            host/'DataHeap.java',host/'GuestHostIO.java',air/'TaskContext.java',air/'StaticData.java',
+            air/'ModuleBlobs.java',air/'NativeMemory.java',HERE/'HostIoOracle.java')
+        data=tmp/'data'
+        data.mkdir()
+        run(j/'bin/java','-Xverify:all','--illegal-native-access=deny','-cp',tmp,
+            'aiwnios.runtime.HostIoOracle',data,env={'PATH':'','LC_ALL':'C'},cwd=data)
+
+
+if __name__=='__main__':
+    main()

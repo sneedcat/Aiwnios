@@ -2,6 +2,7 @@
 """Check stride/field facts through both HolyC compilers and loaded AOT."""
 import argparse
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -34,7 +35,9 @@ for mode in ('0', '1'):
             if p.returncode or (needle and needle not in out):
                 raise SystemExit(f'{a.backend}/{mode} {argv}: {p.returncode}\n{out[-2000:]}')
         check(['-db'], extra={'AIWN_BOOT_OVERRIDE': boot})
-        for item in ('Src', 'Doc', 'God'):
+        # FULL_PACKAGE writes Src/STAGE1.HC. Never write into a source checkout.
+        shutil.copytree(src/'Src', d/'Src')
+        for item in ('Doc', 'God'):
             (d/item).symlink_to(src/item)
         check(['-db'], 'Errs:0')
         (d/'Jit.HC').write_text(defs + '\nSACheck; ExitAiwnios(0);\n')

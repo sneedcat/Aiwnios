@@ -196,6 +196,12 @@ final class CirLoopLowering {
         compound.put((long)control.invokeExact(9L),SUB);
         compound.put((long)control.invokeExact(10L),MUL);
         compound.put((long)control.invokeExact(23L),SDIV);
+        compound.put((long)control.invokeExact(25L),AND);
+        compound.put((long)control.invokeExact(26L),OR);
+        compound.put((long)control.invokeExact(27L),XOR);
+        compound.put((long)control.invokeExact(28L),SHL);
+        compound.put((long)control.invokeExact(29L),SAR);
+        compound.put((long)control.invokeExact(30L),SMOD);
         var update=new HashMap<Long,AirWordClass.Op>();
         update.put((long)control.invokeExact(11L),ADD);
         update.put((long)control.invokeExact(12L),ADD);
@@ -399,8 +405,8 @@ final class CirLoopLowering {
                 int memory=operand.memory()==0 ? 0 : width(raw);
                 expr.push(new Operand(operand.value(),operand.var(),-1,memory,I64,raw,operand.baseRaw(),operand.spill()));
             } else if(op==set || compound.containsKey(op)) {
-                if(expr.size()!=2)
-                    throw new UnsupportedOperationException("Only a complete assignment statement is bound");
+                if(expr.size()<2)
+                    throw new UnsupportedOperationException("Missing CIR assignment operand");
                 var source=expr.pop();
                 int value=load(values,source);
                 var target=expr.pop();
@@ -420,13 +426,13 @@ final class CirLoopLowering {
                 }
                 value=convert(values,value,valueType,source.raw(),target.type(),target.raw());
                 store(values,target,value);
-                // The native terminal appends a RET to the top-level
-                // assignment CIR. Ordinary statements still discard it.
-                if(i<count && (long)node.invokeExact(cc,i+1,0L)==ret)
+                // Keep the expression value only when a parent consumes this CIR
+                // node. A standalone assignment must not leave a stack entry.
+                if(used.contains((long)detail.invokeExact(cc,i,0L)))
                     expr.push(new Operand(value,target.type(),target.raw()));
             } else if(update.containsKey(op)) {
-                if(expr.size()!=1 || bits!=1)
-                    throw new UnsupportedOperationException("Only a complete word increment/decrement is bound");
+                if(expr.isEmpty() || bits!=1)
+                    throw new UnsupportedOperationException("Unsupported CIR increment/decrement stride: "+bits);
                 var target=expr.pop();
                 if(target.var()<0 && target.memory()==0)
                     throw new UnsupportedOperationException("CIR update needs an lvalue");
@@ -436,7 +442,7 @@ final class CirLoopLowering {
                                            : add(values,IMM,0,0,1);
                 int updated=add(values,target.type()==F64?floatOp(mathOp):mathOp,old,one,0);
                 store(values,target,updated);
-                if(i<count && (long)node.invokeExact(cc,i+1,0L)==ret)
+                if(used.contains((long)detail.invokeExact(cc,i,0L)))
                     expr.push(new Operand(op==postInc || op==postDec ? old : updated,target.type(),target.raw()));
             } else if(op==call) {
                 int n=Math.toIntExact((long)detail.invokeExact(cc,i,6L));

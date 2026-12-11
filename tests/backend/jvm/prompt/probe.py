@@ -236,6 +236,31 @@ def compound_division(binary,native,env,argv,options):
                      b'session 7 0 -3\ndefinitions 5')
 
 
+def assignment_expressions(binary,native,env,argv,options):
+    cases=[
+        ('I64 G;',None), ('I64 Chain(I64 n){I64 a,b;a=b=-n;return 100*a+b;}',None),
+        ('Chain(7);',-707),
+        ('I64 Nested(I64 n){I64 a=0,b=0;b=4+(a=n)*2;return 100*a+b;}',None),
+        ('Nested(4);',412),
+        ('I64 Mixed(I64 n){I64 a=n,b=1;b+=(a*=3);return 100*a+b;}',None),
+        ('Mixed(3);',910),
+        ('I64 Reuse(I64 n){I64 a=n,b=1;b=a++ + ++n;return 10000*a+100*b+n;}',None),
+        ('Reuse(2);',30503),
+        ('I64 Narrow(I64 n){I8 a;I64 b;b=a=n;return 100*a+b;}',None),
+        ('Narrow(257);',357), ('Narrow(255);',155),
+        ('I64 LocalAnd(I64 n){I64 a=2;return n&&(a=0);}',None),
+        ('LocalAnd(3);',0),
+        ('I64 Shift(I64 n){I64 a=n;a<<=2;a^=5;a|=8;a&=15;a>>=1;a%=3;return a;}',None),
+        ('Shift(7);',1), ('Shift(2);',0),
+        ('I64 Ptr(I64 *p){I64 zz;*p=zz=-*p;return zz;}',None),
+        ('G=19;',19), ('Ptr(&G);',-19), ('G;',-19),
+        ('F64 C(F64 x){F64 a,b;a=b=x*1.25;return a+b;}',None), ('C(7.);',17.5),
+        ('1+;','error'), ('Chain(2);',-202),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-assignment-expressions',cases,
+                     b'session 14 1 -202\ndefinitions 10')
+
+
 def addressable_locals(binary,native,env,argv,options):
     cases=[
         ('I64 Bump(I64 *p){*p=*p+3;return *p;}',None),
@@ -653,6 +678,7 @@ def run(binary,boot,jdk,air,out):
     short_circuit(binary,native,env,argv,options)
     comparisons(binary,native,env,argv,options)
     addressable_locals(binary,native,env,argv,options)
+    assignment_expressions(binary,native,env,argv,options)
     compound_division(binary,native,env,argv,options)
     literal_storage(binary,native,env,argv,options)
     registry_commands(binary,native,env,argv,options)

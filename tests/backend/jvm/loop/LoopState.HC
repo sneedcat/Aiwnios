@@ -250,6 +250,12 @@ I64 LoopOpcode(I64 n) {
   case 22: return IC_XOR_XOR;
   case 23: return IC_DIV_EQU;
   case 24: return IC_STR_CONST;
+  case 25: return IC_AND_EQU;
+  case 26: return IC_OR_EQU;
+  case 27: return IC_XOR_EQU;
+  case 28: return IC_SHL_EQU;
+  case 29: return IC_SHR_EQU;
+  case 30: return IC_MOD_EQU;
   }
   return -1;
 }

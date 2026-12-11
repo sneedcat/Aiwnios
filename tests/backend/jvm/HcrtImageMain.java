@@ -1,0 +1,31 @@
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/** Runs only the captured JVM boot image. Never loads a native compiler. */
+public final class HcrtImageMain {
+    private static byte[] read(String name) throws IOException {
+        try (var in = HcrtImageMain.class.getResourceAsStream("/boot/" + name)) {
+            if (in == null) throw new IOException("Missing JVM boot resource " + name);
+            return in.readAllBytes();
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length != 0) throw new IllegalArgumentException("Boot image takes no arguments");
+        String[] entry = new String(read("arguments"), StandardCharsets.UTF_8).split("\n");
+        if (entry.length != 18 && entry.length != 19)
+            throw new IllegalStateException("Boot image requires the captured startup entry list");
+        System.setProperty("hcrt.compilerRecords",
+                new String(read("compiler-records"), StandardCharsets.UTF_8).strip());
+        Path manifest = Files.createTempFile("aiwnios-jvm-image-", ".txt");
+        try {
+            Files.write(manifest, read("tables.txt"));
+            entry[14] = manifest.toString();
+            HcrtStaticStartup.main(entry);
+        } finally {
+            Files.deleteIfExists(manifest);
+        }
+    }
+}

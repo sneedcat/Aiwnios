@@ -204,7 +204,7 @@ def bootstrap(binary, root, env):
     return log
 
 def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, task_init=False,
-        second_task=False, live=None, compiler_tables=False, compiler_init=False):
+        second_task=False, live=None, compiler_tables=False, compiler_init=False, bundle=None):
     binary = binary.resolve(strict=True)
     env = {k:v for k,v in os.environ.items() if not k.startswith("AIWN_")}
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", AIWN_BLOCK_BACKEND="1",
@@ -387,6 +387,8 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 Path(__file__).parent/"HcrtCompilerStartup.java",
                                 Path(__file__).parent/"HcrtSecondScheduler.java",
                                 Path(__file__).parent/"HcrtStaticStartup.java"))
+            if bundle:
+                sources.append(Path(__file__).parent/"HcrtImageMain.java")
             if live:
                 sources.extend((ROOT/"examples/holyc-jvm/embedded/HolyCCompiler.java",
                                 Path(__file__).parent/"HcrtLiveCompiler.java"))
@@ -412,6 +414,9 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                     raise ValueError(f"Native/JVM child task mismatch: {native_task!r} != {jvm_task!r}")
                 if live and not re.search(r"^live-child: ", started.stdout, re.M):
                     raise ValueError("No proof of a live-compiled child entry")
+                if bundle:
+                    from boot_image import emit
+                    emit(java, bundle, out, args, boot_opts, started.stdout)
             else:
                 subprocess.run([java, "-Xverify:all", "-cp", out, main, *args], check=True, timeout=45)
         if compiler_init:
@@ -455,7 +460,10 @@ if __name__ == "__main__":
     parser.add_argument("--second-task", action="store_true", help="schedule a second real HolyC task after the boot TaskInit")
     parser.add_argument("--live-compiler", type=Path, nargs=2, metavar=("LIB", "BOOT"),
                         help="also compile a child entry with the opt-in native compiler inside this JVM process")
+    parser.add_argument("--bundle", type=Path, help="write the verified JVM-only boot to a new executable .jar")
     args=parser.parse_args()
+    if args.bundle and (not args.compiler_init or args.live_compiler or len(args.jdk or []) > 1):
+        parser.error("--bundle needs --compiler-init, no --live-compiler, and at most one --jdk")
     if args.compiler_init and not args.compiler_tables:
         parser.error("--compiler-init needs --compiler-tables")
     if args.compiler_tables and not args.task_init:
@@ -477,6 +485,6 @@ if __name__ == "__main__":
         else:
             heap_source = args.heap_source.resolve(strict=True) if args.heap_source else None
             run(args.run,args.jdk,args.managed,args.air_runtime.resolve(strict=True),
-                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler,args.compiler_tables,args.compiler_init)
+                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler,args.compiler_tables,args.compiler_init,args.bundle)
     except (OSError,ValueError,struct.error,subprocess.SubprocessError) as e:
         raise SystemExit(str(e))

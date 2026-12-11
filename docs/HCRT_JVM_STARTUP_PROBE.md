@@ -293,3 +293,20 @@ and bytecode site; these virtual addresses are not native return PCs.
 This is not a full portable MStrPrint, native stack unwinder, or HolyC REPL.
 The next record, 3,172, calls `CMiscInit` to create the compiler's internal
 classes and keyword hash entries.
+
+## Run the captured boot without Aiwnios's native library
+
+Add `--bundle /path/to/AiwniosBoot.jar` to the validated
+`--compiler-init` run above. You can also add `--second-task` to capture
+the scheduler regression. Do not select `--live-compiler` for this image.
+
+```sh
+java --illegal-native-access=deny -Xverify:all -jar AiwniosBoot.jar
+```
+
+The archive is verified again in an empty directory with no native
+compiler on PATH before it is published. It contains the captured Java
+classes, the Java runtime support, and data manifests. The native
+toolchain still builds those classes offline, but running the archive
+needs only the JDK used to build it. This is the verified boot prefix,
+not an interactive image or a native-free live HolyC compiler.

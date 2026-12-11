@@ -103,6 +103,9 @@ int64_t CL_BackendOwnsOptimizations(int64_t is_aot) {
 char *CL_Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
                  CHeapCtrl *heap) {
   aiwn_bind_aot_name_bridge();
+#if AIWN_BLOCK_NATIVE
+  air_jvm_install_bridge();
+#endif
   // match Cranelift's -march=native choice for raw bitcasts: VEX VMOVQ
   // when AVX is available, SSE2 MOVQ otherwise (Core 2 Duo and friends).
   static int vex_selected;
@@ -146,6 +149,7 @@ char *CL_Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
   cctrl->backend_user_data2 = 0;
   cctrl->backend_user_data3 = 0;
   cctrl->backend_user_data4 = 0;
+  cctrl->backend_user_data5 = 0;
 #if defined(AIWN_MIR_APPLE_JIT)
   SetWriteNP(old);
 #endif

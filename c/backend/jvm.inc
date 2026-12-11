@@ -5,25 +5,39 @@
 
 typedef struct {
   const char *function, *class_name, *output;
+  const char *module_methods, *module_globals;
   int unsafe_memory;
 } AirJvmRequest;
 
-static const AirJvmRequest *air_jvm_request(CCmpCtrl *cc, const CLFuncInfo *info) {
+static const AirJvmRequest *air_jvm_config(void) {
   static _Thread_local int checked;
   static _Thread_local AirJvmRequest req;
-  if (!info->is_aot || !cc->backend_user_data4)
-    return NULL;
   if (!checked) {
     checked = 1;
     req.function = getenv("AIWN_AIR_JVM_FUNCTION");
     req.class_name = getenv("AIWN_AIR_JVM_CLASS");
     req.output = getenv("AIWN_AIR_JVM_OUTPUT");
+    req.module_methods = getenv("AIWN_AIR_JVM_MODULE_METHODS");
+    req.module_globals = getenv("AIWN_AIR_JVM_MODULE_GLOBALS");
     req.unsafe_memory = aiwn_env_flag("AIWN_AIR_JVM_UNSAFE", 1);
   }
+  return &req;
+}
+
+static int air_jvm_module_wants(CCmpCtrl *cc, const char *name);
+static void air_jvm_module_capture(const AirJvmRequest *req, CCmpCtrl *cc,
+                                   const CLFuncInfo *info, const AirFunction *f,
+                                   const DataItem *data, unsigned ndata);
+
+static const AirJvmRequest *air_jvm_request(CCmpCtrl *cc, const CLFuncInfo *info) {
+  if (!info->is_aot || !cc->backend_user_data4)
+    return NULL;
+  const AirJvmRequest *req = air_jvm_config();
   const HcCHashFun *fun = (const HcCHashFun *)(uintptr_t)cc->backend_user_data4;
   const char *name = (const char *)fun->base.base.base.str;
-  return name && req.function && req.class_name && req.output &&
-          !strcmp(name, req.function) ? &req : NULL;
+  if (!name || !req->class_name || !req->output) return NULL;
+  if (req->module_methods) return air_jvm_module_wants(cc, name) ? req : NULL;
+  return req->function && !strcmp(name, req->function) ? req : NULL;
 }
 
 static int64_t air_jvm_holyc_raw(const HcCHashClass *type) {
@@ -77,8 +91,25 @@ static const char *air_jvm_check_holyc(const AirJvmRequest *req,
   return NULL;
 }
 
+// Only publish an already-emitted classfile buffer, never encode one here.
+static const char *air_jvm_write(const char *path, const AirMachineCode *code) {
+  FILE *out = fopen(path, "wbx");
+  if (!out) return "cannot create classfile";
+  int ok = fwrite(code->bytes, 1, code->size, out) == code->size;
+  if (fclose(out) || !ok) {
+    remove(path);
+    return "cannot write complete classfile";
+  }
+  return NULL;
+}
+
 static void air_jvm_export(const AirJvmRequest *req, CCmpCtrl *cc,
-                           const CLFuncInfo *info, const AirFunction *f) {
+                           const CLFuncInfo *info, const AirFunction *f,
+                           const DataItem *data, unsigned ndata) {
+  if (req->module_methods) {
+    air_jvm_module_capture(req, cc, info, f, data, ndata);
+    return;
+  }
   const HcCHashFun *fun = (const HcCHashFun *)(uintptr_t)cc->backend_user_data4;
   AirMachineCode code = {0};
   AirCompileError diagnostic = {0};
@@ -93,19 +124,7 @@ static void air_jvm_export(const AirJvmRequest *req, CCmpCtrl *cc,
       line = diagnostic.line;
     }
   }
-  if (!why) {
-    // Refuse to overwrite any existing filename even when directly invoked.
-    FILE *out = fopen(req->output, "wbx");
-    if (!out) {
-      why = "cannot create classfile";
-    } else {
-      int ok = fwrite(code.bytes, 1, code.size, out) == code.size;
-      if (fclose(out) || !ok) {
-        remove(req->output);
-        why = "cannot write complete classfile";
-      }
-    }
-  }
+  if (!why) why = air_jvm_write(req->output, &code);
   if (why)
     fprintf(stderr, "air-jvm: %s rejected (line %u): %s\n", req->function, line, why);
   else
@@ -113,3 +132,5 @@ static void air_jvm_export(const AirJvmRequest *req, CCmpCtrl *cc,
   // JVM output owns only the bytes buffer; there is no native line table.
   free(code.bytes);
 }
+
+#include "backend/jvm_module.inc"

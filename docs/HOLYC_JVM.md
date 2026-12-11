@@ -93,3 +93,44 @@ python3 tests/backend/test_holyc_jvm.py /path/to/aiwnios /path/to/boot
 The test emits real classes from HolyC, runs them under the JVM verifier, and
 checks scalar results, narrow and floating-point returns, stack arrays, raw
 memory updates, registered call results, and rejected unsupported exports.
+
+## Several HolyC functions in one class
+
+For example, save this as `Counter.HC`:
+
+```c
+I64 Counter = 7 + 35;
+I64 Add(I64 x) { Counter += x; return Counter; }
+I64 TwiceThrough(I64 x) { Add(x); return Add(x); }
+I64 Get() { return Counter; }
+```
+
+With a fresh boot built from this checkout:
+
+```sh
+python3 tools/holyc-to-jvm.py --module --globals Counter \
+    /path/to/aiwnios /path/to/boot Counter.HC Add,TwiceThrough,Get CounterMod.class
+```
+
+This emits one class with three public static Java methods. Calling
+`CounterMod.Get()` first returns 42; `CounterMod.TwiceThrough(5)` then returns
+52, which a later `Get()` sees. The two calls inside `TwiceThrough` invoke
+`Add` directly in the same Java class. No runtime JIT, Unsafe, or Java helper
+is needed for this module. Each class gets its own private static state.
+
+Use a comma-separated method list and include all local callees. Use
+`--globals` to select `I64` or `U64` globals from the same HolyC AOT module.
+A declaration with no initializer is zero-initialized. An initializer
+recognized by the actual HolyC integer constant evaluator is preserved;
+nonconstant initializers and executable top-level statements are rejected
+rather than skipped. Global addresses cannot escape, and unresolved native
+symbols are not automatically imported into the JVM.
+
+Aiwnios retains each function's AIR and binds its actual compiler symbols
+to the selected declarations. AIR owns the module layout, call and field
+linkage, classfile generation, and verifier constraints. This is not a JVM
+port of the whole Aiwnios compiler or HCRT.
+
+```sh
+python3 tests/backend/test_holyc_jvm_module.py /path/to/aiwnios /path/to/boot
+```

@@ -29,6 +29,7 @@
 #include "c/aiwn_windows.h"
 #include "c/cl_bridge.h"
 #include "c/backend/aot_inline_bridge.h"
+#include "c/backend/jvm_bridge.h"
 #include "c/hc_ir_mirror.h" // Stage 0 IR handoff descriptor
 extern int64_t __HC_DirectHandoff(HcHandoffMeta *);
 #include "isocline.h"
@@ -1689,6 +1690,8 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("__HC_AsmRelocRegister", STK__HC_AsmRelocRegister, 3);
     PrsAddSymbol("CL_AotSetFunName", STK_CL_AotSetFunName, 2);
     PrsAddSymbol("CL_AirInlineScope", AiwnAotInlineScope, 2);
+    PrsAddSymbol("CL_JvmModuleScope", AiwnJvmModuleScope, 2);
+    PrsAddSymbol("CL_JvmModuleGlobal", AiwnJvmModuleGlobal, 4);
     PrsAddSymbol("CL_AotAsmRelocCount", STK_CL_AotAsmRelocCount, 0);
     PrsAddSymbol("CL_AotAsmRelocAt", STK_CL_AotAsmRelocAt, 5);
     PrsAddSymbol("__HC_SetAOTRelocBeforeRIP", STK___HC_SetAOTRelocBeforeRIP, 2);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export a HolyC function through AIR as a public static Java method."""
+"""Export HolyC functions through AIR as public static Java methods."""
 import argparse
 import os
 from pathlib import Path
@@ -13,14 +13,22 @@ def main():
     parser.add_argument("aiwnios", type=Path, help="native AIR-capable Aiwnios binary")
     parser.add_argument("boot_dir", type=Path, help="matching self-hosted HCRT and boot files")
     parser.add_argument("source", type=Path, help="standalone HolyC source")
-    parser.add_argument("function", help="HolyC function and resulting Java method name")
+    parser.add_argument("function", help="HolyC function name (comma-separated names with --module)")
     parser.add_argument("output", type=Path, help="new .class file (basename is the class name)")
     parser.add_argument("--unsafe", action="store_true",
                         help="allow native pointers and scalar memory access; requires NativeMemory")
+    parser.add_argument("--module", action="store_true", help="link the named HolyC functions into one class")
+    parser.add_argument("--globals", default="", help="comma-separated I64/U64 globals for --module")
     args = parser.parse_args()
     output = args.output.absolute()
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", args.function):
-        parser.error("function must be a HolyC identifier")
+    methods = args.function.split(",") if args.module else [args.function]
+    globals_ = args.globals.split(",") if args.globals else []
+    if globals_ and not args.module:
+        parser.error("--globals requires --module")
+    for names in (methods, globals_):
+        if (len(names) > 128 or len(names) != len(set(names))
+                or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in names)):
+            parser.error("expected a list of distinct HolyC identifiers (at most 128)")
     if output.suffix != ".class" or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", output.stem):
         parser.error("output must be ClassName.class")
     if output.exists() or output.is_symlink():
@@ -33,7 +41,11 @@ def main():
                AIWN_BLOCK_BACKEND="1", AIWN_BLOCK_STRICT="1",
                AIWN_CIR_LEGACY_OPT="0", AIWN_CIR_TYPED_LOCALS="1",
                AIWN_CIR_VALUE_ARGS="1")
-    env.pop("AIWN_BOOT_OVERRIDE", None)
+    for name in ("AIWN_BOOT_OVERRIDE", "AIWN_AIR_JVM_MODULE_METHODS", "AIWN_AIR_JVM_MODULE_GLOBALS"):
+        env.pop(name, None)
+    if args.module:
+        env.update(AIWN_AIR_JVM_MODULE_METHODS=",".join(methods),
+                   AIWN_AIR_JVM_MODULE_GLOBALS=",".join(globals_))
     with tempfile.TemporaryDirectory(prefix="holyc-jvm-") as name:
         work = Path(name)
         for file in ("Src", "Doc", "God", "HCRT2.BIN", "HCRT2.DBG.Z"):
@@ -51,11 +63,15 @@ def main():
         except subprocess.TimeoutExpired as exc:
             raise SystemExit("Aiwnios timed out compiling HolyC") from exc
         log = result.stdout.decode(errors="replace")
+        if not staged.is_file():
+            diagnostic = next((line for line in log.splitlines() if line.startswith("air-jvm: ")), None)
+            if diagnostic:
+                raise SystemExit(diagnostic)
         if result.returncode or not re.search(r"^Errs:0\b", log, re.M):
             raise SystemExit(f"Aiwnios failed to compile source:\n{log[-3000:]}")
         if not staged.is_file():
-            diagnostic = next((line for line in log.splitlines() if line.startswith("air-jvm: ")), None)
-            raise SystemExit(diagnostic or f"HolyC function not exported: {args.function}")
+            hint = " (rebuild the matching HCRT for module export)" if args.module else ""
+            raise SystemExit(f"HolyC function{'s' if args.module else ''} not exported: {args.function}{hint}")
         data = staged.read_bytes()
         if not data.startswith(bytes.fromhex("cafebabe")):
             raise SystemExit("AIR did not produce a valid classfile header")
@@ -65,7 +81,10 @@ def main():
             ready = Path(dest) / "ready.class"
             ready.write_bytes(data)
             os.link(ready, output)
-    print(f"{output}: {output.stem}.{args.function} ({len(data)} bytes)")
+    if args.module:
+        print(f"{output}: {len(methods)} methods, {len(globals_)} shared globals ({len(data)} bytes)")
+    else:
+        print(f"{output}: {output.stem}.{args.function} ({len(data)} bytes)")
 
 
 if __name__ == "__main__":

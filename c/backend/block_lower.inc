@@ -2789,7 +2789,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     return NULL;
   }
 #if AIWN_BLOCK_NATIVE
-  if (jvm) air_jvm_export(jvm, cc, info, &al->f);
+  if (jvm) air_jvm_export(jvm, cc, info, &al->f, al->data, (unsigned)al->ndata);
 #endif
 #if AIWN_BLOCK_RISC
   const AirTarget target = AIWN_ARCH_RISCV64 ? AIR_TARGET_RV64 : AIR_TARGET_AARCH64;

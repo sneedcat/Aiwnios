@@ -1,0 +1,332 @@
+/* Capture ownership and HolyC relocation binding only. AIR owns everything
+ * from the resolved bindings down, including the JVM class and method layout. */
+#include "backend/jvm_bridge.h"
+#include "air/block_ir.h"
+
+enum { JVM_MODULE_LIMIT = 128 };
+typedef struct {
+  const HcCHashFun *symbol;
+  AirFunction f;
+  AirJvmBinding *calls, *globals;
+  size_t ncalls, nglobals;
+} AirJvmCapture;
+
+typedef struct {
+  const HcCHash *symbol;
+  int event;
+  int constant;
+  uint64_t initial;
+} AirJvmGlobalCapture;
+
+typedef struct {
+  HcCHashTable *table;
+  char *method_list, *global_list;
+  const char *methods[JVM_MODULE_LIMIT], *globals[JVM_MODULE_LIMIT];
+  size_t nmethods, nglobals;
+  AirJvmCapture body[JVM_MODULE_LIMIT];
+  AirJvmGlobalCapture data[JVM_MODULE_LIMIT];
+  const char *error;
+} AirJvmModuleCapture;
+
+static _Thread_local AirJvmModuleCapture air_jvm_module;
+
+static int air_jvm_module_wants(CCmpCtrl *cc, const char *name) {
+  const AirJvmModuleCapture *m = &air_jvm_module;
+  if (!m->table || m->table != (void *)(uintptr_t)cc->backend_user_data5 || m->error)
+    return 0;
+  for (size_t i = 0; i < m->nmethods; ++i)
+    if (!strcmp(m->methods[i], name)) return 1;
+  return 0;
+}
+
+static size_t air_jvm_split(char *list, const char **names, int *ok) {
+  size_t n = 0;
+  if (!list || !*list) return 0;
+  for (char *name = list;;) {
+    char *end = strchr(name, ',');
+    if (end) *end = 0;
+    if (!*name || n == JVM_MODULE_LIMIT) { *ok = 0; break; }
+    for (size_t i = 0; i < n; ++i)
+      if (!strcmp(names[i], name)) { *ok = 0; return n; }
+    names[n++] = name;
+    if (!end) break;
+    name = end + 1;
+  }
+  return n;
+}
+
+static int air_jvm_named(const char *name, const char *const *names, size_t count) {
+  if (name)
+    for (size_t i = 0; i < count; ++i)
+      if (!strcmp(name, names[i])) return (int)i;
+  return -1;
+}
+
+static void air_jvm_module_drop(void) {
+  AirJvmModuleCapture *m = &air_jvm_module;
+  for (size_t i = 0; i < m->nmethods; ++i) {
+    AirJvmCapture *c = &m->body[i];
+    free(c->f.v); free(c->f.block); free(c->f.vars);
+    free(c->f.switches); free(c->f.switch_cases);
+    free(c->f.calls); free(c->f.call_args); free(c->f.param_f64);
+    free(c->calls); free(c->globals);
+  }
+  free(m->method_list);
+  free(m->global_list);
+  *m = (AirJvmModuleCapture){0};
+}
+
+static void *air_jvm_copy_array(const void *src, size_t n, size_t elem) {
+  if (!n) return NULL;
+  if (!src || n > SIZE_MAX / elem) return NULL;
+  void *dest = malloc(n * elem);
+  if (dest) memcpy(dest, src, n * elem);
+  return dest;
+}
+
+static int air_jvm_clone_function(AirFunction *f, const AirFunction *source) {
+  // Reject unsupported raw asm before copying any pointer into native storage.
+  if (source->nasms || !air_valid(source)) return 0;
+  *f = *source;
+#define CLONE_ARRAY(field, count, cap) \
+  f->field = air_jvm_copy_array(source->field, source->count, sizeof *f->field); \
+  f->cap = f->count;
+  CLONE_ARRAY(v, nv, vcap)
+  CLONE_ARRAY(block, nb, bcap)
+  CLONE_ARRAY(switches, nswitches, switchcap)
+  CLONE_ARRAY(switch_cases, nswitch_cases, switch_casecap)
+  CLONE_ARRAY(vars, nvars, varcap)
+  CLONE_ARRAY(calls, ncalls, callcap)
+  CLONE_ARRAY(call_args, ncall_args, call_argcap)
+  CLONE_ARRAY(param_f64, argc, param_cap)
+#undef CLONE_ARRAY
+  f->asms = NULL;
+  f->asmcap = 0;
+  return (!(f->nv && !f->v) && !(f->nb && !f->block) &&
+          !(f->nswitches && !f->switches) && !(f->nswitch_cases && !f->switch_cases) &&
+          !(f->nvars && !f->vars) && !(f->ncalls && !f->calls) &&
+          !(f->ncall_args && !f->call_args) && !(f->argc && !f->param_f64));
+}
+
+static int air_jvm_bucket_has(const HcCHashTable *table, const HcCHash *symbol) {
+  uint64_t idx = HcHashMix(HcHashStr(symbol->str)) & (uint64_t)table->mask;
+  for (const HcCHash *h = table->body[idx]; h; h = h->next)
+    if (h == symbol) return 1;
+  return 0;
+}
+
+static const HcCHash *air_jvm_lookup_local(const HcCHashTable *table,
+                                         const char *name, uint32_t kind) {
+  uint64_t idx = HcHashMix(HcHashStr((const uint8_t *)name)) & (uint64_t)table->mask;
+  for (const HcCHash *h = table->body[idx]; h; h = h->next)
+    if ((h->type & kind) && !strcmp((const char *)h->str, name)) return h;
+  return NULL;
+}
+
+typedef struct {
+  int method, global;
+  int reloc_slot;
+} AirJvmRef;
+
+static AirJvmRef air_jvm_data_ref(const AirJvmModuleCapture *m, const DataItem *d) {
+  AirJvmRef ref = {-1,-1,0};
+  if (!d->misc || (d->kind != DK_SHORT && d->kind != DK_RELOC)) return ref;
+  const HcCHash *h = (const HcCHash *)(uintptr_t)CL_MiscHi(d->misc);
+  if (!h || !h->str || (h->type & HC_HTF_IMPORT) || !air_jvm_bucket_has(m->table, h))
+    return ref;
+  if ((d->kind == DK_SHORT && CL_MiscLo(d->misc)) ||
+      (d->kind == DK_RELOC &&
+       ((d->misc->flags & CMF_STATIC) || CL_RelocAddend(d->misc))))
+    return ref;
+  const char *name = (const char *)h->str;
+  if (h->type & HC_HTT_FUN)
+    ref.method = air_jvm_named(name, m->methods, m->nmethods);
+  else if (h->type & HC_HTT_GLBL_VAR)
+    ref.global = air_jvm_named(name, m->globals, m->nglobals);
+  ref.reloc_slot = d->kind == DK_RELOC;
+  return ref;
+}
+
+static void air_jvm_uses(const AirFunction *f, unsigned *uses) {
+  for (unsigned i = 0; i < f->nv; ++i) {
+    const AirValue *v = &f->v[i];
+    if (v->op == AIR_CALL) {
+      const AirCall *call = &f->calls[v->aux];
+      if (!call->is_short) ++uses[v->a];
+      for (unsigned j = 0; j < call->nargs; ++j)
+        ++uses[f->call_args[call->arg_start + j].val];
+      if (call->has_vargc_val) ++uses[call->vargc_val];
+    } else {
+      int n = air_arity(v->op);
+      if (n >= 1) ++uses[v->a];
+      if (n >= 2) ++uses[v->b];
+      if (n == 3) ++uses[v->c];
+    }
+  }
+  for (unsigned i = 0; i < f->nb; ++i)
+    if (air_exit_has_value(f->block[i].exit)) ++uses[f->block[i].result];
+}
+
+static int air_jvm_module_bind(AirJvmCapture *c, const DataItem *data, unsigned ndata) {
+  AirFunction *f = &c->f;
+  AirJvmRef *refs = calloc(ndata ? ndata : 1, sizeof *refs);
+  unsigned *uses = calloc(f->nv ? f->nv : 1, sizeof *uses);
+  c->calls = calloc(f->nv ? f->nv : 1, sizeof *c->calls);
+  c->globals = calloc(f->nv ? f->nv : 1, sizeof *c->globals);
+  if (!refs || !uses || !c->calls || !c->globals) { free(refs); free(uses); return 0; }
+  for (unsigned i = 0; i < ndata; ++i) refs[i] = air_jvm_data_ref(&air_jvm_module, &data[i]);
+  air_jvm_uses(f, uses);
+
+  // The host AOT representation loads an address out of a relocation
+  // slot. The module binding needs the symbol itself, not this native
+  // indirection. Rewrite only a plain word load from a proven local slot.
+  for (unsigned i = 0; i < f->nv; ++i) {
+    AirValue *v = &f->v[i];
+    if (v->op != AIR_LOAD || (v->aux & ~16) != 8) continue;
+    const AirValue *p = &f->v[v->a];
+    if (p->op != AIR_DATA_ADDR || p->imm || (unsigned)p->aux >= ndata) continue;
+    AirJvmRef ref = refs[p->aux];
+    if (!ref.reloc_slot || (ref.global < 0 && ref.method < 0)) continue;
+    --uses[v->a];
+    // Distinguish the resolved address from its (unaddressable) old slot.
+    *v = (AirValue){.op=AIR_SHORT_ADDR, .type=AIR_I64, .aux=p->aux, .line=v->line};
+  }
+  for (unsigned i = 0; i < f->nv; ++i) {
+    AirValue *v = &f->v[i];
+    if (v->op == AIR_CALL) {
+      const AirCall *call = &f->calls[v->aux];
+      unsigned idx = (unsigned)call->short_data_idx;
+      if (!call->is_short) {
+        const AirValue *p = &f->v[v->a];
+        idx = p->op == AIR_SHORT_ADDR && !p->imm ? (unsigned)p->aux : ndata;
+      }
+      if (idx < ndata && refs[idx].method >= 0)
+        c->calls[c->ncalls++] = (AirJvmBinding){i, (unsigned)refs[idx].method};
+    } else if (v->op == AIR_SHORT_ADDR || v->op == AIR_DATA_ADDR) {
+      // Short calls include a dead address node; the actual edge is in
+      // the call record. Unused native relocation slots are likewise dead.
+      if (!uses[i]) {
+        v->op = AIR_NOP;
+      } else if (v->op == AIR_SHORT_ADDR && !v->imm &&
+                 (unsigned)v->aux < ndata && refs[v->aux].global >= 0) {
+        c->globals[c->nglobals++] = (AirJvmBinding){i, (unsigned)refs[v->aux].global};
+      }
+    }
+  }
+  free(refs); free(uses);
+  return 1;
+}
+
+static void air_jvm_module_capture(const AirJvmRequest *req, CCmpCtrl *cc,
+                                   const CLFuncInfo *info, const AirFunction *f,
+                                   const DataItem *data, unsigned ndata) {
+  AirJvmModuleCapture *m = &air_jvm_module;
+  if (m->error) return;
+  const HcCHashFun *fun = (const HcCHashFun *)(uintptr_t)cc->backend_user_data4;
+  int idx = air_jvm_named((const char *)fun->base.base.base.str, m->methods, m->nmethods);
+  if (idx < 0) return;
+  AirJvmCapture *c = &m->body[idx];
+  m->error = air_jvm_check_holyc(req, fun, info, f);
+  if (!m->error && c->symbol) m->error = "duplicate HolyC method body";
+  if (!m->error && !air_jvm_clone_function(&c->f, f)) m->error = "cannot capture AIR body";
+  if (!m->error && !air_jvm_module_bind(c, data, ndata)) m->error = "cannot bind HolyC AIR symbols";
+  if (m->error)
+    fprintf(stderr, "air-jvm: %s rejected: %s\n", m->methods[idx], m->error);
+  else
+    c->symbol = fun;
+}
+
+static void air_jvm_module_global(void *table, void *symbol, int64_t event,
+                                  uint64_t bits) {
+  AirJvmModuleCapture *m = &air_jvm_module;
+  if (m->table != table || m->error) return;
+  if (event == JVM_MODULE_TOP_LEVEL) {
+    m->error = "executable top-level HolyC statements are not module declarations";
+    return;
+  }
+  if (!symbol) return;
+  const HcCHash *h = symbol;
+  int idx = air_jvm_named((const char *)h->str, m->globals, m->nglobals);
+  if (idx < 0) return;
+  AirJvmGlobalCapture *g = &m->data[idx];
+  // Src/KernelA.HH's JVM_GLOBAL_* events, sent by the actual parser.
+  if (event == JVM_GLOBAL_CONSTANT) {
+    if (g->symbol == h && g->event == JVM_GLOBAL_INITIALIZER) { g->initial = bits; g->constant = 1; }
+  } else if (g->symbol) {
+    m->error = "duplicate HolyC global definition";
+  } else {
+    g->symbol = h;
+    g->event = (int)event;
+  }
+}
+
+static int64_t air_jvm_module_scope(void *table, int64_t op) {
+  AirJvmModuleCapture *m = &air_jvm_module;
+  const AirJvmRequest *req = air_jvm_config();
+  if (op == 0) {
+    if (!req->module_methods || !req->class_name || !req->output || !table || m->table)
+      return 0;
+    int ok = 1;
+    m->table = table;
+    m->method_list = strdup(req->module_methods);
+    m->global_list = strdup(req->module_globals ? req->module_globals : "");
+    m->nmethods = air_jvm_split(m->method_list, m->methods, &ok);
+    m->nglobals = air_jvm_split(m->global_list, m->globals, &ok);
+    if (!ok || !m->nmethods || !m->global_list) m->error = "invalid JVM module symbol lists";
+    return 1;
+  }
+  if (m->table != table) return 1;
+  int ok = 1;
+  if (op == 1) {
+    AirJvmMethod methods[JVM_MODULE_LIMIT] = {{0}};
+    AirJvmGlobal globals[JVM_MODULE_LIMIT] = {{0}};
+    AirMachineCode code = {0};
+    AirCompileError diagnostic = {0};
+    const char *why = m->error, *symbol = NULL;
+    for (size_t i = 0; !why && i < m->nmethods; ++i) {
+      AirJvmCapture *c = &m->body[i];
+      if (!c->symbol ||
+          air_jvm_lookup_local(m->table, m->methods[i], HC_HTT_FUN) != &c->symbol->base.base.base) {
+        symbol = m->methods[i]; why = "missing or rebound HolyC method";
+      } else {
+        methods[i] = (AirJvmMethod){m->methods[i], &c->f, c->calls, c->ncalls, c->globals, c->nglobals};
+      }
+    }
+    for (size_t i = 0; !why && i < m->nglobals; ++i) {
+      AirJvmGlobalCapture *g = &m->data[i];
+      symbol = m->globals[i];
+      if (!g->symbol || air_jvm_lookup_local(m->table, symbol, HC_HTT_GLBL_VAR) != g->symbol)
+        why = "missing or rebound HolyC global";
+      else if (g->event != JVM_GLOBAL_ZERO && g->event != JVM_GLOBAL_INITIALIZER)
+        why = "expected an I64 or U64 module global";
+      else if (g->event == JVM_GLOBAL_INITIALIZER && !g->constant)
+        why = "HolyC global initializer is not a folded integer constant";
+      else
+        globals[i] = (AirJvmGlobal){symbol, g->initial};
+    }
+    if (!why) symbol = NULL;
+    if (!why && !air_compile_jvm_module(req->class_name, methods, m->nmethods,
+                                      globals, m->nglobals, req->unsafe_memory, &code, &diagnostic))
+      why = diagnostic.message ? diagnostic.message : "module classfile generation failed";
+    if (!why) why = air_jvm_write(req->output, &code);
+    if (why) {
+      fprintf(stderr, "air-jvm: module%s%s rejected (line %u): %s\n",
+              symbol ? " symbol " : "", symbol ? symbol : "", diagnostic.line, why);
+      ok = 0;
+    } else {
+      fprintf(stderr, "air-jvm: exported %zu HolyC methods and %zu globals (%zu bytes)\n",
+              m->nmethods, m->nglobals, code.size);
+    }
+    free(code.bytes);
+  }
+  air_jvm_module_drop();
+  return ok;
+}
+
+static void air_jvm_install_bridge(void) {
+  static _Thread_local int checked;
+  if (checked) return;
+  checked = 1;
+  if (air_jvm_config()->module_methods)
+    AiwnJvmRegisterBridge(air_jvm_module_scope, air_jvm_module_global);
+}

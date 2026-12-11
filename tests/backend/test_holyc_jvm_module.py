@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Verify one pure JVM class built from linked HolyC functions and globals."""
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("aiwnios", type=Path)
+    parser.add_argument("boot_dir", type=Path)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[2]
+    command = [sys.executable, root / "tools/holyc-to-jvm.py", "--module",
+               args.aiwnios.resolve(strict=True), args.boot_dir.resolve(strict=True)]
+
+    with tempfile.TemporaryDirectory(prefix="holyc-jvm-module-test-") as name:
+        d = Path(name)
+        source = d / "Counter.HC"
+        declarations = """
+U64 Cookie = 0x8123456712345678;
+I64 Add(I64 x) { Counter+=x; return Counter; }
+I64 TwiceThrough(I64 x) { Add(x); return Add(x); }
+I64 Get() { return Counter; }
+U64 GetCookie() { return Cookie; }
+"""
+        exports = "Get,TwiceThrough,Add,GetCookie"
+        for class_name, initial_decl in [
+                ("CounterMod", "I64 Counter;"),
+                ("SeededMod", "I64 Counter = 7+35;")]:
+            source.write_text(initial_decl + declarations)
+            subprocess.run([*command, "--globals", "Counter,Cookie", source,
+                            exports, d / f"{class_name}.class"], check=True, timeout=60)
+
+        source.write_text("""
+extern I64 Even(I64 n);
+I64 Odd(I64 n) { if(n<=0) return 0; return Even(n-1); }
+I64 Even(I64 n) { if(n<=0) return 1; return Odd(n-1); }
+""")
+        subprocess.run([*command, source, "Odd,Even", d / "Parity.class"],
+                       check=True, timeout=60)
+
+        for declaration, extra, names, globals_, reason in [
+            ("I64 Counter=3;", "", "TwiceThrough,Get", "Counter",
+             "unbound JVM module call"),
+            ("I64 Counter=3;", "", "Add,Get", "Missing",
+             "missing or rebound HolyC global"),
+            ("I64 Seed(I64 n) { return n+3; } I64 Counter=Seed(10);", "",
+             "Get", "Counter", "not a folded integer constant"),
+            ("I64 Counter;", "\nCounter=13;\n", "Get", "Counter",
+             "executable top-level HolyC statements"),
+        ]:
+            source.write_text(declaration + declarations + extra)
+            missing = d / "Rejected.class"
+            result = subprocess.run([*command, "--globals", globals_, source, names, missing],
+                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    timeout=60)
+            assert result.returncode and reason in result.stdout and not missing.exists(), result.stdout
+
+        java = d / "JvmHolyCModuleOracle.java"
+        java.write_text("""
+class JvmHolyCModuleOracle {
+    public static void main(String[] args) {
+        long a=0, b=42;
+        for (long x=-128; x<=128; x++) {
+            if (CounterMod.Get()!=a || SeededMod.Get()!=b ||
+                CounterMod.GetCookie()!=0x8123456712345678L ||
+                SeededMod.GetCookie()!=0x8123456712345678L ||
+                Parity.Even(x+128)!=1-(x&1) || Parity.Odd(x+128)!=(x&1)) {
+                throw new AssertionError("incorrect state at "+x);
+            }
+            a+=2*x; b+=2*x;
+            if (CounterMod.TwiceThrough(x)!=a || SeededMod.TwiceThrough(x)!=b)
+                throw new AssertionError("incorrect linked call at "+x);
+        }
+        System.out.println("HolyC JVM module calls, isolated globals and real initial values verified");
+    }
+}
+""")
+        subprocess.run(["javac", "-classpath", d, "-d", d, java], check=True, timeout=60)
+        subprocess.run(["java", "-Xverify:all", "-classpath", d, "JvmHolyCModuleOracle"],
+                       check=True, timeout=60)
+
+
+if __name__ == "__main__":
+    main()

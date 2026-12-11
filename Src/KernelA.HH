@@ -2280,6 +2280,12 @@ class CLexHashTableContext
 #define CCF_PMT			0x002
 #define CCf_PMT			1
 #define CCF_QUESTION_HELP	0x10000000000 //moved (C CCF_AOT_COMPILE is 0x4)
+#define CCF_JVM_MODULE          0x20000000000 //root AOT module collecting JVM symbols
+#define JVM_GLOBAL_ZERO         0
+#define JVM_GLOBAL_INITIALIZER  1
+#define JVM_GLOBAL_CONSTANT     2
+#define JVM_GLOBAL_BAD_TYPE     3
+#define JVM_MODULE_TOP_LEVEL    4
 #define CCF_DONT_FREE_BUF	0x008
 #define CCF_NO_DEFINES		0x010
 #define CCF_IN_IF		0x020

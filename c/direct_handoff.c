@@ -4,9 +4,28 @@
 #include "cir.h"
 #include "aiwn_lexparser.h"
 #include "backend/aot_inline_bridge.h"
+#include "backend/jvm_bridge.h"
 #include "air/block_inline.h"
 #include <stdio.h>
 #include <stdatomic.h>
+
+static _Thread_local AiwnJvmScopeFn jvm_scope;
+static _Thread_local AiwnJvmGlobalFn jvm_global;
+void AiwnJvmRegisterBridge(AiwnJvmScopeFn scope, AiwnJvmGlobalFn global) {
+  jvm_scope = scope;
+  jvm_global = global;
+}
+
+int64_t AiwnJvmModuleScope(int64_t *args) {
+  return jvm_scope ? jvm_scope((void *)(uintptr_t)args[0], args[1]) : 0;
+}
+
+int64_t AiwnJvmModuleGlobal(int64_t *args) {
+  if (jvm_global)
+    jvm_global((void *)(uintptr_t)args[0], (void *)(uintptr_t)args[1],
+               args[2], (uint64_t)args[3]);
+  return 0;
+}
 
 /* The initial -b compile and its AOT pass run on this thread. Normal
  * startup and later compilations do not install this callback. */
@@ -308,6 +327,7 @@ int64_t __HC_DirectHandoff(HcHandoffMeta *m) {
   // The JVM side export also needs the borrowed HolyC signature when the
   // optional native AOT inlining registry isn't active.
   acc->backend_user_data4 = m->is_aot ? (intptr_t)m->fun : 0;
+  acc->backend_user_data5 = m->is_aot ? (intptr_t)m->glbl_ht : 0;
   if (air_aot_modules) {
     acc->backend_user_data1 = m->is_aot ? (intptr_t)m->glbl_ht : 0;
     acc->backend_user_data2 = m->is_aot ? (intptr_t)m->fun : 0;

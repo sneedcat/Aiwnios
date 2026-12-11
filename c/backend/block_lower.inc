@@ -67,6 +67,7 @@ typedef struct {
   int sealed;
   int line;
   int is_aot;
+  int use_known_entries;
   int strings_on_heap;
   int ret_f64;
   unsigned sub_ret_var;
@@ -1969,6 +1970,21 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
             air_data_push(al, d, NULL, 8);
             short_idx = al->ndata - 1;
           }
+#if !AIWN_BLOCK_RISC && !AIWN_BLOCK_WASM
+        } else if (al->use_known_entries && !al->is_aot && callee.origin == fn_idx &&
+                   callee.known_addr && CL_IsKnownCallEntry(fnode,(uintptr_t)callee.known_addr)) {
+          // No data slot for a near call: the x64 short-call emitter leaves
+          // only its rel32 site to fix when we know the executable address.
+          CCodeMisc *key=(CCodeMisc *)(uintptr_t)callee.known_addr;
+          short_idx=air_find_data(al,DK_JIT_ENTRY,key);
+          if(short_idx < 0) {
+            if(!air_data_add(al,DK_JIT_ENTRY,1,key)) {
+              free(ca); free(isf); free(ba); free(pv); goto fail_stack;
+            }
+            short_idx=al->ndata-1;
+          }
+          is_short=1;
+#endif
         } else if (callee.known_addr) {
           callee_val = air_imm(al, (uint64_t)callee.known_addr, AIR_I64);
         } else {
@@ -2755,6 +2771,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
 #endif
 
   const int bootstrap = AiwnIsBootstrapBuild();
+  // Preserve the existing validated AIR leaf inliner when its registry is active.
+  al->use_known_entries = CL_KnownCallsEnabled() && !AiwnJitInlineCount();
   al->bootstrap_licm = bootstrap ? aiwn_env_snapshot().block_licm : 0;
   if (!air_lower_full(al, cc, ir, info)) {
     if (reason_out) *reason_out = al->err ? al->err : "lower failed";
@@ -2874,14 +2892,45 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     }
   }
 #endif
+#if !AIWN_BLOCK_RISC
+  const size_t plain_total=total;
+  size_t max_veneer=0;
+  for (int i=0;i<al->ndata;++i)
+    if(al->data[i].kind==DK_JIT_ENTRY) {
+      al->data[i].off=data_off+max_veneer;
+      max_veneer+=14;
+    }
+  /* Most native heaps are close together. Only reserve tail veneers if a
+   * signed rel32 actually misses in this allocation. If relocated on retry,
+   * room for every distinct entry still guarantees a valid destination. */
+retry_placement:;
+#endif
   void *raw_exec = CL_CodeAlloc(heap, (int64_t)(total + 24));
   if (!raw_exec) { if (reason_out) *reason_out = "code alloc failed"; return NULL; }
   unsigned char *raw_rw = (unsigned char *)CL_CodeWritePtr(raw_exec);
   size_t pad = (16 - ((uintptr_t)raw_rw & 15)) & 15;
   if (pad && pad < sizeof(int64_t)) pad += 16;
   unsigned char *base = raw_rw + pad;
-  if (pad) ((int64_t *)base)[-1] = -(int64_t)pad;
   char *entry = (char *)aiwn_publish_code_ptr(base);
+#if !AIWN_BLOCK_RISC
+  if(max_veneer && total==plain_total) {
+    for(unsigned i=0;i<al->off.nblob_refs;++i) {
+      const X64BlobRef *br=&al->off.blob_refs[i];
+      const DataItem *d=&al->data[br->data_idx];
+      if(d->kind!=DK_JIT_ENTRY) continue;
+      int64_t disp=(int64_t)(uintptr_t)d->misc - (int64_t)(uintptr_t)(entry+br->site+4);
+      if(disp<INT32_MIN || disp>INT32_MAX) {
+        A_FREE(raw_exec);
+        // Veneers precede data (which can be large). AIR limits code to
+        // 4 MiB and values/calls to 1M, so every veneer is rel32-reachable.
+        data_off=align_up(data_off+max_veneer,16);
+        total=data_off+data_total;
+        goto retry_placement;
+      }
+    }
+  }
+#endif
+  if (pad) ((int64_t *)base)[-1] = -(int64_t)pad;
 
   memcpy(base, al->code.bytes, al->code.len);
   if (total > al->code.len) memset(base + al->code.len, 0, total - al->code.len);
@@ -2914,7 +2963,18 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   for (unsigned i = 0; i < al->off.nblob_refs; i++) {
     const X64BlobRef *br = &al->off.blob_refs[i];
     DataItem *d = &al->data[br->data_idx];
-    if (br->is_short) {
+    if (br->is_short && d->kind==DK_JIT_ENTRY) {
+      const uint64_t target=(uintptr_t)d->misc;
+      int64_t disp=(int64_t)target - (int64_t)(uintptr_t)(entry+br->site+4);
+      if(disp<INT32_MIN || disp>INT32_MAX) {
+        // jmp [rip+0]; dq entry. Preserves all argument and return registers.
+        memcpy(base+d->off,"\xff\x25\0\0\0\0",6);
+        memcpy(base+d->off+6,&target,8);
+        disp=(int64_t)d->off-(int64_t)br->site-4;
+      }
+      int32_t d32=(int32_t)disp;
+      memcpy(base+br->site,&d32,sizeof d32);
+    } else if (br->is_short) {
       if (d->misc) CL_AddShortRef(d->misc, (void *)(uintptr_t)(base + br->site));
     } else {
       int64_t target = (int64_t)data_off + (int64_t)d->off + br->extra;

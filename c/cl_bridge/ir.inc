@@ -1,5 +1,31 @@
 // Zero-copy IR view, function metadata, CCodeMisc, globals, and reloc names.
 
+// Only a directly observed entry qualifies. Never dereference a raw immediate
+// or look up a body by name. AOT, by-reference imports, computed expressions
+// and unresolved symbols must retain their ordinary relocation/call semantics.
+int32_t CL_KnownCallsEnabled(void) {
+  static _Thread_local int enabled;
+  if (!enabled) {
+    const char *v=getenv("AIWN_CIR_KNOWN_CALLS");
+    enabled=v && !strcmp(v,"1") ? 1 : -1;
+  }
+  return enabled > 0;
+}
+
+int32_t CL_IsKnownCallEntry(const CLFlatNode *nd, uintptr_t addr) {
+  if (!addr || addr == UINTPTR_MAX ||
+      addr == (uintptr_t)CL_DoNothingAddr()) return 0;
+  if (nd->op == IC_I64)
+    return nd->length == 0x4B43414C && nd->integer == addr;
+  if (nd->op == IC_GLOBAL && CL_NODE_MISC(nd)) {
+    CHashGlblVar *g=(CHashGlblVar *)CL_NODE_MISC(nd);
+    return CL_GlobalKind(g)==1 && !(((CHash *)g)->type & HTF_IMPORT) &&
+           !(CL_GlobalFunFlags(g) & (CLSF_CIMPORT|CLSF_FUNPTR)) &&
+           (uintptr_t)CL_GlobalPtr(g)==addr;
+  }
+  return 0;
+}
+
 // Assign no registers here. Both backends consume the same declaration identity
 // and declared type. FRAME remains a correct fallback for old consumers.
 // Keep the prototype bounded and fail closed for frame observation / aliases.

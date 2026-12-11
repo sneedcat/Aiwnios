@@ -97,6 +97,10 @@ extern struct CCodeMisc *CL_MiscJmpAt(struct CCodeMisc *m, int64_t i);
 
 extern void CL_MiscStealStr(struct CCodeMisc *m);
 
+extern int32_t CL_KnownCallsEnabled(void);
+
+extern int32_t CL_IsKnownCallEntry(const struct CLFlatNode *nd, uintptr_t addr);
+
 extern int32_t CL_GlobalKind(struct CHashGlblVar *g);
 
 extern void *CL_GlobalPtr(struct CHashGlblVar *g);

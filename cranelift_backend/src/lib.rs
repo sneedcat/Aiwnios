@@ -241,6 +241,8 @@ unsafe extern "C" {
 
     // Global/function accessors now take the pointer cached in CLFlatNode,
     // not an opaque node pointer (no per-node traversal in the backend).
+    fn CL_KnownCallsEnabled() -> i32;
+    fn CL_IsKnownCallEntry(nd: *const ClFlatNode, addr: usize) -> i32;
     fn CL_GlobalKind(g: *mut CHashGlblVar) -> i32;
     fn CL_GlobalPtr(g: *mut CHashGlblVar) -> *mut c_void;
     fn CL_GlobalOrigPtr(g: *mut CHashGlblVar) -> *mut c_void;
@@ -2376,6 +2378,7 @@ unsafe fn compile_impl(
     let sub_ret = b.declare_var(types::I64);
     let zero = b.ins().iconst(types::I64, 0);
     b.def_var(sub_ret, zero);
+    let use_known_calls = info.is_aot == 0 && CL_KnownCallsEnabled() != 0;
     let mut be = Backend {
         cc,
         strings_on_heap: info.strings_on_heap != 0,
@@ -3929,7 +3932,12 @@ unsafe fn compile_impl(
                             &stable_key,
                         )
                     } else {
+                        // An exact JIT entry is already an identity. Do not
+                        // replace a mutable body by a same-named CLIF template.
                         match callee.known_addr {
+                            Some(addr) if use_known_calls && callee.origin == funnode &&
+                                CL_IsKnownCallEntry(fnode, addr) != 0 =>
+                                be.call_known(&mut b, addr, &pass, sig, ""),
                             Some(addr) => be.call_known(&mut b, addr, &pass, sig, &stable_key),
                             None => be.call_addr(&mut b, callee_bits, &pass, sig),
                         }
@@ -5247,6 +5255,10 @@ mod tests {
         pub unsafe extern "C" fn CL_MiscJmpAt(_m: *mut CCodeMisc, _i: i64) -> *mut CCodeMisc { ptr::null_mut() }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_MiscStealStr(_m: *mut CCodeMisc) {}
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_KnownCallsEnabled() -> i32 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_IsKnownCallEntry(_nd: *const ClFlatNode, _addr: usize) -> i32 { 0 }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_GlobalKind(_g: *mut CHashGlblVar) -> i32 { 0 }
         #[unsafe(no_mangle)]

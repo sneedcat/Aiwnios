@@ -1909,13 +1909,18 @@ ins_label:
 		      cc->hash_entry,
 		      );
 		}
-	      } else
+	      } else {
 	        rpn=RPNAddNew(
 		      cc,
 		      IC_IMM_I64,
 		      cc->hash_entry(CHashFun*)->exe_addr,
 		      cc->hash_entry,
 		      );
+                // This expression captured the executable entry, not a mutable
+                // extern slot. No CHashFun lifetime extends beyond the parse.
+                if(!(ic_fun->type&HTF_IMPORT))
+                  rpn->length=0x4B43414C; // KCAL, IC_IMM_I64 payload only
+              }
 	      Lex(cc);
 	      next=rpn;
 	      if(cc->ps->ptr&&cc->ps->stk[cc->ps->ptr].u32[0]==IC_ADDR) {

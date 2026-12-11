@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify one pure JVM class built from linked HolyC functions and globals."""
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -64,6 +65,45 @@ I64 Get() { return Counter; }
                                     stderr=subprocess.STDOUT, timeout=60)
             assert result.returncode and reason in result.stdout and not missing.exists(), result.stdout
 
+        host_source = d / "HostCaller.HC"
+        host_declarations = """
+extern I64 HostDouble(I64 n);
+import U0 HostNote(I64 n);
+I64 F(I64 n) { return HostDouble(n)+1; }
+U0 Note(I64 n) { HostNote(n); }
+"""
+        host_source.write_text(host_declarations)
+        double_import = "HostDouble=bridge/Host.twice:(J)J"
+        note_import = "HostNote=bridge/Host.record:(J)V"
+        subprocess.run([*command, "--import", double_import, "--import", note_import,
+                        host_source, "F,Note", d / "HostCaller.class"], check=True, timeout=60)
+        host = d / "Host.java"
+        host.write_text("""
+package bridge;
+public class Host {
+    public static long last;
+    public static long twice(long x) { return 2*x; }
+    public static void record(long x) { last=x; }
+}
+""")
+        for extra, options, exports, reason in [
+                ("", [], "F", "unbound JVM module call"),
+                ("", ["--import", "HostDouble=bridge/Host.twice:(D)J"], "F", "import signature"),
+                ("", ["--import", "HostNote=bridge/Host.record:(J)J"], "Note", "import signature"),
+                ("", ["--import", "NotDeclared=bridge/Host.twice:(J)J"], "F",
+                 "requires an unrebound HolyC extern or import function"),
+                ("\nI64 HostDouble(I64 n) { return n*3; }", ["--import", double_import], "F",
+                 "requires an unrebound HolyC extern or import function"),
+                ("\nI64 HostDouble(I64 n) { return n*3; }", ["--import", double_import],
+                 "F,HostDouble", "cannot replace a selected HolyC method")]:
+            host_source.write_text(host_declarations + extra)
+            missing = d / "Rejected.class"
+            result = subprocess.run([*command, *options, host_source, exports, missing],
+                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    env=dict(os.environ, AIWN_AIR_JVM_MODULE_IMPORTS=double_import),
+                                    timeout=60)
+            assert result.returncode and reason in result.stdout and not missing.exists(), result.stdout
+
         for declaration, extra, names, globals_, reason in [
             ("I64 Counter=3;", "", "TwiceThrough,Get", "Counter",
              "unbound JVM module call"),
@@ -94,6 +134,10 @@ class JvmHolyCModuleOracle {
             throw new AssertionError("incorrect void call or repeated startup");
         long a=0, b=42;
         for (long x=-128; x<=128; x++) {
+            long y=x*0x1100000000000001L;
+            HostCaller.Note(y);
+            if (HostCaller.F(y)!=2*y+1 || bridge.Host.last!=y)
+                throw new AssertionError("incorrect explicit Java import at "+x);
             if (CounterMod.Get()!=a || SeededMod.Get()!=b ||
                 CounterMod.GetCookie()!=0x8123456712345678L ||
                 SeededMod.GetCookie()!=0x8123456712345678L ||
@@ -104,11 +148,11 @@ class JvmHolyCModuleOracle {
             if (CounterMod.TwiceThrough(x)!=a || SeededMod.TwiceThrough(x)!=b)
                 throw new AssertionError("incorrect linked call at "+x);
         }
-        System.out.println("HolyC JVM calls, shared globals, and ordered void class initialization verified");
+        System.out.println("HolyC JVM calls, imports, shared globals and ordered initialization verified");
     }
 }
 """)
-        subprocess.run(["javac", "-classpath", d, "-d", d, java], check=True, timeout=60)
+        subprocess.run(["javac", "-classpath", d, "-d", d, host, java], check=True, timeout=60)
         subprocess.run(["java", "-Xverify:all", "-classpath", d, "JvmHolyCModuleOracle"],
                        check=True, timeout=60)
 

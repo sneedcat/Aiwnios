@@ -148,6 +148,27 @@ python3 tools/holyc-to-jvm.py --module --globals Counter --initialize First,Seco
 calls. A HolyC `U0` module method is a Java `void` method. The separate
 single-function export still uses the scalar-return AIR API.
 
+To link a HolyC external function to a Java shim, give its mapping explicitly:
+
+```holyc
+extern I64 HostDouble(I64 n);
+I64 F(I64 n) { return HostDouble(n)+1; }
+```
+
+```sh
+python3 tools/holyc-to-jvm.py --module --import 'HostDouble=bridge/Host.twice:(J)J' \
+    /path/to/aiwnios /path/to/boot Caller.HC F Caller.class
+```
+
+In this example, put the `bridge.Host` class with a `public static long
+twice(long n)` method on the JVM class path. AIR emits a direct call to that
+method; it never looks up an operating-system symbol or falls back to native
+code. Each `--import` maps an actual HolyC `extern` or `import` function,
+and cannot replace a local body. The declaration and the Java signature must
+agree. Verified examples use `J` for HolyC integer words and `V` for `U0`.
+Unmapped calls fail export. Linking a class does not check the Java class path:
+the JVM still reports a missing class or Java method at runtime.
+
 Aiwnios retains each function's AIR and binds its actual compiler symbols
 to the selected declarations. AIR owns the module layout, call and field
 linkage, classfile generation, and verifier constraints. This is not a JVM

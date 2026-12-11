@@ -102,6 +102,7 @@ typedef struct __attribute__((packed)) HcCHashTable {
 
 #define HC_HTF_IMPORT     0x04000000u
 #define HC_HTF_RESOLVE    0x20000000u
+#define HC_CF_EXTERN      1u /* bit Cf_EXTERN in CHashClass.flags */
 
 // Faithful port of HashStr/HashMix/HashFind from Src/KHashA.HC:1-49.  The
 // chain order, inst/decrement and use_cnt update are kept exactly.

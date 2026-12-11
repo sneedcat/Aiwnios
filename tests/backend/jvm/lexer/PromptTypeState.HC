@@ -39,6 +39,7 @@ I64 PromptTypeInfo(I64 address,I64 field)
   case 21: return RT_U64; // Bool
   case 22: return RT_U16;
   case 23: return RT_I32;
+  case 24: return RT_U8;
   }
   return 0;
 }
@@ -71,4 +72,16 @@ U0 PromptRecordMember(CCmpCtrl *cc,CHashClass *base,U8 *name,
   }
   MemberAdd(cc,member,base,PRS1B_NULL);
   base->member_cnt++;
+}
+
+
+// Registry execution has a fresh source and CIR but publishes into the
+// caller's exact hash tables, just as native ExeDoc does.
+U0 PromptBorrowHash(CCmpCtrl *child,CCmpCtrl *parent)
+{
+  child->htc.hash_table_lst=parent->htc.hash_table_lst;
+  child->htc.glbl_hash_table=parent->htc.glbl_hash_table;
+  child->htc.local_hash_table=parent->htc.glbl_hash_table;
+  child->htc.define_hash_table=parent->htc.define_hash_table;
+  child->htc.hash_mask=parent->htc.hash_mask;
 }

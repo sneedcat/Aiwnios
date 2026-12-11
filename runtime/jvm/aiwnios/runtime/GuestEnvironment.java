@@ -20,6 +20,47 @@ public final class GuestEnvironment implements AutoCloseable {
     private final ProgramLinker linker;
     private final ProgramLinker.Publication platform;
 
+    private final Registry registry=new Registry();
+
+    /** Read-only-boot registry cache. Updates stay in the guest environment
+     * and cannot write the mounted source directory. */
+    static final class Registry {
+        private static final int CAPACITY=256, MAX_PAYLOAD=64*1024;
+        private final LinkedHashMap<String,byte[]> entries=new LinkedHashMap<>();
+
+        private static String key(String path) {
+            if(path.isEmpty() || path.length()>255 || path.startsWith("/") || path.endsWith("/"))
+                throw new IllegalArgumentException("Invalid HolyC registry branch");
+            for(String part:path.split("/",-1)) if(part.isEmpty() || part.equals(".") || part.equals("..") ||
+                part.chars().anyMatch(Character::isISOControl))
+                    throw new IllegalArgumentException("Invalid HolyC registry branch");
+            return path;
+        }
+
+        synchronized boolean defineDefault(String path,byte[] source) {
+            String name=key(path);
+            if(entries.keySet().stream().anyMatch(k->k.equals(name)||k.startsWith(name+"/"))) return true;
+            if(source.length>MAX_PAYLOAD || entries.size()>=CAPACITY)
+                throw new IllegalArgumentException("HolyC registry cache capacity exceeded");
+            entries.put(name,source.clone());
+            return false;
+        }
+
+        synchronized byte[] source(String path) {
+            String name=key(path);
+            var buffer=new java.io.ByteArrayOutputStream();
+            for(var item:entries.entrySet()) if(item.getKey().equals(name)||item.getKey().startsWith(name+"/")) {
+                if(buffer.size()+item.getValue().length+1>MAX_PAYLOAD)
+                    throw new IllegalArgumentException("HolyC registry branch exceeds source budget");
+                buffer.writeBytes(item.getValue());
+                buffer.write('\n');
+            }
+            return buffer.toByteArray();
+        }
+    }
+
+    Registry registry() {return registry;}
+
     public GuestEnvironment(DataHeap memory,OutputStream console,int inputCapacity) {
         this(memory,InputStream.nullInputStream(),console,inputCapacity);
     }

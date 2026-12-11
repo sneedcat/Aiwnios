@@ -154,6 +154,36 @@ def function_capabilities(binary,native,env,argv,options):
         raise ValueError(f'Guest code token must retire at session EOF: {retired.stdout!r} {retired.stderr!r}')
 
 
+def registry_commands(binary,native,env,argv,options):
+    cases=[
+        ('RegDft("JvmRegistry/Score","F64 RegistryScore=8.5;\\n");',0),
+        ('RegDft("JvmRegistry/Score","F64 RegistryScore=90.0;\\n");',1),
+        ('RegExe("JvmRegistry/Score");',0), ('RegistryScore;',8.5),
+        ('RegDft("JvmRegistry/Value","6*7;\\n");',0),
+        ('RegExe("JvmRegistry/Value");',42), ('RegExe("JvmRegistry/Missing");',0),
+        ('RegExe("jvmRegistry/Value");',0),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-registry-commands',cases,
+                     b'session 8 0 0\ndefinitions 1')
+    include=(
+        b'RegDft("JvmRegistry/Nested","I64 RegFromFile=43;\\n");\n'
+        b'RegExe("JvmRegistry/Nested");\n'
+        b'I64 ReadRegistryInSameFile(){return RegFromFile;}\n'
+    )
+    for dest in (native,options['cwd']): (dest/'RegistryNested.HC').write_bytes(include)
+    (native/'RegistryNestedOracle.HC').write_bytes(
+        b'#include "T:/RegistryNested.HC"\n"registry nested %d\\n",ReadRegistryInSameFile;\nExitAiwnios(0);\n')
+    reference=subprocess.run([binary,'-F','-dc','RegistryNestedOracle.HC'],cwd=native,env=env,
+        stdin=subprocess.DEVNULL,capture_output=True,check=True,timeout=30)
+    if b'registry nested 43' not in reference.stdout.splitlines():
+        raise ValueError(f'Native HolyC registry include test failed: {reference.stdout[-2000:]!r}')
+    result=subprocess.run([*argv,'--definitions'],input=b'#include "T:/RegistryNested.HC";\nReadRegistryInSameFile;\n',
+                          timeout=15,**options_for_run(options))
+    if result.returncode or b'=43\n>' not in result.stdout or not result.stdout.endswith(b'\nsession 3 0 43\ndefinitions 2\n'):
+        raise ValueError(f'Registry must publish to the current source hash: {result.stdout!r} {result.stderr!r}')
+    print('Original HolyC compiled registry defaults and exposed the new symbol in the same include.')
+
+
 def literal_storage(binary,native,env,argv,options):
     cases=[
         ('I64 Part(U8 *p,I64 i){return p[i];}',None),
@@ -473,6 +503,7 @@ def run(binary,boot,jdk,air,out):
     short_circuit(binary,native,env,argv,options)
     compound_division(binary,native,env,argv,options)
     literal_storage(binary,native,env,argv,options)
+    registry_commands(binary,native,env,argv,options)
     function_capabilities(binary,native,env,argv,options)
     includes(binary,native,env,argv,options)
     large_includes(binary,native,env,argv,options)

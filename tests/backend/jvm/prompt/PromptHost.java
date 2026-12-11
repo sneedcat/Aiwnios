@@ -48,6 +48,7 @@ public final class PromptHost {
     private static final class Session {
         final DataHeap heap;
         final GuestTerminal terminal;
+        final GuestEnvironment.Registry registry;
         final Class<?> guest,lexer;
         final ProgramLinker program;
         final ProgramLinker.Publication platform;
@@ -65,7 +66,7 @@ public final class PromptHost {
         Set<String> externalRecordNames=Set.of();
         Global pendingGlobal;
         long cc,token;
-        int reads,compiled,errors,sourceBytes,sourceTextBytes,sourceFiles;
+        int reads,compiled,errors,sourceBytes,sourceTextBytes,sourceFiles,registryDepth;
         long literalBytes;
         final boolean continuous;
         boolean eof,guestFailure;
@@ -77,10 +78,11 @@ public final class PromptHost {
 
         Session(DataHeap heap,Class<?> guest,Class<?> lexer,ProgramLinker program,
                 ProgramLinker.Publication platform,long bitmap,long durableHeap,boolean continuous,
-                GuestTerminal terminal) throws ReflectiveOperationException {
+                GuestTerminal terminal,GuestEnvironment.Registry registry) throws ReflectiveOperationException {
             this.heap=heap; this.guest=guest; this.lexer=lexer; this.program=program; this.platform=platform; this.bitmap=bitmap;
             this.continuous=continuous;
             this.terminal=terminal;
+            this.registry=registry;
             this.durableHeap=durableHeap;
             prompt=method(guest,"CmdLinePmt",long.class,0);
             stop=method(guest,"PromptStop",void.class,1);
@@ -104,6 +106,18 @@ public final class PromptHost {
                                  MethodType.methodType(double.class,double.class)),
                                  new Parameter(f64,null,0),AirWordClass.Type.F64,
                                  List.of(new Parameter(f64,null,0)),List.of(AirWordClass.Type.F64),Map.of());
+                var lookup=MethodHandles.lookup();
+                var word=AirWordClass.Type.I64;
+                long bool=(long)typeInfo.invokeExact(0L,21L), u8=(long)typeInfo.invokeExact(0L,24L);
+                var str=new Parameter(u8,null,1);
+                var dft=lookup.findStatic(PromptHost.class,"registryDefault",
+                    MethodType.methodType(long.class,long.class,long.class,long.class));
+                var exe=lookup.findStatic(PromptHost.class,"registryExecute",
+                    MethodType.methodType(long.class,long.class));
+                registerPlatform(this,"RegDft",dft,new Parameter(bool,null,0),word,
+                    List.of(str,str,new Parameter(bool,null,0)),List.of(word,word,word),Map.of(2,0L));
+                registerPlatform(this,"RegExe",exe,new Parameter(i64,null,0),word,
+                    List.of(str),List.of(word),Map.of());
 
             } catch(ReflectiveOperationException e) {throw e;}
             catch(Throwable failure) {throw new IllegalStateException("Could not register managed HolyC platform math",failure);}
@@ -312,6 +326,55 @@ public final class PromptHost {
         // Revoke neither until the children have unwound or already exited.
         if(s.appKill!=null) for(long task:s.applicationTasks.reversed()) {
             long ignored=(long)s.appKill.invokeExact(task,1L,0L);
+        }
+    }
+
+    private static long registryDefault(long path,long value,long adam) {
+        Session s=current();
+        if(adam!=0) throw new SourceFailure("JVM user registry cannot execute defaults in Adam");
+        try {return s.registry.defineDefault(text(s,path),cString(s,value))?1:0;}
+        catch(IllegalArgumentException invalid) {throw new SourceFailure(invalid.getMessage());}
+    }
+
+    private static long registryExecute(long path) throws Throwable {
+        Session s=current();
+        byte[] source;
+        try {source=s.registry.source(text(s,path));}
+        catch(IllegalArgumentException invalid) {throw new SourceFailure(invalid.getMessage());}
+        if(source.length==0) return 0;
+        if(s.cc==0 || s.registryDepth>=4 || s.pendingGlobal!=null)
+            throw new SourceFailure("Nested HolyC registry execution exceeds its supported context");
+        long outer=s.cc, outerToken=s.token, queue=(long)s.answer.invokeExact(7L);
+        var outerCode=s.pending;
+        var outerLast=s.last;
+        int outerCompiled=s.compiled;
+        long nested=HolyCLexHost.nested(s.lexer,source);
+        method(s.lexer,"PromptBorrowHash",void.class,2).invokeExact(nested,outer);
+        // Share the live compiler heap. Added hash records must survive until
+        // the outer include completes; the parent compiler owns them.
+        var insert=method(s.guest,"QueIns",void.class,2);
+        var remove=method(s.guest,"QueRem",void.class,1);
+        insert.invokeExact(nested,queue);
+        s.cc=nested;
+        s.pending=null;
+        s.token=0;
+        s.registryDepth++;
+        try {
+            LoopHost.Lex(nested);
+            return (long)method(s.guest,"ExeCmdLine",long.class,1).invokeExact(nested);
+        } finally {
+            s.registryDepth--;
+            try {s.release();}
+            finally {
+                try {remove.invokeExact(nested);}
+                finally {
+                    s.cc=outer;
+                    s.pending=outerCode;
+                    s.token=outerToken;
+                    s.last=outerLast;
+                    s.compiled=outerCompiled;
+                }
+            }
         }
     }
 
@@ -910,7 +973,7 @@ public final class PromptHost {
                     MemorySegment.copy(MemorySegment.ofArray(bits),0,data.allocation(bitmap),0,bits.length);
                 }
                 if(terminal!=null) terminal.registerStrings(strings);
-                var session=new Session(data,guest,lexer,program,platform,bitmap,heap,continuous,terminal);
+                var session=new Session(data,guest,lexer,program,platform,bitmap,heap,continuous,terminal,environment.registry());
                 if(ACTIVE.get()!=null) throw new IllegalStateException("Prompt context is already active");
                 ACTIVE.set(session);
                 try {

@@ -535,8 +535,8 @@ temporary J: document is removed when the window closes; the mode is a
 boot checkpoint, not a persistent editor for host files.
 
 The separate `GraphicsDocumentWindowOracle.java` Robotic Xvfb test
-types into the document, verifies the changed guest pixels, then saves
-through physical Alt+Down. Its complete saved file matches the native
+clicks to position the original guest caret, types and uses Backspace,
+verifies the changed guest pixels, then saves through physical Alt+Down. Its complete saved file matches the native
 oracle for that edit. Full DocRecalc is too big for one JVM method; the
 image emits its original entry switch and finalization separately, using
 one bounded context per calculation. A separate native/JVM data oracle

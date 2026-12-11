@@ -45,9 +45,11 @@ def export(binary, root, out, env, markup=False):
     regular=keys.index(b"  } else {\n    doc_ce=doc->cur_entry;")
     save=keys[keys.index(b"\tcase CH_CTRLS:"):keys.index(b"\tcase CH_CTRLT:")]
     unlock=keys[keys.index(b"  if (unlock)\n    DocUnlock(doc);"):]
-    keys=keys[:regular]+b"  } else if (!(sc&SCF_ALT)) switch (ch) {\n"+save+b"  }\n"+unlock
+    bs_start=keys.index(b"\tcase CH_BACKSPACE:",keys.index(b"\tcase CH_CTRLG:",regular))
+    backspace=keys[bs_start:keys.index(b"\tcase CH_CTRLI:",bs_start)]
+    keys=keys[:regular]+b"  } else if (!(sc&SCF_ALT)) switch (ch) {\n"+save+backspace+b"  }\n"+unlock
     keys=re.sub(rb'KeyDescSet\("[^"]+"(?:,st)?\);',b'JvmUnsupportedDocLayout;',keys)
-    edit=body("DocChar.HC",b"U0 ChkDollarBufSize(",b"U0 EdLineDel(").replace(
+    edit=body("DocChar.HC",b"U0 EdCharDel(",b"U0 EdLineDel(").replace(
         b'DocPrint(doc,"%s",doc->dollar_buf);',b"JvmUnsupportedDocLayout;")
     edit=edit.replace(b"DocEntryNewTag(doc,doc_ce,&ch)",b"JvmDocEntryNewChar(doc,doc_ce,ch)")
     edit=b"""CDocEntry *JvmDocEntryNewChar(CDoc *doc,CDocEntry *entry,I64 ch) {
@@ -92,7 +94,8 @@ def export(binary, root, out, env, markup=False):
     main=main.replace(b"    DocUnlock(doc);\n    return FALSE;",b"    DocUnlock(doc);\n    Free(jvm_state);\n    return FALSE;",1)
     main=main.replace(b"  win_task=doc->win_task;",b"""  if (!(doc->flags & (DOCF_PLAIN_TEXT|DOCF_PLAIN_TEXT_TABS)) ||
       !(doc->flags & DOCF_NO_CURSOR) ||
-      (recalc_flags!=RECALCt_NORMAL && recalc_flags!=RECALCt_TO_SCRN))
+      recalc_flags&~(RECALCG_MASK|RECALCF_HAS_CURSOR) ||
+      (recalc_flags&RECALCG_MASK)>RECALCt_TO_SCRN)
     JvmUnsupportedDocLayout;
   win_task=doc->win_task;""",1)
     local=list(name for names in fields.values() for name in names.split())+[b"buf"]
@@ -173,15 +176,16 @@ def export(binary, root, out, env, markup=False):
         body("DocDblBuf.HC",b"public CDoc *DocPut(",b"public CDoc *DocDisplay("),
         body("DocForm.HC",b"U0 DocFormFwd(",b"U0 DocDataFmt("),
         body("DocRecalcLib.HC",b"public U0 DocTop(",b"public U0 DocCenter("),
+        body("DocRecalcLib.HC",b"I64 DocCharDist(",b"U0 DocDelToNum("),
         DOCS.read_bytes(),STYLE.read_bytes(),extra,
     ]))
     methods = [
         "QueIns","QueInsRev","QueRem","QueInit","LBEqu","DocLock","DocUnlock","IsEditableText",
         "DocEntryNewBase","DocEntryNewTag","DocEntryDel","DocUndoDel","DocRemSoftNewLines","DocInsEntry",
         "DocRst","DocDel","DocNew","DocPutS","DocWrite","DocSave","DocPut","DocFormFwd","DocFormBwd",
-        "DocTop","EdLeftClickLink","DocRecalc","JvmDocRecalcItem","JvmDocRecalcTail","DocWordWrapDel","DocRecalcXY","DocSplitTag","DocWordWrapAdd","DocTmpAttr",
+        "DocTop","DocCharDist","EdLeftClickLink","DocRecalc","JvmDocRecalcItem","JvmDocRecalcTail","DocWordWrapDel","DocRecalcXY","DocSplitTag","DocWordWrapAdd","DocTmpAttr",
         "JvmDocLayout","JvmDocExercise","JvmDocBitmaps","JvmDocDefaults","StrUtil","BreakLock",
-        "DocPutKey","ChkDollarBufSize","EdCharIns","DocCaptureUndo","JvmDocEntryNewChar",
+        "DocPutKey","ChkDollarBufSize","EdCharIns","EdCharDel","DocCaptureUndo","JvmDocEntryNewChar",
         "JvmDocAttach","JvmDocDetach","JvmDocPaint","JvmDocMessage","TextLenAttr","TextLenAttrStr","JvmDocStyleGeometry",
     ]
     imports={
@@ -200,6 +204,7 @@ def export(binary, root, out, env, markup=False):
         "JvmUnsupportedLink":f"{HOST}.unsupportedLink:(JJ)J",
         "FileWrite":f"{HOST}.write:(JJJJJ)J",
         "TextBorder":"HcrtCompiledGraphics.TextBorder:(JJJJJJJ)V",
+        "SqrI64":"HcrtCompiledGraphics.SqrI64:(J)J",
         "TextChar":"HcrtCompiledGraphics.TextChar:(JJJJJ)J",
         "WinHorz":"HcrtCompiledGraphics.WinHorz:(JJJ)J","WinVert":"HcrtCompiledGraphics.WinVert:(JJJ)J",
         "DCAlias":"HcrtCompiledGraphics.DCAlias:(JJ)J","DCDel":"HcrtCompiledGraphics.DCDel:(J)V",
@@ -209,7 +214,7 @@ def export(binary, root, out, env, markup=False):
     unbound = {
         "DocEntryRun":(4,"J"),"DocDataScan":(2,"V"),"DocBinDel":(2,"V"),"DocBinsValidate":(1,"V"),"PrsDollarCmd":(2,"J"),
         "DocForm":(5,"J"),"Doc2PlainText":(2,"J"),"DocBorderLstDraw":(1,"V"),
-        "DocCharDist":(3,"J"),"DocDataFmt":(3,"V"),"DocDelToEntry":(3,"V"),
+        "DocDataFmt":(3,"V"),"DocDelToEntry":(3,"V"),
         "MusicSettingsRst":(0,"V"),"DocDelToNum":(2,"V"),"DocHighlight":(4,"J"),"FilesFindMatch":(3,"J"),"Sprite3":(6,"V"),
         "DCDepthBufAlloc":(1,"J"),"SpriteTypeMask":(1,"J"), "DocBinFindNum":(2,"J"),
     }

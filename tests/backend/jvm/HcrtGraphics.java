@@ -441,8 +441,10 @@ public final class HcrtGraphics implements AutoCloseable {
     public static long unsupportedKill(long task,long wait,long breakOnly) {
         throw new UnsupportedOperationException("Closing a guest window task is not yet bound");
     }
-    public static long unsupportedRecalc(long document,long flags) {
-        throw new UnsupportedOperationException("DolDoc cursor layout is not loaded");
+    public static long recalcDocument(long document,long flags) throws Exception {
+        var editor=active().editor;
+        if(editor==null) throw new UnsupportedOperationException("DolDoc cursor layout is not loaded");
+        return editor.recalc(document,flags);
     }
 
     public static void unsupportedMedia() {

@@ -63,9 +63,9 @@ public final class HcrtDolDoc implements AutoCloseable {
                 ACTIVE.set(doc);
                 try {
                     doc.initialize();
-                    byte[] edited=doc.edit(destination,"(EDIT)");
+                    byte[] edited=doc.edit(destination,"(EDIT)","(EDIT)");
                     System.out.printf("boot-doldoc-write %d %s%n",edited.length,digest(edited));
-                    edited=doc.edit(destination,"x");
+                    edited=doc.edit(destination,"xz\b","x");
                     System.out.printf("boot-doldoc-key %d %s%n",edited.length,digest(edited));
                     long a=doc.allocate("A"), b=doc.allocate("B\tC\n");
                     try {
@@ -100,13 +100,13 @@ public final class HcrtDolDoc implements AutoCloseable {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
     }
 
-    private byte[] edit(Path output,String keys) throws Exception {
+    private byte[] edit(Path output,String keys,String inserted) throws Exception {
         long name=allocate("J:/save.txt"), a=allocate("alpha $$ literal\nbeta\tsecond\n"), b=allocate(keys);
         try {
             var exercise=guest.getMethod("JvmDocExercise",long.class,long.class,long.class);
             if ((long)exercise.invoke(null,name,a,b)!=1) throw new AssertionError("Original DocWrite did not write");
             byte[] written=Files.readAllBytes(output);
-            byte[] expected=("al"+keys+"pha $$ literal\nbeta\tsecond\n").getBytes(StandardCharsets.US_ASCII);
+            byte[] expected=("al"+inserted+"pha $$ literal\nbeta\tsecond\n").getBytes(StandardCharsets.US_ASCII);
             if (!Arrays.equals(written,expected)) throw new AssertionError("DocWrite disagreed with the inserted text: "+
                 new String(written,StandardCharsets.US_ASCII));
             return written;
@@ -190,6 +190,11 @@ public final class HcrtDolDoc implements AutoCloseable {
 
         void paint(long task) throws Exception {
             if(document!=0) host.guest.getMethod("JvmDocPaint",long.class,long.class).invoke(null,task,document);
+        }
+
+        long recalc(long address,long flags) throws Exception {
+            if(address==0 || address!=document) throw new IllegalStateException("Unknown visible DolDoc");
+            return (long)host.guest.getMethod("DocRecalc",long.class,long.class).invoke(null,address,flags);
         }
 
         void deliver(long code,long key,long scan) throws Exception {

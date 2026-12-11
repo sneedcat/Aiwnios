@@ -297,7 +297,7 @@ def prepare(binary, root, out, env):
         "JvmUnsupportedMedia":f"{HOST}.unsupportedMedia:()V","JvmDesktopPoll":f"{HOST}.desktopPoll:()V",
         "JvmGraphicsSample":f"{HOST}.sampleEnabled:()J","JvmGraphicsInput":f"{HOST}.focusInput:(JJJ)V",
         "Char2ScanCode":"aiwnios/runtime/HcrtKeyboard.encode:(JJ)J","StrCpy":f"{HOST}.strCpy:(JJ)J",
-        "JvmGraphicsMax":"java/lang/Math.max:(JJ)J","StrLen":f"{HOST}.strLen:(J)J","DocRecalc":f"{HOST}.unsupportedRecalc:(JJ)J",
+        "JvmGraphicsMax":"java/lang/Math.max:(JJ)J","StrLen":f"{HOST}.strLen:(J)J","DocRecalc":f"{HOST}.recalcDocument:(JJ)J",
         "Kill":f"{HOST}.unsupportedKill:(JJJ)J",
         "__GetTicksHP":"aiwnios/runtime/GuestHostIO.ticksMicros:()J",
         "SpawnCore":f"{HOST}.unsupportedCpu:(JJJ)V","throw":f"{HOST}.fail:(JJ)V",

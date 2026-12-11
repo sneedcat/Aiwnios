@@ -1,4 +1,6 @@
 import java.awt.Robot;
+import java.awt.Point;
+import java.awt.event.InputEvent;
 import java.awt.Window;
 import java.awt.event.KeyEvent;
 import java.awt.event.WindowEvent;
@@ -29,9 +31,9 @@ public final class GraphicsDocumentWindowOracle {
         return result.get();
     }
 
-    private static long firstLine(BufferedImage image) {
+    private static long lineRange(BufferedImage image,int left,int right) {
         CRC32 crc=new CRC32();
-        for(int y=0;y<8;y++) for(int x=0;x<180;x++) {
+        for(int y=0;y<8;y++) for(int x=left;x<right;x++) {
             int value=image.getRGB(x,y);
             crc.update(value>>>16); crc.update(value>>>8); crc.update(value);
         }
@@ -84,14 +86,31 @@ public final class GraphicsDocumentWindowOracle {
         try {
             var first=waitFrame(frame,failure,GraphicsDocumentWindowOracle::textVisible,
                                 "Original DolDoc did not draw document text");
-            long initial=firstLine(first);
             Robot robot=new Robot();
             robot.setAutoDelay(45);
+            var position=new AtomicReference<Point>();
+            SwingUtilities.invokeAndWait(()->position.set(frame.getContentPane().getLocationOnScreen()));
+            robot.mouseMove(position.get().x+18,position.get().y+4);
+            robot.mousePress(InputEvent.BUTTON1_DOWN_MASK);
+            Thread.sleep(150);
+            robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);
+            waitFrame(frame,failure,img->lineRange(img,16,24)!=lineRange(first,16,24),
+                      "Original window click did not position the guest caret");
+            // Measure the shifted glyphs, not the blinking caret's cell.
+            long initial=lineRange(first,32,180);
             robot.keyPress(KeyEvent.VK_X);
             robot.keyRelease(KeyEvent.VK_X);
-            var edited=waitFrame(frame,failure,img->firstLine(img)!=initial &&
-                textVisible(img),"Physical X did not edit visible guest text");
-            long changed=firstLine(edited);
+            robot.keyPress(KeyEvent.VK_Z);
+            robot.keyRelease(KeyEvent.VK_Z);
+            Thread.sleep(200); // Let the original manager paint both inserted characters.
+            var withExtra=waitFrame(frame,failure,img->lineRange(img,32,180)!=initial &&
+                textVisible(img),"Physical keystrokes did not edit visible guest text");
+            long extra=lineRange(withExtra,32,180);
+            robot.keyPress(KeyEvent.VK_BACK_SPACE);
+            robot.keyRelease(KeyEvent.VK_BACK_SPACE);
+            var edited=waitFrame(frame,failure,img->lineRange(img,32,180)!=extra &&
+                textVisible(img),"Backspace did not delete the extra character from visible guest text");
+            long changed=lineRange(edited,32,180);
             robot.keyPress(KeyEvent.VK_ALT);
             waitFrame(frame,failure,img->(img.getRGB(48,0)&0xffffff)==0xffff55,
                       "Physical Alt did not open File");
@@ -101,7 +120,7 @@ public final class GraphicsDocumentWindowOracle {
             waitFrame(frame,failure,img->(img.getRGB(48,8)&0xffffff)==0xffff55,
                       "Physical Down did not select File > Save");
             robot.keyRelease(KeyEvent.VK_ALT);
-            waitFrame(frame,failure,img->firstLine(img)==changed,"Edited text did not return after Save");
+            waitFrame(frame,failure,img->(img.getRGB(48,8)&0xffffff)!=0xffff55 && textVisible(img),"Edited document menu did not close after Save");
             Thread.sleep(150);
             output.printf("guest-doldoc-window text CRC %08x -> %08x%n",initial,changed);
         } finally {
@@ -114,6 +133,6 @@ public final class GraphicsDocumentWindowOracle {
         String marker="boot-doldoc-desktop-saved "+expected.length+" "+digest;
         if(!captured.toString().lines().anyMatch(marker::equals))
             throw new AssertionError("File > Save did not replace the temporary file with the exact edited DolDoc");
-        output.println("guest-doldoc-window original keyboard edit, rendered text and menu save passed");
+        output.println("guest-doldoc-window original pointer caret, insert/backspace, rendered text and menu save passed");
     }
 }

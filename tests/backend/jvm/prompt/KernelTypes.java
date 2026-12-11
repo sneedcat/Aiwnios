@@ -21,11 +21,13 @@ final class KernelTypes {
     private record Dim(long count,long total) {}
     private record Field(String name,String type,long stars,long offset,long bytes,long raw,long flags,List<Dim> dims) {}
     private record Type(String name,long size,long raw,String base,List<Field> fields) {}
+    private record Graph(Map<String,Type> types,Map<String,String> literals) {}
     private static final class Image {
-        static final Map<String,Type> TYPES=load();
+        static final Graph GRAPH=load();
     }
-    private static Map<String,Type> load() {
+    private static Graph load() {
         var types=new LinkedHashMap<String,Type>();
+        var literals=new LinkedHashMap<String,String>();
         try (var in=KernelTypes.class.getResourceAsStream("/kernel-types.tsv")) {
             if(in==null) throw new IllegalStateException("Absent HolyC kernel type graph");
             try(var lines=new BufferedReader(new InputStreamReader(in,StandardCharsets.US_ASCII))) {
@@ -54,6 +56,11 @@ final class KernelTypes {
                                 throw new IllegalStateException("Invalid HolyC kernel array dimension");
                             last.dims().add(new Dim(n(f[3]),n(f[4])));
                         }
+                        case "literal" -> {
+                            if(f.length!=3 || !f[2].matches("[+-]?(?:0[xX][A-Fa-f0-9]{1,16}|[0-9]{1,20})")
+                                    || literals.putIfAbsent(f[1],f[2])!=null)
+                                throw new IllegalStateException("Invalid HolyC kernel literal");
+                        }
                         default -> throw new IllegalStateException("Unexpected HolyC kernel type row");
                     }
                 }
@@ -63,7 +70,7 @@ final class KernelTypes {
         }
         if(!types.keySet().containsAll(Set.of("CTask","CDC","CDoc")))
             throw new IllegalStateException("Incomplete HolyC kernel type graph");
-        return types;
+        return new Graph(types,literals);
     }
 
     private static long n(String text) { return Long.parseLong(text); }
@@ -89,7 +96,7 @@ final class KernelTypes {
         var addDim=method(typesUnit,"JvmKernelAddDim",long.class,3);
         var setBase=method(typesUnit,"JvmKernelSetBase",void.class,2);
         var ids=new LinkedHashMap<String,Long>();
-        var graph=Image.TYPES;
+        var graph=Image.GRAPH.types();
         for(var type:graph.values()) {
             if(PRIMITIVES.contains(type.name())) continue;
             long name=str(heap,type.name());
@@ -139,6 +146,17 @@ final class KernelTypes {
             Long owner=ids.get(type.name()),base=ids.get(type.base());
             if(owner!=null && base!=null) setBase.invokeExact((long)owner,(long)base);
         }
+        var literal=method(typesUnit,"JvmKernelBindLiteral",void.class,3);
+        for(var item:Image.GRAPH.literals().entrySet()) {
+            long name=str(heap,item.getKey()),value=0;
+            try {
+                value=str(heap,item.getValue());
+                literal.invokeExact(cc,name,value);
+            } finally {
+                DataHeap.free(name);
+                if(value!=0) DataHeap.free(value);
+            }
+        }
         if(Boolean.getBoolean("hcrt.verifyKernelTypes")) verify(typesUnit,heap,ids);
         return ids;
     }
@@ -147,7 +165,7 @@ final class KernelTypes {
         var inspect=method(unit,"JvmKernelInspectMember",long.class,3);
         int checked=0;
         for(var typeName:List.of("CTask","CDC","CDoc")) {
-            Type t=Image.TYPES.get(typeName);
+            Type t=Image.GRAPH.types().get(typeName);
             long owner=ids.get(typeName);
             var seen=new java.util.HashSet<String>();
             for(var f:t.fields()) {

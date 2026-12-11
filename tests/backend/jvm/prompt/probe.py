@@ -275,6 +275,17 @@ def run(binary,boot,jdk,air,out):
             or not re.search(rb"Kernel type graph: [1-9]\d+ real layouts; [1-9]\d+ native/JVM CTask, CDC and CDoc members matched\.",loaded.stderr)):
         raise ValueError(f"Native kernel type bind did not verify: {loaded.stdout!r} {loaded.stderr[-2000:]!r}")
     print("Original JVM member lookup matches native CTask, CDC and CDoc layouts.")
+    literal="RED+TRUE+JOBf_ADD_TO_QUE;"
+    (native/"KernelLiteral.HC").write_text(f'"literal %d\\n",ExePutS2("{literal}");\nExitAiwnios(0);\n')
+    native_literal=subprocess.run([binary,'-F','-dc','KernelLiteral.HC'],cwd=native,env=env,
+        stdin=subprocess.DEVNULL,capture_output=True,check=True,timeout=30)
+    native_value=re.search(rb"^literal (-?\d+)$",native_literal.stdout,re.M)
+    jvm_literal=subprocess.run([*argv,"--session"],input=(literal+"\n").encode(),timeout=10,
+        **options_for_run(options))
+    if (native_value is None or jvm_literal.returncode
+            or b"="+native_value[1]+b"\n>" not in jvm_literal.stdout):
+        raise ValueError(f"Native kernel literal mismatch: {native_literal.stdout!r} {jvm_literal.stdout!r}")
+    print("Original JVM lexer expands native kernel integer definitions.")
     for command,oracle in zip(source,expected,strict=True):
         with subprocess.Popen(argv,**options) as jvm:
             try:

@@ -60,3 +60,13 @@ I64 JvmKernelInspectMember(CHashClass *owner,U8 *name,I64 which)
   if (which==2) return m->member_class->ptr_stars_cnt;
   return m->dim.total_cnt;
 }
+
+U0 JvmKernelBindLiteral(CCmpCtrl *cc,U8 *name,U8 *value)
+{
+  CHashDefineStr *def=CAlloc(sizeof(CHashDefineStr));
+  def->type=HTT_DEFINE_STR;
+  def->str=StrNew(name);
+  def->data=StrNew(value);
+  def->cnt=-1;
+  HashAdd(def,cc->htc.define_hash_table);
+}

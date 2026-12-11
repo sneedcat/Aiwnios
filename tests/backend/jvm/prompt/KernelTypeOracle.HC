@@ -19,6 +19,18 @@ U0 JVMTypeOracle(U8 *name)
       "dim %s %s %d %d\n",name,m->str,dim->cnt,dim->total_cnt;
   }
 }
+U0 JVMConstOracle(CHashDefineStr *d)
+{
+  U8 *p=d->data;
+  I64 n=0,c;
+  if (!p || d->cnt!=-1) return;
+  if (*p=='-' || *p=='+') p++;
+  if (!('0'<=*p<='9')) return;
+  while (c=*p++) {
+    if (++n>24 || !('0'<=c<='9' || 'A'<=c<='F' || 'a'<=c<='f' || c=='x' || c=='X')) return;
+  }
+  "literal %s %s\n",d->str,d->data;
+}
 U0 JVMAllTypes()
 {
   CHashTable *h=Fs->hash_table;
@@ -26,10 +38,14 @@ U0 JVMAllTypes()
   I64 slot;
   while (h) {
     for (slot=0;slot<=h->mask;slot++)
-      for (entry=h->body[slot];entry;entry=entry->next)
+      for (entry=h->body[slot];entry;entry=entry->next) {
         if ((entry->type&HTT_CLASS) && entry->str &&
              HashFind(entry->str,Fs->hash_table,HTT_CLASS)==entry)
           JVMTypeOracle(entry->str);
+        if ((entry->type&HTT_DEFINE_STR) && entry->str &&
+             HashFind(entry->str,Fs->hash_table,HTT_DEFINE_STR)==entry)
+          JVMConstOracle(entry);
+      }
     h=h->next;
   }
 }

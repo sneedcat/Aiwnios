@@ -26,7 +26,14 @@ def export(work, binary, boot):
     indexes = {b"record": (6, (1, 5)), b"member": (11, (1, 2, 3)), b"dim": (5, (1, 2))}
     for line in run.stdout.splitlines():
         p = line.split()
-        if not p or p[0] not in indexes:
+        if not p:
+            continue
+        if p[0] == b"literal":
+            if (len(p) == 3 and identifiers.fullmatch(p[1])
+                    and re.fullmatch(rb"[+-]?(?:0[xX][A-Fa-f0-9]{1,16}|[0-9]{1,20})",p[2])):
+                rows.append(p)
+            continue
+        if p[0] not in indexes:
             continue
         count, names = indexes[p[0]]
         if len(p) != count or any(not (identifiers if i in names else numbers).fullmatch(x)
@@ -54,7 +61,7 @@ def compile_guest(work, binary, boot, root):
         "CAlloc": "aiwnios/runtime/DataHeap.calloc:(JJ)J",
     }
     methods = ["JvmKernelDeclareType", "JvmKernelScalar", "JvmKernelAddMember",
-               "JvmKernelAddDim", "JvmKernelFirstDim", "JvmKernelSetBase", "JvmKernelInspectMember"]
+               "JvmKernelAddDim", "JvmKernelFirstDim", "JvmKernelSetBase", "JvmKernelInspectMember", "JvmKernelBindLiteral"]
     args = [sys.executable, root / "tools/holyc-to-jvm.py", "--module", "--unsafe",
             "--data-import", "cmp=aiwnios/runtime/HolyCLexHost.cmp:()J"]
     for name, binding in imports.items():

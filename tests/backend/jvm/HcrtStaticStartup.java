@@ -109,7 +109,7 @@ class HcrtStaticStartup {
                                         if (mouse != null) mouse.exercise();
                                         if (environment != null && keyboard != null) keyboard.verifyFontShortcut();
                                         if (Boolean.getBoolean("hcrt.graphics"))
-                                            HcrtGraphics.run(runtime,startup,environment,keyboard);
+                                            HcrtGraphics.run(runtime,startup,environment,adamIo,keyboard,mouse);
                                         if (desktopInput != null)
                                             HcrtTerminal.run(runtime,environment,adamIo,keyboard,mouse,desktopInput,desktopConsole,terminal.equals("desktop"));
                                         else if (environment != null && Boolean.getBoolean("hcrt.prompt")) runPrompt(environment);

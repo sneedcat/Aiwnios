@@ -80,7 +80,7 @@ public final class HcrtGraphics implements AutoCloseable {
     }
 
     public static void run(HcrtTaskRuntime task,HcrtCompilerStartup compiler,GuestEnvironment environment,
-                           HcrtKeyboard keyboard) throws Exception {
+                           GuestHostIO.Task adamIo,HcrtKeyboard keyboard,HcrtMouse mouse) throws Exception {
         if (ACTIVE.get()!=null) throw new IllegalStateException("Nested HolyC graphics host");
         try (var g=new HcrtGraphics();
              var strings=task.stringScope().registerModule(g.guest);
@@ -104,8 +104,14 @@ public final class HcrtGraphics implements AutoCloseable {
                 } finally { g.toggleFont(environment.display(),keyboard); }
                 for (long i=0;i<9;i++)
                     System.out.printf("boot-graphics %d %d%n",i,g.inspect(i));
+                long jobs=(long)g.guest.getMethod("GraphicsJobsCheck").invoke(null);
+                if (jobs!=5) throw new AssertionError("Guest job queue did not deliver messages");
+                System.out.printf("boot-graphics-jobs %d%n",jobs);
                 if (g.inspect(11)!=1) throw new AssertionError("Graphics ran without original InitCPUs state");
-                g.verifyScheduled(task,environment,first);
+                try (var window = Boolean.getBoolean("hcrt.graphicsWindow")
+                        ? GuestWindow.open(environment.display(),"Aiwnios native HolyC frame") : null) {
+                    g.verifyScheduled(task,environment,adamIo,keyboard,mouse,window,first);
+                }
             } finally { ACTIVE.remove(); }
         }
     }
@@ -142,13 +148,15 @@ public final class HcrtGraphics implements AutoCloseable {
 
     /** Run the original WinMgr bootstrap and frame service as a real scheduled
      * guest child, with the temporary fixture's task queue reaped on exit. */
-    private void verifyScheduled(HcrtTaskRuntime task,GuestEnvironment environment,String expected) throws Exception {
-        var scheduled=new ScheduledFrame(this,task,environment,HcrtKernel.boundKernel());
+    private void verifyScheduled(HcrtTaskRuntime task,GuestEnvironment environment,GuestHostIO.Task adamIo,
+                                 HcrtKeyboard keyboard,HcrtMouse mouse,GuestWindow window,String expected) throws Exception {
+        var scheduled=new ScheduledFrame(this,task,environment,adamIo,HcrtKernel.boundKernel(),keyboard,mouse,window);
         scheduled.run(expected);
     }
 
-    private record ScheduledFrame(HcrtGraphics graphics,HcrtTaskRuntime task,
-                                  GuestEnvironment environment,HcrtKernel kernel) {
+    private record ScheduledFrame(HcrtGraphics graphics,HcrtTaskRuntime task,GuestEnvironment environment,
+                                  GuestHostIO.Task adamIo,HcrtKernel kernel,HcrtKeyboard keyboard,
+                                  HcrtMouse mouse,GuestWindow window) {
         private static final long FS=0xf0;
         private static final MethodType ENTRY=MethodType.methodType(void.class,long.class);
 
@@ -156,6 +164,7 @@ public final class HcrtGraphics implements AutoCloseable {
             final long adam;
             long child;
             int frames;
+            boolean finished;
             String hash;
             Verification(long adam) { this.adam=adam; }
         }
@@ -169,7 +178,7 @@ public final class HcrtGraphics implements AutoCloseable {
                 var manager=MethodHandles.insertArguments(lookup.findVirtual(ScheduledFrame.class,"render",
                     ENTRY.insertParameterTypes(0,Verification.class)).bindTo(this),0,check);
                 HcrtDynamicSpawn.runManaged(task,root,manager);
-                if (check.frames!=1 || !expected.equals(check.hash) ||
+                if (check.frames<1 || (window==null && check.frames!=1) || !expected.equals(check.hash) ||
                     TaskContext.load(0,FS)!=check.adam || graphics.manager.get(LONG,0)!=check.adam)
                     throw new AssertionError("Scheduled WinMgr did not present and restore the expected guest view: "+check.hash);
                 System.out.printf("boot-graphics-manager %d %s%n",check.frames,check.hash);
@@ -187,6 +196,20 @@ public final class HcrtGraphics implements AutoCloseable {
                 if (check.child==0 || check.child==check.adam)
                     throw new IllegalStateException("Window manager needs a separate live task");
                 GuestScheduler.yieldTask();
+                if (window!=null) {
+                    long scratch=DataHeap.calloc(8,check.adam);
+                    if (scratch==0) throw new OutOfMemoryError("Graphical guest input word");
+                    try (var platform=environment.enter(adamIo); var core=kernel.enterWorker();
+                         var keys=keyboard.enterWorker(); var pointer=mouse.enterWorker()) {
+                        while (!window.closeRequested() && !check.finished) {
+                            environment.display().drainInput(128);
+                            keyboard.pump();
+                            keyboard.routeKeys(scratch,ignored->{});
+                            Thread.sleep(25);
+                            GuestScheduler.yieldTask();
+                        }
+                    } finally { DataHeap.free(scratch); }
+                }
             } finally { DataHeap.free(taskName); }
         }
 
@@ -202,11 +225,21 @@ public final class HcrtGraphics implements AutoCloseable {
                         if (graphics.inspect(12)!=1) throw new AssertionError("Original WinMgr startup did not bind the task");
                         check.hash=graphics.frame(environment.display());
                         check.frames++;
+                        while(window!=null && !window.closeRequested()) {
+                            GuestScheduler.yieldTask();
+                            if (window.closeRequested()) break;
+                            graphics.invoke("GraphicsWriteSample");
+                            graphics.guest.getMethod("WinMgrRenderFrame").invoke(null);
+                            check.frames++;
+                        }
                     } finally {
                         graphics.guest.getMethod("GraphicsSpawnedCleanup",long.class,long.class)
                             .invoke(null,check.adam,visible);
                     }
-                } finally { ACTIVE.remove(); }
+                } finally {
+                    check.finished=true;
+                    ACTIVE.remove();
+                }
             }
         }
     }
@@ -306,6 +339,12 @@ public final class HcrtGraphics implements AutoCloseable {
     public static void termSize(long cols,long rows) { textMode(); }
     public static void setTerminalSize(long cols,long rows) { textMode(); }
     public static void textMode() { throw new UnsupportedOperationException("Native TUI presenter not used in Java graphics"); }
+    public static void unsupportedExit() {
+        throw new UnsupportedOperationException("Guest job Exit is not bound to this graphics service");
+    }
+    public static long unsupportedCommand(long source) {
+        throw new UnsupportedOperationException("Guest job string compilation has no graphics binding");
+    }
     public static void unsupportedDocument(long task) { throw new UnsupportedOperationException("DolDoc graphics not loaded"); }
     public static void unsupportedOde(long task) { throw new UnsupportedOperationException("Nonempty guest ODEs not loaded"); }
     public static void unsupportedCpu(long callback,long cpu,long index) {

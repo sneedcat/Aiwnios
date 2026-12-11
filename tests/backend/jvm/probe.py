@@ -496,7 +496,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                     if kernel != native_kernel:
                         raise ValueError(f"Native/JVM KMain mismatch: {native_kernel!r} != {kernel!r}")
                 if graphics:
-                    rendered = re.findall(r"^boot-graphics(?:-frame)? [^\r\n]+$",started.stdout,re.M)
+                    rendered = re.findall(r"^boot-graphics(?:-frame|-jobs)? [^\r\n]+$",started.stdout,re.M)
                     if rendered != native_frames:
                         raise ValueError(f"Native/JVM graphics mismatch:\n{native_frames!r} != {rendered!r}")
                 if terminal and re.findall(r"^boot-terminal [^\r\n]+$", started.stdout, re.M) != ["boot-terminal 20 2 1 85"]:

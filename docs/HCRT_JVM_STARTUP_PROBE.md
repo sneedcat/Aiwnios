@@ -479,3 +479,20 @@ then reaps it. This checkpoint does not run the permanent input/menu/job
 loop or DolDoc applications, and does not start native multicore, screen
 recording or nonempty ODE services. The fixture fails if it reaches an
 unbound service rather than substituting a Java drawing implementation.
+
+Use `java --illegal-native-access=deny -Xverify:all -jar AiwniosGraphics.jar
+--guest-desktop` to open a plain Java framebuffer view of the scheduled HolyC
+window manager's sample. The guest redraws while the window is open. Press
+Ctrl+Alt+F to see the original guest font change; close the window to reap
+the manager. There is no Java terminal toolbar in this view. The optional
+`GraphicsWindowOracle.java` runs under Xvfb, sends an actual physical key
+event with AWT Robot, and requires the visible Swing surface to transition
+between the exact known RGB checksums of the independently generated native
+frames. On systems where the default EGL tries a physical GPU under Xvfb, use
+Mesa software rendering and disable Xvfb's GLX extension.
+
+The probe additionally posts a paired message using the normal guest
+`TaskMsg` path and consumes it with `ScanMsg` and `JobsHndlr`. It verifies
+that the queue returns to its empty sentinel and that the caller's break
+lock is unchanged. Call jobs and dynamic compilation from the permanent
+graphical job loop are not exercised by this message checkpoint.

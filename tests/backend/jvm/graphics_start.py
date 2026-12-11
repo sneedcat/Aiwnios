@@ -45,6 +45,8 @@ extern U0 DrawWindowNew();
 extern I64 __GetTicksHP();
 extern U0 WinMgrStart();
 extern I64 WinMgrRenderFrame();
+extern I64 JvmGraphicsExecute(U8 *);
+
 
 
 """
@@ -61,9 +63,7 @@ def strip_try(source, head, end):
 def prepare(binary, root, out, env):
     code = out / "GraphicsKernel.HC"
     checks = Path(__file__).with_name("GraphicsKernelChecks.HC").read_bytes()
-    options = []
     graphics = (ROOT / "Src/GrGlbls.HC").read_bytes().replace(b"} gr;",b"};\nextern CGrGlbls gr;")
-    palette = (ROOT / "Src/GrPalette.HC").read_bytes()
     values = re.findall(rb"0x[0-9A-Fa-f]+", body("GrPalette.HC",b"public CBGR48 gr_palette_std",b"public CBGR48 gr_palette_gray"))
     if len(values) != 16:
         raise ValueError("Unexpected original VGA palette shape")
@@ -78,10 +78,23 @@ def prepare(binary, root, out, env):
         b"WinScrollRestore(task,saved_scroll);",b"WinScrollRestore(task,saved_scroll);")
     screen = screen.replace(b"  sys_task_being_scrn_updated=NULL;\n}\n\nU0 GrUpdateTasks",
                             b"  Free(saved_scroll);\n  sys_task_being_scrn_updated=NULL;\n}\n\nU0 GrUpdateTasks")
+    jobs = body("Job.HC",b"#define JOB_DONE",b"I64 PopUp(")
+    jobs = jobs.replace(b"      try\n\t      tmpc->res=(*tmpc->addr)(tmpc->fun_arg);\n      catch\n\tFs->catch_except=TRUE;",
+                        b"      tmpc->res=(*tmpc->addr)(tmpc->fun_arg);")
+    jobs = jobs.replace(b"      try\n\t      tmpc->res=ExePrint(\"%s\",tmpc->aux_str);\n      catch\n\tFs->catch_except=TRUE;",
+                        b"      tmpc->res=JvmGraphicsExecute(tmpc->aux_str);")
+    if jobs.count(b"try") or b"JvmGraphicsExecute" not in jobs:
+        raise ValueError("Original job exception boundaries changed")
     code.write_bytes(b"\n".join([
         DECLS,graphics,pal_init,
         body("FULL_PACKAGE.HC",b"U0 InitCPUs(",b"\nInitCPUs;"),
-        body("CQue.HC",b"U0 QueInit(",b"U0 QueIns("),
+        (ROOT/"Src/CQue.HC").read_bytes(),
+        body("Job.HC",b"U0 JobDel(",b"U0 JobQueDel("),
+        body("Job.HC",b"U0 TaskRstAwaitingMsg(",b"CJob *TaskExe("),
+        body("Job.HC",b"CJob *TaskMsg(",b"Bool JobResScan("),jobs,
+        body("Message.HC",b"I64 ScanMsg(",b"I64 FlushMsgs("),
+        body("KTask.HC",b"Bool Suspend(",b"\n}")+b"\n}\n",
+
         b"U0 ODEsUpdate(CTask *task) {"
         b"if(task->next_ode==&task->next_ode) task->last_ode_time=0;"
         b"else if(!Bt(&task->win_inhibit,WIf_SELF_ODE)) JvmUnsupportedOde(task);"
@@ -127,7 +140,8 @@ def prepare(binary, root, out, env):
         body("GrScrn.HC",b"Bool GrUpdateScrn("), checks,
     ]))
     methods = [
-        "InitCPUs","SCRoutine","QueInit","GraphicsOpen","GraphicsInitManager","GraphicsFixtureSetup",
+        "TaskMsg","TaskRstAwaitingMsg","JobDel","Suspend","JobRunOne","JobsHndlr",
+        "ScanMsg","GraphicsJobsCheck","QueIns","QueRem","InitCPUs","SCRoutine","QueInit","GraphicsOpen","GraphicsInitManager","GraphicsFixtureSetup",
         "GraphicsLoadPalette","GrInit1","GrInit2","GrSetUpTables","WinZBufFill","WinZBufUpdate",
         "GrPaletteColorSet","GrPaletteColorGet","GrPaletteSet","PaletteSetStd",
         "Mat4x4MulXYZ","DCTransform","Mat4x4IdentEqu","Mat4x4NormSqr65536","DCLighting",
@@ -147,6 +161,10 @@ def prepare(binary, root, out, env):
         "MemCpy":f"{HOST}.memCpy:(JJJ)J","StrCmp":f"{HOST}.strCmp:(JJ)J",
         "StrNew":"aiwnios/runtime/GuestStrings.strNew:(JJ)J",
         "DefineLstLoad":f"{HOST}.defineList:(JJ)J","BreakUnlock":f"{TASK}.breakUnlock:(J)J",
+        "Spawn":"aiwnios/runtime/HcrtDynamicSpawn.spawn:(JJJJJJJ)J",
+        "Yield":"aiwnios/runtime/GuestScheduler.yieldTask:()V",
+        "Exit":f"{HOST}.unsupportedExit:()V",
+        "JvmGraphicsExecute":f"{HOST}.unsupportedCommand:(J)J",
         "JvmGraphicsSpin":f"{HOST}.pause:()V","JvmGraphicsSeconds":f"{HOST}.seconds:()D",
         "DrawWindowNew":f"{DISPLAY}.drawWindowNew:()V","__GetTicksHP":"aiwnios/runtime/GuestHostIO.ticksMicros:()J",
         "SpawnCore":f"{HOST}.unsupportedCpu:(JJJ)V","throw":f"{HOST}.fail:(JJ)V",
@@ -169,7 +187,7 @@ def prepare(binary, root, out, env):
     opts = [word for flag, imports in (("--import",imports),("--data-import",data),("--code-address",callbacks))
             for n,m in imports.items() for word in (flag,f"{n}={m}")]
     subprocess.run([sys.executable, ROOT/"tools/holyc-to-jvm.py", "--unsafe","--module",
-                    "--managed-indirect","DrawCtrls,GrUpdateTaskWin,GrUpdateScrn,TaskDerivedValsUpdate",*opts,
+                    "--managed-indirect","DrawCtrls,GrUpdateTaskWin,GrUpdateScrn,TaskDerivedValsUpdate,JobRunOne",*opts,
                     binary,root,code,",".join(methods),out/"HcrtCompiledGraphics.class"],
                    env=env,check=True,timeout=60)
 
@@ -177,7 +195,7 @@ def prepare(binary, root, out, env):
 def reference(binary, root, env):
     import hashlib
     script = root / "GraphicsOracle.HC"
-    script.write_bytes(body("WinMgr.HC",b"U0 WinMgrStart(",b"U0 WinMgrTask(")+
+    script.write_bytes(body("Job.HC",b"CJob *TaskMsg(",b"Bool JobResScan(")+body("WinMgr.HC",b"U0 WinMgrStart(",b"U0 WinMgrTask(")+
         body("WinMgr.HC",b"I64 WinMgrRenderFrame(",b"I64 WinMgrSleep(")+
         Path(__file__).with_name("GraphicsKernelChecks.HC").read_bytes() + b'''
 InitCPUs;
@@ -196,11 +214,15 @@ GraphicsWriteSample;
 WinMgrRenderFrame;
 FileWrite("GraphicsFrameB.bin",gr.scrn_image->body,640*480);
 I64 i;
+"boot-graphics-jobs %d\\n", GraphicsJobsCheck;
 for(i=0;i<9;i++) "boot-graphics %d %d\\n", i, GraphicsInspect(i);
 ExitAiwnios(0);
 ''')
     run = subprocess.run([binary,"-F","-dc",script.name],cwd=root,env=env,
                          capture_output=True,text=True,check=True,timeout=60)
+    jobs = re.findall(r"^boot-graphics-jobs [^\r\n]+$",run.stdout,re.M)
+    if jobs != ["boot-graphics-jobs 5"]:
+        raise ValueError(f"Native TaskMsg did not restore its lock and deliver both events: {jobs!r}")
     values = re.findall(r"^boot-graphics [^\r\n]+$",run.stdout,re.M)
     if len(values) != 9:
         raise ValueError(f"Native reference did not execute real graphics startup:\n{run.stdout[-2000:]}")
@@ -208,4 +230,4 @@ ExitAiwnios(0);
     if any(len(frame) != 640*480 for frame in frames) or frames[0] == frames[1]:
         raise ValueError("Native oracle did not render two distinct 640×480 images")
     return [f"boot-graphics-frame {i} {hashlib.sha256(frame).hexdigest()}"
-            for i,frame in enumerate(frames)] + values
+            for i,frame in enumerate(frames)] + values + jobs

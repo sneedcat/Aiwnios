@@ -64,3 +64,22 @@ U0 GraphicsSpawnedCleanup(CTask *root,Bool visible) {
   sys_winmgr_task=root;
   if (visible) LBts(&root->display_flags,DISPLAYf_SHOW);
 }
+
+I64 GraphicsJobsCheck() {
+  I64 *words=CAlloc(2*sizeof(I64)),count=0;
+  Bool locked=Bt(&Fs->task_flags,TASKf_BREAK_LOCKED);
+  CJob *job=TaskMsg(Fs,NULL,-MSG_KEY_DOWN,97,30,0);
+  if (job && Fs->srv_ctrl.next_waiting==job)
+    count++;
+  if (locked==Bt(&Fs->task_flags,TASKf_BREAK_LOCKED))
+    count++;
+  if (ScanMsg(words,words+1)==MSG_KEY_DOWN && words[0]==97 && words[1]==30)
+    count++;
+  if (ScanMsg(words,words+1)==MSG_KEY_UP && words[0]==97 && words[1]==30)
+    count++;
+  if (!ScanMsg(words,words+1) && Fs->srv_ctrl.next_waiting==&Fs->srv_ctrl.next_waiting &&
+      !Bt(&Fs->srv_ctrl.flags,JOBCf_LOCKED))
+    count++;
+  Free(words);
+  return count;
+}

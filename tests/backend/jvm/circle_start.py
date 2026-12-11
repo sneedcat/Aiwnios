@@ -1,4 +1,4 @@
-"""Export the original HolyC circle raster primitive and its managed plot callback."""
+"""Export HolyC circle raster and task sleep primitives for the desktop."""
 from pathlib import Path
 import subprocess
 import sys
@@ -10,17 +10,40 @@ HOST = "aiwnios/runtime/HcrtGraphics"
 def prepare(binary, root, out, env):
     source = out/"Circle.HC"
     globals_ = (ROOT/"Src/GrGlbls.HC").read_bytes().replace(b"} gr;",b"};\nextern CGrGlbls gr;")
+    sleep = body("KMisc.HC",b"U0 Sleep(",b"F64 Ona2Freq(")
+    assert sleep.count(b"  Yield;") == 2
+    before, after = sleep.rsplit(b"  Yield;",1)
+    sleep = before + b"  JvmWaitTicks(Fs->wake_jiffy);" + after
     source.write_bytes(b"\n".join((
-        globals_, b"extern CTask *sys_winmgr_task;",
+        globals_, b"extern CTask *sys_winmgr_task;\nextern U0 JvmWaitTicks(I64);", sleep,
         body("GrMath.HC",b"public Bool Circle(",b"public Bool Ellipse("),
         body("GrPrimatives.HC",b"Bool GrPlot1(",b"public I64 GrPeek("),
         body("GrPrimatives.HC",b"Bool GrLinePlot(",b"public Bool GrLine("),
         body("GrPrimatives.HC",b"public Bool GrCircle(",b"public Bool GrEllipse("),
         Path(__file__).with_name("CircleRaster.HC").read_bytes(),
         b"I64 CirclePixels(CDC *dc) {return dc->body;}",
+        b"""
+I64 SleepCheck(Bool idle)
+{
+  U32 old_flags=Fs->task_flags;
+  I64 before=__GetTicks,old_wake=Fs->wake_jiffy,result;
+  if(idle) LBts(&Fs->task_flags,TASKf_IDLE);
+  else LBtr(&Fs->task_flags,TASKf_IDLE);
+  Sleep(15);
+  result=(Bt(&Fs->task_flags,TASKf_IDLE)==idle)
+    +2*(Fs->wake_jiffy>=before+15)
+    +4*(__GetTicks>=Fs->wake_jiffy);
+  Fs->task_flags=old_flags;
+  Fs->wake_jiffy=old_wake;
+  return result;
+}
+""",
     )))
-    methods = "Circle,GrPlot1,GrLinePlot,GrCircle,CircleRaster,CirclePixels"
+    methods = "Circle,GrPlot1,GrLinePlot,GrCircle,CircleRaster,CirclePixels,Sleep,SleepCheck"
     imports = {
+        "__GetTicks":"aiwnios/runtime/GuestHostIO.ticksMillis:()J",
+        "Yield":"aiwnios/runtime/GuestScheduler.yieldTask:()V",
+        "JvmWaitTicks":f"{HOST}.waitUntilTicks:(J)V",
         "GrBlot":f"{HOST}.unsupportedBrush:(JJJJ)J",
         "GrBlot3":f"{HOST}.unsupportedBrush3:(JJJJJ)J",
         "GrPlot0":"HcrtCompiledGraphics.GrPlot0:(JJJ)J",

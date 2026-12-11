@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.PriorityQueue;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -14,12 +15,17 @@ import java.util.concurrent.locks.ReentrantLock;
  * Cooperative single-CPU scheduler for trusted, managed HolyC task entries.
  * Each entry retains its own Java stack. Yield is an ordinary imported call;
  * the AIR emitter needs no stack copying or resumable-method transformation.
- * Runnable entries join a round-robin queue, without timers or preemption.
+ * Runnable entries join a round-robin queue; parked entries are eligible
+ * after their monotonic deadline. There is no preemption.
  */
 public final class GuestScheduler {
     private static final MethodType SIGNATURE = MethodType.methodType(void.class, long.class);
     private static final ThreadLocal<Worker> ACTIVE = new ThreadLocal<>();
     private record Worker(GuestScheduler scheduler, Entry entry) {}
+    private record Sleeper(Worker worker, long deadline, long order) {}
+    // Signed subtraction orders nanoTime values within the supported window.
+    private static final long NANOS_PER_MILLI = 1_000_000;
+    private static final long MAX_SLEEP_MILLIS = Long.MAX_VALUE / 2 / NANOS_PER_MILLI;
     private static final class Cancelled extends RuntimeException {
         Cancelled() { super("Another guest task failed", null, false, false); }
     }
@@ -36,6 +42,11 @@ public final class GuestScheduler {
     private final long fsOffset, gsOffset, cpu;
     private final ArrayList<Thread> threads = new ArrayList<>();
     private final ArrayDeque<Worker> ready = new ArrayDeque<>();
+    private final PriorityQueue<Sleeper> sleeping = new PriorityQueue<>((a,b) -> {
+        int compare = Long.compare(a.deadline - b.deadline, 0);
+        return compare == 0 ? Long.compare(a.order, b.order) : compare;
+    });
+    private long sleepOrder;
     private final HashSet<Long> live = new HashSet<>();
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
@@ -65,6 +76,18 @@ public final class GuestScheduler {
     public static void yieldTask() {
         var worker = active();
         worker.scheduler.handoff(worker);
+    }
+
+    /** Park the active guest instead of taking the cooperative CPU with it. */
+    public static void sleepMillis(long milliseconds) {
+        var worker = active();
+        if (milliseconds <= 0) {
+            worker.scheduler.handoff(worker);
+            return;
+        }
+        if (milliseconds > MAX_SLEEP_MILLIS)
+            throw new IllegalArgumentException("Guest sleep interval is too large");
+        worker.scheduler.park(worker, milliseconds * NANOS_PER_MILLI);
     }
 
     /** Enqueue an initialized task on the current guest CPU, without yielding. */
@@ -143,21 +166,55 @@ public final class GuestScheduler {
     // Only the owner of the announced turn may enter, execute or unwind guest
     // code. Spurious wakeups and thread interrupts are not scheduling events.
     private void awaitTurn(Worker worker) {
-        while (turn != worker) changed.awaitUninterruptibly();
-        if (failure != null) throw new Cancelled();
+        boolean interrupted = false;
+        try {
+            while (turn != worker) {
+                if (turn != null || sleeping.isEmpty()) {
+                    changed.awaitUninterruptibly();
+                } else {
+                    long remaining = sleeping.peek().deadline - System.nanoTime();
+                    if (remaining <= 0) advance();
+                    else try { changed.awaitNanos(remaining); }
+                         catch (InterruptedException cleared) { interrupted = true; }
+                }
+            }
+            if (failure != null) throw new Cancelled();
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    // Only called under lock. A failed worker releases all sleepers immediately
+    // so each is chosen once to unwind, without running any more guest code.
+    private void wakeReady() {
+        long now = System.nanoTime();
+        while (!sleeping.isEmpty() && (failure != null || sleeping.peek().deadline - now <= 0))
+            ready.addLast(sleeping.poll().worker);
     }
 
     private void advance() {
+        wakeReady();
         turn = ready.pollFirst();
-        if (turn != null) changed.signalAll();
+        changed.signalAll();
     }
 
     private void handoff(Worker worker) {
         lock.lock();
         try {
             if (failure != null) throw new Cancelled();
+            wakeReady();
             if (ready.isEmpty()) return;
             ready.addLast(worker);
+            advance();
+            awaitTurn(worker);
+        } finally { lock.unlock(); }
+    }
+
+    private void park(Worker worker, long nanos) {
+        lock.lock();
+        try {
+            if (failure != null) throw new Cancelled();
+            sleeping.add(new Sleeper(worker, System.nanoTime() + nanos, sleepOrder++));
             advance();
             awaitTurn(worker);
         } finally { lock.unlock(); }

@@ -151,7 +151,7 @@ public final class PromptHost {
     private static long currentTask() { return TaskContext.load(0,FS); }
     private static long currentCpu() { return TaskContext.load(1,0xf8); }
 
-    private static void registerGraphics(Session s,long i64,long f64) throws Throwable {
+    private static void registerDesktop(Session s,long i64,long f64) throws Throwable {
         Class<?> raster;
         try {
             Class.forName("HolyCKernelTypes",false,s.guest.getClassLoader());
@@ -159,7 +159,8 @@ public final class PromptHost {
         } catch(ClassNotFoundException noDesktop) {
             return;
         }
-        var method=MethodHandles.publicLookup().findStatic(raster,"GrCircle",
+        var lookup=MethodHandles.publicLookup();
+        var method=lookup.findStatic(raster,"GrCircle",
                     MethodType.methodType(long.class,long.class,long.class,long.class,long.class,
                                           long.class,double.class,double.class));
         long pointer=(long)s.typeInfo.invokeExact(0L,20L), bool=(long)s.typeInfo.invokeExact(0L,21L);
@@ -171,6 +172,10 @@ public final class PromptHost {
             List.of(new Parameter(pointer,"CDC",1),integer,integer,integer,integer,real,real),
             List.of(word,word,word,word,word,fp,fp),
             Map.of(0,0L,4,1L,5,0L,6,Double.doubleToRawLongBits(2*Math.PI)));
+        long voidType=(long)s.typeInfo.invokeExact(0L,17L);
+        var sleep=lookup.findStatic(raster,"Sleep",MethodType.methodType(void.class,long.class));
+        registerPlatform(s,"Sleep",MethodHandles.filterReturnValue(sleep,MethodHandles.constant(long.class,0L)),
+            new Parameter(voidType,null,0),word,List.of(integer),List.of(word),Map.of());
     }
 
     private static Session current() {
@@ -445,7 +450,7 @@ public final class PromptHost {
         if(s.externalRecordNames.contains("CTask") && !s.platformFunctions.containsKey("Fs")) {
             long i64=(long)s.typeInfo.invokeExact(0L,19L), f64=(long)s.typeInfo.invokeExact(0L,18L);
             registerKernelContext(s);
-            registerGraphics(s,i64,f64);
+            registerDesktop(s,i64,f64);
         }
         bindRecords(s);
         var bind=method(s.guest,"PromptBindSymbol",void.class,5);

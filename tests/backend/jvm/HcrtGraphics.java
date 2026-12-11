@@ -267,6 +267,14 @@ public final class HcrtGraphics implements AutoCloseable {
                 if (check.child==0 || check.child==check.adam)
                     throw new IllegalStateException("Window manager needs a separate live task");
                 GuestScheduler.yieldTask();
+                if (window==null) {
+                    try (var platform=environment.enter(adamIo)) {
+                        var verify=graphics.circle.getMethod("SleepCheck",long.class);
+                        if((long)verify.invoke(null,0L)!=7 || (long)verify.invoke(null,1L)!=7)
+                            throw new AssertionError("HolyC Sleep did not restore idle or respect wake_jiffy");
+                        System.out.println("boot-sleep HolyC CTask wake_jiffy and both idle states verified");
+                    }
+                }
                 if (window!=null) {
                     try (var platform=environment.enter(adamIo); var core=kernel.enterWorker();
                          var keys=keyboard.enterWorker(); var pointer=mouse.enterWorker();
@@ -479,6 +487,11 @@ public final class HcrtGraphics implements AutoCloseable {
         throw new UnsupportedOperationException("Guest job Exit is not bound to this graphics service");
     }
     public static long circlePlotHandle() { return active().circlePlot; }
+    /** HolyC has already stored the guest deadline; park only its active task. */
+    public static void waitUntilTicks(long wakeJiffy) {
+        GuestScheduler.sleepMillis(wakeJiffy - GuestHostIO.ticksMillis());
+    }
+
     public static long unsupportedBrush(long dc,long x,long y,long image) {
         throw new UnsupportedOperationException("Managed circle brushes are not bound");
     }

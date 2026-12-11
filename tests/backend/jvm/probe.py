@@ -489,7 +489,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                     kernel = re.findall(r"^boot-kmain [^\r\n]+$", started.stdout, re.M)
                     if kernel != native_kernel:
                         raise ValueError(f"Native/JVM KMain mismatch: {native_kernel!r} != {kernel!r}")
-                if terminal and re.findall(r"^boot-terminal [^\r\n]+$", started.stdout, re.M) != ["boot-terminal 8 51"]:
+                if terminal and re.findall(r"^boot-terminal [^\r\n]+$", started.stdout, re.M) != ["boot-terminal 20 2 1 85"]:
                     raise ValueError("The live focused terminal did not receive its physical keyboard command")
                 if prompt and not terminal:
                     verify_smoke(started.stdout)

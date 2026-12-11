@@ -15,7 +15,7 @@ import java.util.ArrayDeque;
 public final class HcrtTerminal {
     private static final long FS = 0xf0;
     private static final MethodType SIGNATURE = MethodType.methodType(void.class,long.class);
-    private static final String SMOKE_LINE = "21*2+9;\n";
+    private static final String SMOKE_INPUT = "21*2+9;\n1 + ;\n5*17;\n";
     private final HcrtTaskRuntime runtime;
     private final GuestEnvironment env;
     private final GuestHostIO.Task adamIo;
@@ -63,7 +63,14 @@ public final class HcrtTerminal {
 
         void post(int c) {
             if (task==0 || NativeMemory.load(focusCell,8)!=task || ended) return;
-            if (c=='\b' && editing.size()>0) {
+            if (c==4) {
+                for (byte b : editing.toByteArray()) {
+                    if (pending.size()>=4096) throw new IllegalStateException("Terminal input queue is full");
+                    pending.addLast(Byte.toUnsignedInt(b));
+                }
+                editing.reset();
+                finish();
+            } else if (c=='\b' && editing.size()>0) {
                 byte[] bytes=editing.toByteArray();
                 editing.reset();
                 editing.write(bytes,0,bytes.length-1);
@@ -84,9 +91,23 @@ public final class HcrtTerminal {
                 GuestScheduler.yieldTask();
             }
             received++;
-            int c=pending.removeFirst();
-            if (c=='\n') ended=true;
-            return c;
+            return pending.removeFirst();
+        }
+
+        /** Buffered terminal I/O may fill a large buffer. Wait for the first byte
+         * only, then return queued bytes rather than waiting for another command. */
+        @Override public int read(byte[] bytes,int offset,int size) {
+            java.util.Objects.checkFromIndexSize(offset,size,bytes.length);
+            if (size==0) return 0;
+            int first=read();
+            if (first<0) return -1;
+            bytes[offset]=(byte)first;
+            int count=1;
+            while (count<size && !pending.isEmpty()) {
+                bytes[offset+count++]=(byte)(int)pending.removeFirst();
+                received++;
+            }
+            return count;
         }
 
         void finish() { ended=true; }
@@ -157,9 +178,10 @@ public final class HcrtTerminal {
         try (var platform=env.enter(adamIo);
              var keyWorker=keyboard.enterWorker(); var mouseWorker=mouse.enterWorker();
              var coreWorker=kernel.enterWorker()) {
-            long name=DataHeap.calloc(9,adam), scratch=DataHeap.calloc(8,adam);
-            if (name==0 || scratch==0) throw new OutOfMemoryError("Desktop terminal task metadata");
+            long name=DataHeap.calloc(9,adam), scratch=0;
             try {
+                scratch=DataHeap.calloc(8,adam);
+                if (name==0 || scratch==0) throw new OutOfMemoryError("Desktop terminal task metadata");
                 runtime.data().allocation(name).setString(0,"Terminal");
                 child=HcrtDynamicSpawn.spawn(target,0,name,-1,adam,0,runtime.runnableFlag());
                 if (child==0 || child==adam) throw new IllegalStateException("Could not start guest terminal task");
@@ -167,7 +189,11 @@ public final class HcrtTerminal {
                 input.attach(child,focus);
                 // Let the actual child display the prompt and wait before input is posted.
                 GuestScheduler.yieldTask();
-                if (window==null) for (char key : SMOKE_LINE.toCharArray()) post(key,false);
+                if (window==null) {
+                    for (char key : SMOKE_INPUT.toCharArray()) post(key,false);
+                    if (!env.display().postKey(0,keyboard.controlScan('d')))
+                        throw new IllegalStateException("Desktop keyboard queue is full");
+                }
                 long deadline=System.nanoTime()+5_000_000_000L;
                 while (!finished) {
                     if (window==null && System.nanoTime()-deadline>=0)
@@ -192,12 +218,15 @@ public final class HcrtTerminal {
         var taskIo=env.io().newTask(runtime.data(),'T');
         try (var platform=env.enter(taskIo)) {
             Class<?> host=Class.forName("aiwnios.runtime.PromptHost");
-            Object result=host.getMethod("runPrompt",GuestEnvironment.class).invoke(null,env);
-            long answer=(long)result.getClass().getMethod("answer").invoke(result);
-            if (window==null && (answer!=51 || input.received!=SMOKE_LINE.length()))
+            Object session=host.getMethod("runSession",GuestEnvironment.class).invoke(null,env);
+            Class<?> type=session.getClass();
+            int commands=(int)type.getMethod("commands").invoke(session);
+            int errors=(int)type.getMethod("errors").invoke(session);
+            Object result=type.getMethod("last").invoke(session);
+            long answer=result==null ? 0 : (long)result.getClass().getMethod("answer").invoke(result);
+            if (window==null && (commands!=2 || errors!=1 || answer!=85 || input.received!=SMOKE_INPUT.length()))
                 throw new AssertionError("Physical keys did not reach the focused terminal");
-            System.out.printf("%nboot-terminal %d %d%n",input.received,answer);
-            if (window!=null) window.terminalOutput("= "+answer+"\n");
+            System.out.printf("%nboot-terminal %d %d %d %d%n",input.received,commands,errors,answer);
         } catch (Exception failure) {
             if (window==null || !window.closeRequested()) throw failure;
         } finally { finished=true; }

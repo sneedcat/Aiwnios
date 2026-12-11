@@ -403,13 +403,14 @@ java --illegal-native-access=deny -Xverify:all -jar /path/to/AiwniosKMain.jar
 
 The offline tool still uses native Aiwnios to emit classfiles and check parity.
 The resulting archive requires only Java. The ordered-prefix count does not
-include `KMain` or later x64-specific startup records. This is a kernel
-bring-up proof, not a complete interactive system: the original terminal task,
-guest message routing, and the optional registry operation are not active yet.
+include `KMain` or later x64-specific startup records. Guest message routing,
+the registry operation and the native guest desktop remain outside this
+bootstrap.
 
 Add `--prompt` to the build command to include the [live HolyC command
 compiler](HOLYC_JVM_PROMPT.md). Pass `--prompt` to the resulting archive to
-enter the original `CmdLinePmt` / `ExeCmdLine` after `KMain`. For example:
+enter the original `UserTaskCont` / `CmdLinePmt` / `ExeCmdLine` after `KMain`.
+For example:
 
 ```sh
 printf '21*2+9;\n' |
@@ -417,15 +418,17 @@ printf '21*2+9;\n' |
 # boot-prompt 51
 ```
 
-It compiles one signed integer statement supplied on stdin and returns. Without
-the archive's `--prompt` argument, startup runs without reading stdin.
+It accepts successive commands from stdin until EOF. Without the archive's
+`--prompt` argument, startup runs without reading stdin.
 
 ### Launching the desktop terminal
 
 Add `--terminal` alongside `--prompt` when building the archive. Run the
 archive with `--desktop`. Click **Terminal** or press **Ctrl+Alt+T** while the
 guest window is focused, then type a signed integer HolyC statement ending
-with a semicolon. For example, `62*3-50;` displays `136`.
+with a semicolon. For example, `62*3-50;` displays `136`. The prompt stays
+open for the next command, including after a compile error. **Ctrl+D** ends the
+terminal session; close the window to stop Aiwnios.
 
 The button posts the same physical scancode as the keyboard shortcut.
 The original `KBCb` and `CheckForKBData` invoke the guest's `CtrlAltT`
@@ -433,15 +436,15 @@ handler. The Java terminal service creates a child with the real
 `TaskInit`, links it into the guest task queues and uses the managed
 scheduler. The input stream only accepts reads while the child is both
 the current task and the guest's focused task. On exit, the service
-restores Adam's focus and reaps the child. This is a Java desktop view of
-one terminal task and one statement, not the native desktop or a full
-session.
+restores Adam's focus and reaps the child. This is a continuous terminal in
+the Java window; it does not boot the original graphical environment, and
+its command support is bounded by the current JVM compiler profile.
 
-The automatic headless test posts actual scancodes and checks that the
-scheduled child sees all eight bytes of `21*2+9;\n` and evaluates to
-`51`. It also puts a non-terminal character into Adam's queue before
-launch to verify that this input is not delivered to the child. To
-test the graphical path on an isolated X server:
+The headless test posts real scancodes for two good commands around one
+invalid command, then sends Ctrl+D. The child computes 51 and 85, reports
+one compiler error, and processes exactly 20 typed bytes. The test also
+posts a key before launch to demonstrate that Adam's input is not delivered
+to the child. Test the graphical path on an isolated X server:
 
 ```sh
 javac -cp AiwniosJvmDesktop.jar -d /tmp/desktop-oracle \

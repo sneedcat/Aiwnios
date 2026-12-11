@@ -75,15 +75,27 @@ public final class HcrtKeyboard implements AutoCloseable {
         return scan | (ctrlAlt ? call("FontKeyFlags") : 0);
     }
 
+    private static long controlFlag() {
+        return GuestDisplay.scanCode(0,true,false,true,false,false,false) ^
+               GuestDisplay.scanCode(0,true,false,false,false,false,false);
+    }
+
+    long controlScan(char key) throws Exception { return keyScan(key,false) | controlFlag(); }
+
     int routeKeys(long buffer, java.util.function.IntConsumer printable) throws Exception {
         if (current()!=this || !ready) throw new IllegalStateException("Keyboard route needs Adam");
         var pop=guest.getMethod("DispatchPop",long.class);
         var decode=guest.getMethod("ScanCode2Char",long.class);
-        long mask=call("KeyUpFlag") | call("FontKeyFlags");
+        long up=call("KeyUpFlag"), modifiers=call("FontKeyFlags");
         int count=0;
         while ((long)pop.invoke(null,buffer)!=0) {
             long scan=NativeMemory.load(buffer,8);
-            if ((scan & mask)==0) printable.accept((int)(long)decode.invoke(null,scan));
+            if ((scan & up)==0) {
+                long modifiersDown=scan & modifiers;
+                int character=(int)(long)decode.invoke(null,scan);
+                if (modifiersDown==0 || modifiersDown==controlFlag() && character==4)
+                    printable.accept(character);
+            }
             ++count;
         }
         return count;

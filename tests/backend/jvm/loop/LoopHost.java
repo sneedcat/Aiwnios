@@ -63,12 +63,17 @@ public final class LoopHost {
     public static void unsupportedWarning(long fmt,long[] args) {
         throw new UnsupportedOperationException("Native warning formatter");
     }
-    private static java.lang.invoke.MethodHandle memberFind, hashFind, hashAdd;
+    private static java.lang.invoke.MethodHandle memberFind, hashFind, hashAdd, prsClassNew, memberLstNew, memberAdd;
     public static long MemberFind(long a,long b) throws Throwable { return (long)memberFind.invokeExact(a,b); }
     public static long HashFind(long a,long b,long c,long d) throws Throwable {
         return (long)hashFind.invokeExact(a,b,c,d);
     }
     public static void HashAdd(long value,long table) throws Throwable { hashAdd.invokeExact(value,table); }
+    public static long PrsClassNew() throws Throwable { return (long)prsClassNew.invokeExact(); }
+    public static long MemberLstNew(long register) throws Throwable { return (long)memberLstNew.invokeExact(register); }
+    public static void MemberAdd(long cc,long mem,long cls,long mode) throws Throwable {
+        memberAdd.invokeExact(cc,mem,cls,mode);
+    }
     public static long length(long a) {
         var str=heap.allocationTail(a);
         for(long i=0;i<str.byteSize();i++) if(str.get(ValueLayout.JAVA_BYTE,i)==0) return i;
@@ -184,6 +189,9 @@ public final class LoopHost {
         memberFind=method(expr,"MemberFind",long.class,2);
         hashFind=method(expr,"HashFind",long.class,4);
         hashAdd=method(expr,"HashAdd",void.class,2);
+        prsClassNew=method(expr,"PrsClassNew",long.class,0);
+        memberLstNew=method(expr,"MemberLstNew",long.class,1);
+        memberAdd=method(expr,"MemberAdd",void.class,4);
         var size=method(expr,"ExpressionSize",long.class,1);
         var types=method(expr,"ExpressionTypes",void.class,3);
         long clsSize=(long)size.invokeExact(0L);
@@ -209,7 +217,7 @@ public final class LoopHost {
 
     static void clearCompiler() {
         heap=null;
-        memberFind=hashFind=hashAdd=null;
+        memberFind=hashFind=hashAdd=prsClassNew=memberLstNew=memberAdd=null;
         argcTable=scratchFree=asmName=staticCount=0;
         HolyCLexHost.clear();
     }

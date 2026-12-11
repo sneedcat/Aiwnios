@@ -27,17 +27,15 @@ U0 PromptBindSymbol(CCmpCtrl *cc,U8 *name,I64 slot,I64 nargs,I64 floats)
     HashAdd(global,cc->htc.glbl_hash_table);
     return;
   }
+  I64 *signature=floats;
   fn=PrsFunNew;
   fn->str=StrNew(name);
   fn->exe_addr=slot;
-  fn->return_class=cmp.internal_types[RT_I64-RT_I0];
-  if(floats & (1<<16)) fn->return_class=cmp.internal_types[RT_F64-RT_I0];
-  if(floats & (1<<17)) fn->return_class=cmp.internal_types[RT_U0-RT_I0];
+  fn->return_class=cmp.internal_types[*signature-RT_I0];
   fn->arg_cnt=fn->member_cnt=nargs;
   for(n=0;n<nargs;n++) {
     arg=MemberLstNew(REG_UNDEF);
-    arg->member_class=cmp.internal_types[RT_I64-RT_I0];
-    if(floats & (1<<n)) arg->member_class=cmp.internal_types[RT_F64-RT_I0];
+    arg->member_class=signature[n+1];
     *fn->last_in_member_lst=arg;
     fn->last_in_member_lst=&arg->next;
   }
@@ -112,9 +110,10 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
   arg=fn->member_lst_and_root;
   for(i=0;i<fn->arg_cnt;i++,arg=arg->next)
     if((arg->member_class!=cmp.internal_types[RT_I64-RT_I0] &&
-        arg->member_class!=cmp.internal_types[RT_F64-RT_I0]) || arg->fun_ptr ||
+        arg->member_class!=cmp.internal_types[RT_F64-RT_I0] &&
+        !arg->member_class->ptr_stars_cnt) || arg->fun_ptr ||
        !arg->cir_local_id || arg->flags&(MLF_DFT_AVAILABLE|MLF_DOT_DOT_DOT|MLF_LASTCLASS))
-      LexExcept(cc,"Only plain scalar parameters at the prompt");
+      LexExcept(cc,"Only word, float, or typed pointer parameters at the prompt");
   fn->exe_addr=slot;
   LBtr(&fn->flags,Cf_EXTERN);
   cc->htc.local_var_lst=cc->htc.fun=fn;

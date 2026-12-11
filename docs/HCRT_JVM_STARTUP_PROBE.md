@@ -613,6 +613,15 @@ The prompt also accepts `U0` functions. Bare return produces zero on the
 managed word ABI, and implicit fallthrough preserves a final integer
 expression, as on native. Floating results on `U0` fallthrough are rejected.
 
+Named record pointer arguments retain their individual class and pointer depth
+when a managed prompt function is called from a later command. The compiler
+rebuilds simple user-defined record layouts from their actual HolyC members
+and offsets instead of borrowing pointers into the previous compiler context.
+The differential test uses two record types with distinct field offsets and
+calls the first function from a second later-compiled function against the
+same backing data. User-record inheritance, function-pointer fields and
+multiple array dimensions are not yet serialized by the prompt.
+
 The unchanged stock `Demo/Games/Collision.HC` now publishes all four of its
 64-element state arrays and recognizes the `U0` return type on the first
 drawing-function declaration. It stops at the `CTask *` argument on line

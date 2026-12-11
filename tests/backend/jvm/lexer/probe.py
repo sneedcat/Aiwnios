@@ -56,8 +56,10 @@ def build(work, binary, boot, jdk, bindings=None):
         metadata = hashes[hashes.index(b'U0 HashSrcFileSet('):hashes.index(b'CHashGeneric *HashPublic(')]
         metadata = metadata.replace(b'MStrPrint("FL:%s,%d",tmpf->full_name,line_num)',
                                     b'JvmLexSourceLink(tmpf->full_name,line_num)')
-        helpers = (b'extern U8 *JvmLexSourceLink(U8 *,I64);\n'+stack+backup+push+metadata)
-    methods = METHODS + (('LexFilePush','LexFilePop','LexBackupLastChar','LexIncludeStr','HashSrcFileSet') if source_files else ())
+        helpers = (b'extern U8 *JvmLexSourceLink(U8 *,I64);\n'+stack+backup+push+metadata+
+                   (HERE/'PromptTypeState.HC').read_bytes())
+    methods = METHODS + (('LexFilePush','LexFilePop','LexBackupLastChar','LexIncludeStr','HashSrcFileSet',
+                           'PromptTypeResolve','PromptTypeInfo','PromptRecordNew','PromptRecordMember') if source_files else ())
     source.write_bytes(b'#define LEX_CALLER_SCRATCH 1\n#define TEXT_MODE 0\nextern U32 lex_zeros;\n'
         b'extern U8 *LexIncludeFileName(CCmpCtrl *cc,U8 *fbuf);\n'
         b'extern Bool LexSkipIfBody(CCmpCtrl *cc,I64 j,Bool break_on_else);\n'
@@ -91,7 +93,7 @@ def build(work, binary, boot, jdk, bindings=None):
     stub=work/'LexUnavailable.java'
     stub.write_text('\n'.join(stubs)+'\n')
     if bindings:
-        if not bindings.keys() <= UNAVAILABLE.keys() | {'LexExcept','JvmReadInclude','JvmLexSourceLink'}:
+        if not bindings.keys() <= UNAVAILABLE.keys() | {'LexExcept','JvmReadInclude','JvmLexSourceLink','PrsClassNew','MemberAdd','MemberLstNew'}:
             raise ValueError('only unavailable lexer services and diagnostic hook may be rebound')
         imports.update(bindings)
     if source_files:

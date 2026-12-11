@@ -170,10 +170,16 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
   return f->str;
 }
 I64 LoopSignature(CCmpCtrl *cc,I64 field) {
+  CMemberLst *m;
+  if(field>=16) {
+    m=cc->htc.fun->member_lst_and_root;
+    for(field-=16;field && m;field--) m=m->next;
+    if(m) return m->member_class;
+    return 0;
+  }
   if(field==3) return RT_F64;
   if(!field) return cc->htc.fun->arg_cnt;
   if(field==4) {
-    CMemberLst *m;
     for(m=cc->htc.fun->member_lst_and_root;m;m=m->next)
       if(m->dim.next) return -cc->htc.fun->size;
     return 0;

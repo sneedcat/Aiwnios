@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static aiwnios.runtime.HolyCLexHost.method;
@@ -29,7 +30,11 @@ public final class PromptHost {
 
     public record SessionResult(int commands,int errors,Result last,int definitions) {}
 
-    private record Definition(AirWordClass.Function prototype,MethodHandle handle,boolean voidReturn) {}
+    private record Parameter(long raw,String name,long depth) {}
+    private record Field(String name,Parameter type,long offset,long size,long count) {}
+    private record RecordType(String name,long size,List<Field> fields) {}
+    private record Definition(AirWordClass.Function prototype,MethodHandle handle,long returnRaw,
+                              List<Parameter> parameters) {}
     private record Global(String name,long address,long raw,long extent,AirWordClass.Type type) {}
 
     /** Only explicit source diagnostics take the guest compiler recovery path. */
@@ -44,9 +49,12 @@ public final class PromptHost {
         final ProgramLinker program;
         final ProgramLinker.Publication platform;
         final long bitmap,durableHeap;
-        final MethodHandle prompt,stop,node,opcode,control,detail,count,valid,answer;
+        final MethodHandle prompt,stop,node,opcode,control,detail,count,valid,answer,
+            typeInfo,typeResolve,recordNew,recordMember;
         final LinkedHashMap<String,Definition> definitions=new LinkedHashMap<>();
         final LinkedHashMap<String,Global> globals=new LinkedHashMap<>();
+        final LinkedHashMap<String,RecordType> records=new LinkedHashMap<>();
+        Set<String> externalRecordNames=Set.of();
         Global pendingGlobal;
         long cc,token;
         int reads,compiled,errors,sourceBytes,sourceFiles;
@@ -74,6 +82,10 @@ public final class PromptHost {
             count=method(guest,"ExpressionCount",long.class,1);
             valid=method(guest,"FoldArenaOK",long.class,2);
             answer=method(guest,"PromptAnswer",long.class,1);
+            typeInfo=method(lexer,"PromptTypeInfo",long.class,2);
+            typeResolve=method(lexer,"PromptTypeResolve",long.class,4);
+            recordNew=method(lexer,"PromptRecordNew",long.class,3);
+            recordMember=method(lexer,"PromptRecordMember",void.class,7);
         }
 
         Result answer(long returned) throws Throwable {
@@ -278,15 +290,90 @@ public final class PromptHost {
         } finally { DataHeap.free(name); }
     }
 
+    private static Parameter parameter(Session s,long address) throws Throwable {
+        if(address==0) throw new SourceFailure("Missing HolyC parameter type");
+        long raw=(long)s.typeInfo.invokeExact(address,1L);
+        long depth=(long)s.typeInfo.invokeExact(address,2L);
+        long name=(long)s.typeInfo.invokeExact(address,0L);
+        if(raw==(long)s.typeInfo.invokeExact(0L,20L)) {
+            if(name==0) throw new SourceFailure("Unnamed record types are not persistent in the prompt");
+            return new Parameter(raw,text(s,name),depth);
+        }
+        if(raw<1 || raw>10) throw new SourceFailure("Unsupported prompt argument type");
+        return new Parameter(raw,null,depth);
+    }
+
+    /** Snapshot actual compiler members; retain no pointers from that context. */
+    private static void recordType(Session s,Parameter type,long address,
+                                   Map<String,RecordType> captured) throws Throwable {
+        if(type.name()==null || s.externalRecordNames.contains(type.name()) ||
+                s.records.containsKey(type.name()) || captured.containsKey(type.name())) return;
+        // The class and its contiguous pointer variants have the actual HolyC
+        // ABI stride. This is obtained from the guest rather than assumed.
+        long base=address-type.depth()*(long)s.typeInfo.invokeExact(0L,16L);
+        if((long)s.typeInfo.invokeExact(base,4L)!=0 || (long)s.typeInfo.invokeExact(base,5L)!=0)
+            throw new SourceFailure("Persistent prompt records do not yet support class inheritance");
+        if(s.records.size()+captured.size()>=64) throw new SourceFailure("Too many persistent prompt record types");
+        long size=(long)s.typeInfo.invokeExact(base,3L);
+        if(size<1 || size>65536) throw new SourceFailure("Invalid persistent record size");
+        var fields=new ArrayList<Field>();
+        captured.put(type.name(),new RecordType(type.name(),size,fields));
+        for(long field=(long)s.typeInfo.invokeExact(base,6L);field!=0;field=(long)s.typeInfo.invokeExact(field,12L)) {
+            long name=(long)s.typeInfo.invokeExact(field,7L);
+            if(name==0 || fields.size()>=256 || (long)s.typeInfo.invokeExact(field,13L)!=0 ||
+                    (long)s.typeInfo.invokeExact(field,14L)!=0)
+                throw new SourceFailure("Unsupported persistent record member");
+            long fieldType=(long)s.typeInfo.invokeExact(field,8L);
+            var decoded=parameter(s,fieldType);
+            recordType(s,decoded,fieldType,captured);
+            long offset=(long)s.typeInfo.invokeExact(field,9L);
+            long bytes=(long)s.typeInfo.invokeExact(field,10L);
+            long count=(long)s.typeInfo.invokeExact(field,15L)!=0?(long)s.typeInfo.invokeExact(field,11L):0;
+            if(offset<0 || bytes<0 || offset>size-bytes || count<0 || count>65536)
+                throw new SourceFailure("Invalid persistent record member layout");
+            fields.add(new Field(text(s,name),decoded,offset,bytes,count));
+        }
+        captured.put(type.name(),new RecordType(type.name(),size,List.copyOf(fields)));
+    }
+
+    private static long resolveType(Session s,Parameter type) throws Throwable {
+        long name=type.name()==null?0:allocateString(s,type.name());
+        try { return (long)s.typeResolve.invokeExact(s.cc,type.raw(),name,type.depth()); }
+        finally { if(name!=0) DataHeap.free(name); }
+    }
+
+    private static void bindRecords(Session s) throws Throwable {
+        var allocated=new LinkedHashMap<RecordType,Long>();
+        for(var type:s.records.values()) {
+            long name=allocateString(s,type.name());
+            try {
+                long handle=(long)s.recordNew.invokeExact(s.cc,name,type.size());
+                if(handle!=0) allocated.put(type,handle);
+            } finally {DataHeap.free(name);}
+        }
+        for(var item:allocated.entrySet()) for(var field:item.getKey().fields()) {
+            long owner=item.getValue(), name=allocateString(s,field.name());
+            try {s.recordMember.invokeExact(s.cc,owner,name,resolveType(s,field.type()),
+                                            field.offset(),field.size(),field.count());}
+            finally {DataHeap.free(name);}
+        }
+    }
+
     private static void bindDefinitions(Session s) throws Throwable {
+        bindRecords(s);
         var bind=method(s.guest,"PromptBindSymbol",void.class,5);
         long slot=1;
         for(var definition:s.definitions.values()) {
             var f=definition.prototype();
-            long mask=f.result()==AirWordClass.Type.F64 ? 1L<<16 : 0;
-            if(definition.voidReturn()) mask|=1L<<17;
-            for(int i=0;i<f.argc();i++) if(f.arguments().get(i)==AirWordClass.Type.F64) mask|=1L<<i;
-            bindSymbol(s,bind,f.name(),slot++,f.argc(),mask);
+            var params=definition.parameters();
+            long signature=DataHeap.calloc(Long.BYTES*(params.size()+1L),0);
+            if(signature==0) throw new OutOfMemoryError("HolyC prompt function signature");
+            try {
+                var layout=s.heap.allocation(signature);
+                layout.setAtIndex(LONG,0,definition.returnRaw());
+                for(int i=0;i<params.size();i++) layout.setAtIndex(LONG,i+1L,resolveType(s,params.get(i)));
+                bindSymbol(s,bind,f.name(),slot++,f.argc(),signature);
+            } finally {DataHeap.free(signature);}
         }
         for(var global:s.globals.values())
             bindSymbol(s,bind,global.name(),global.address(),-1-global.extent(),global.raw());
@@ -381,10 +468,20 @@ public final class PromptHost {
         } catch(UnsupportedOperationException rejected) {
             throw new SourceFailure(rejected.getMessage());
         }
-        var handle=emit(s,body);
         var prototype=new AirWordClass.Function(name,nargs,0,List.of(),List.of(),result,body.arguments(),List.of());
         boolean voidReturn=(long)signature.invokeExact(cc,5L)!=0;
-        s.definitions.put(name,new Definition(prototype,handle,voidReturn));
+        long returnRaw=(long)s.typeInfo.invokeExact(0L,voidReturn?17L:result==AirWordClass.Type.F64?18L:19L);
+        var parameters=new ArrayList<Parameter>();
+        var newRecords=new LinkedHashMap<String,RecordType>();
+        for(int i=0;i<nargs;i++) {
+            long cls=(long)signature.invokeExact(cc,16L+i);
+            var param=parameter(s,cls);
+            if(param.depth()!=0) recordType(s,param,cls,newRecords);
+            parameters.add(param);
+        }
+        var handle=emit(s,body);
+        s.records.putAll(newRecords);
+        s.definitions.put(name,new Definition(prototype,handle,returnRaw,List.copyOf(parameters)));
     }
 
     /** UserTaskCont still owns the queue insertion/removal and repeat decision.
@@ -400,7 +497,7 @@ public final class PromptHost {
             s.cc=LoopHost.initialize(s.lexer,s.guest,s.heap,new byte[0]);
             // Bind private scalar tables before the original try body calls Lex.
             method(s.guest,"LoopBind",void.class,1).invokeExact(s.cc);
-            KernelTypes.bind(s.guest,s.heap,s.cc);
+            s.externalRecordNames=Set.copyOf(KernelTypes.bind(s.guest,s.heap,s.cc).keySet());
             bindDefinitions(s);
             method(s.guest,"PromptConfigure",void.class,2).invokeExact(s.cc,flags);
             return s.cc;

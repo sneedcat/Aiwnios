@@ -104,6 +104,20 @@ def globals_cases(binary,native,env,argv,options):
     persistent_cases(binary,native,env,argv,options,'prompt-globals',cases,b'session 12 4 0\ndefinitions 7')
 
 
+def pointer_parameters(binary,native,env,argv,options):
+    cases=[
+        ('I64 Slots[4];',None), ('Slots[0]=2;',2), ('Slots[1]=41;',41),
+        ('class LeftWord{I64 word;}; class RightWord{I64 ignored,word;}; '
+         'I64 Pair(LeftWord *p,RightWord *q){return p->word*10+q->word;}',None),
+        ('Pair(&Slots[0],&Slots[0]);',61),
+        ('I64 Later(LeftWord *p,RightWord *q){return Pair(p,q)+1;}',None),
+        ('Later(&Slots[0],&Slots[0]);',62), ('Slots[1]=71;',71),
+        ('Later(&Slots[0],&Slots[0]);',92),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-pointer-parameters',cases,
+                     b'session 6 0 92\ndefinitions 3')
+
+
 def void_functions(binary,native,env,argv,options):
     cases=[
         ('I64 SavedValue;',None), ('U0 SetIt(I64 n){SavedValue=n;return;}',None),
@@ -227,7 +241,7 @@ def includes(binary,native,env,argv,options):
         b' ans=0x00000034=52\n>',
         b'Compiler: HolyC source not found: T:/missing.HC\n>',
         b'Compiler: Guest path uses a symlink\n>',
-        b'Compiler: Expecting type at\n>',
+        b'Compiler: Unknown symbol at\n>',
         b' ans=0x00000000=0\n>',
         b' ans=0x0000000C=12\n>',
         b'\nsession 3 3 12\ndefinitions 5\n',
@@ -329,6 +343,7 @@ def run(binary,boot,jdk,air,out):
     float_globals(binary,native,env,argv,options)
     global_arrays(binary,native,env,argv,options)
     void_functions(binary,native,env,argv,options)
+    pointer_parameters(binary,native,env,argv,options)
     includes(binary,native,env,argv,options)
 
 

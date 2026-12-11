@@ -303,6 +303,28 @@ writes go to a temporary guest drive. For a terminal-only image, build with
 `--mode prompt` and run the JAR with `--prompt`.
 See [live compiler examples and limitations](docs/HOLYC_JVM_LIVE_COMPILER.md).
 
+### Run an original game
+
+Launch the image from the Aiwnios checkout root so the read-only guest `T:`
+drive includes the stock game sources. In the HolyC shell, enter:
+
+```text
+#include "T:/Demo/Games/Collision.HC";
+```
+
+`Collision` compiles the original HolyC source inside the JVM. Press Escape
+to exit to the shell. The GUI regression checks two changing circle frames,
+then sends Escape and verifies that the same shell evaluates another command:
+
+```sh
+mkdir -p build/jvm-oracle
+javac -cp build/AiwniosGraphics.jar -d build/jvm-oracle tests/backend/jvm/GraphicsShellWindowOracle.java
+xvfb-run -a java --illegal-native-access=deny -Xverify:all \
+    -cp build/jvm-oracle:build/AiwniosGraphics.jar GraphicsShellWindowOracle --collision
+```
+
+This checks Collision; it does not imply full native game compatibility.
+
 ## Internals & Documentation
 
 Aiwnios lowers HolyC from both the stage-0 C frontend (`c/parser.c`,

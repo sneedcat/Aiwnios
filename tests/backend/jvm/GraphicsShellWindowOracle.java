@@ -89,8 +89,66 @@ public final class GraphicsShellWindowOracle {
         throw new AssertionError(message);
     }
 
+    private record Red(int count,long signature) {}
+
+    private static Red red(BufferedImage image) {
+        if(image.getWidth()!=640 || image.getHeight()!=480) return new Red(0,0);
+        long signature=0xcbf29ce484222325L;
+        int count=0;
+        for(int y=4*8;y<27*8;y++) for(int x=28*8;x<79*8;x++) {
+            int color=image.getRGB(x,y);
+            int r=color>>>16&255,g=color>>>8&255,b=color&255;
+            if(r>100 && r>g*2 && r>b*2) {count++; signature=(signature^(y*640L+x))*0x100000001b3L;}
+        }
+        return new Red(count,signature);
+    }
+
+    private static void playCollision(JFrame frame,AtomicReference<Throwable> failure,
+                                      Robot keyboard,BufferedImage first,PrintStream output,String screenshot)
+            throws Exception {
+        String command="#include \"T:/Demo/Games/Collision.HC\"";
+        for(char ch:command.toCharArray()) {
+            boolean shift=Character.isUpperCase(ch)||ch=='#'||ch=='"'||ch==':';
+            int key=switch(ch) {case '#'->KeyEvent.VK_3;case '"'->KeyEvent.VK_QUOTE;case ':'->KeyEvent.VK_SEMICOLON;
+               default->KeyEvent.getExtendedKeyCodeForChar(ch);};
+            if(shift) keyboard.keyPress(KeyEvent.VK_SHIFT);
+            press(keyboard,key);
+            if(shift) keyboard.keyRelease(KeyEvent.VK_SHIFT);
+        }
+        press(keyboard,KeyEvent.VK_SEMICOLON,KeyEvent.VK_ENTER);
+        Red prior=red(first);
+        var ballA=await(frame,failure,img->red(img).count()>prior.count()+160,"No red balls from stock HolyC DrawIt");
+        Red a=red(ballA);
+        var ballB=await(frame,failure,img->red(img).count()>prior.count()+160 && red(img).signature()!=a.signature(),
+            "The presented stock balls never moved");
+        Red b=red(ballB);
+        output.printf("stock-collision presented red pixels %d -> %d, masks %016x -> %016x%n",
+            a.count(),b.count(),a.signature(),b.signature());
+        if(screenshot!=null) {
+            ImageIO.write(ballA,"png",Path.of(screenshot+"-frame-a.png").toFile());
+            ImageIO.write(ballB,"png",Path.of(screenshot+"-frame-b.png").toFile());
+        }
+        press(keyboard,KeyEvent.VK_ESCAPE);
+        await(frame,failure,img->red(img).count()<=prior.count()+30 && contains(img,PROMPT),
+            "Physical Escape did not return to the unobstructed original prompt");
+        press(keyboard,KeyEvent.VK_2,KeyEvent.VK_1);
+        keyboard.keyPress(KeyEvent.VK_SHIFT);
+        press(keyboard,KeyEvent.VK_8);
+        keyboard.keyRelease(KeyEvent.VK_SHIFT);
+        press(keyboard,KeyEvent.VK_2);
+        keyboard.keyPress(KeyEvent.VK_SHIFT);
+        press(keyboard,KeyEvent.VK_EQUALS);
+        keyboard.keyRelease(KeyEvent.VK_SHIFT);
+        press(keyboard,KeyEvent.VK_9,KeyEvent.VK_SEMICOLON,KeyEvent.VK_ENTER);
+        var finalFrame=await(frame,failure,img->contains(img,EQ,FIVE,ONE),
+            "Physical post-game HolyC command did not visibly return 51");
+        if(screenshot!=null) ImageIO.write(finalFrame,"png",Path.of(screenshot).toFile());
+
+    }
+
     public static void main(String[] args) throws Exception {
-        boolean combined=args.length>0 && args[0].equals("--combined");
+        boolean collision=args.length>0 && args[0].equals("--collision");
+        boolean combined=collision || args.length>0 && args[0].equals("--combined");
         String screenshot=args.length>(combined?1:0)?args[combined?1:0]:null;
         System.setProperty("hcrt.graphicsShellVerify","true");
         var failure=new AtomicReference<Throwable>();
@@ -131,25 +189,28 @@ public final class GraphicsShellWindowOracle {
             keyboard.mouseMove(area.x+250,area.y+45);
             keyboard.mousePress(InputEvent.BUTTON1_DOWN_MASK);
             keyboard.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);
-            press(keyboard,KeyEvent.VK_9,KeyEvent.VK_5,KeyEvent.VK_MINUS,KeyEvent.VK_1,KeyEvent.VK_0,
-                KeyEvent.VK_9,KeyEvent.VK_BACK_SPACE,KeyEvent.VK_SEMICOLON);
-            await(frame,failure,img->contains(img,NINE,FIVE,DASH,ONE,ZERO),
-                  "Physical keyboard input not echoed in the guest DolDoc");
-            press(keyboard,KeyEvent.VK_ENTER);
-            await(frame,failure,img->contains(img,EQ,EIGHT,FIVE) && (!combined || welcomeVisible(img)),
-                "Expected =85 glyphs were not drawn in the guest framebuffer");
-            press(keyboard,KeyEvent.VK_1,KeyEvent.VK_SPACE);
-            keyboard.keyPress(KeyEvent.VK_SHIFT);
-            press(keyboard,KeyEvent.VK_EQUALS);
-            keyboard.keyRelease(KeyEvent.VK_SHIFT);
-            press(keyboard,KeyEvent.VK_SPACE,KeyEvent.VK_SEMICOLON,KeyEvent.VK_ENTER);
-            await(frame,failure,img->contains(img,CAPITAL_C),
-                "Original guest compiler did not draw its error");
-            press(keyboard,KeyEvent.VK_9,KeyEvent.VK_9,KeyEvent.VK_MINUS,KeyEvent.VK_2,
-                KeyEvent.VK_7,KeyEvent.VK_SEMICOLON,KeyEvent.VK_ENTER);
-            var image=await(frame,failure,img->contains(img,EQ,SEVEN,TWO) && (!combined || welcomeVisible(img)),
-                "Expected =72 glyphs after recovery in the same guest task");
-            if(screenshot!=null) ImageIO.write(image,"png",Path.of(screenshot).toFile());
+            if(collision) playCollision(frame,failure,keyboard,first,output,screenshot);
+            else {
+                press(keyboard,KeyEvent.VK_9,KeyEvent.VK_5,KeyEvent.VK_MINUS,KeyEvent.VK_1,KeyEvent.VK_0,
+                    KeyEvent.VK_9,KeyEvent.VK_BACK_SPACE,KeyEvent.VK_SEMICOLON);
+                await(frame,failure,img->contains(img,NINE,FIVE,DASH,ONE,ZERO),
+                      "Physical keyboard input not echoed in the guest DolDoc");
+                press(keyboard,KeyEvent.VK_ENTER);
+                await(frame,failure,img->contains(img,EQ,EIGHT,FIVE) && (!combined || welcomeVisible(img)),
+                    "Expected =85 glyphs were not drawn in the guest framebuffer");
+                press(keyboard,KeyEvent.VK_1,KeyEvent.VK_SPACE);
+                keyboard.keyPress(KeyEvent.VK_SHIFT);
+                press(keyboard,KeyEvent.VK_EQUALS);
+                keyboard.keyRelease(KeyEvent.VK_SHIFT);
+                press(keyboard,KeyEvent.VK_SPACE,KeyEvent.VK_SEMICOLON,KeyEvent.VK_ENTER);
+                await(frame,failure,img->contains(img,CAPITAL_C),
+                    "Original guest compiler did not draw its error");
+                press(keyboard,KeyEvent.VK_9,KeyEvent.VK_9,KeyEvent.VK_MINUS,KeyEvent.VK_2,
+                    KeyEvent.VK_7,KeyEvent.VK_SEMICOLON,KeyEvent.VK_ENTER);
+                var image=await(frame,failure,img->contains(img,EQ,SEVEN,TWO) && (!combined || welcomeVisible(img)),
+                    "Expected =72 glyphs after recovery in the same guest task");
+                if(screenshot!=null) ImageIO.write(image,"png",Path.of(screenshot).toFile());
+            }
         } catch(Throwable failureOnScreen) {
             if(screenshot!=null) {
                 try {ImageIO.write(paint(frame),"png",Path.of(screenshot+".failed.png").toFile());}
@@ -165,13 +226,18 @@ public final class GraphicsShellWindowOracle {
         String proof=captured.toString(StandardCharsets.UTF_8).lines().filter(s->s.startsWith(prefix))
             .findFirst().orElseThrow(()->new AssertionError("Guest DolDoc not verified"));
         String transcript=new String(Base64.getDecoder().decode(proof.substring(prefix.length())),StandardCharsets.UTF_8);
-        if(!transcript.matches(">95-10;\\n[0-9.]+s ans=0x00000055=85\\n"
+        if(collision) {
+            if(transcript.contains("Compiler:") || !transcript.contains("=51"))
+                throw new AssertionError("Stock Collision did not cleanly return to its original shell: "+transcript);
+        }
+        else if(!transcript.matches(">95-10;\\n[0-9.]+s ans=0x00000055=85\\n"
                 +">1 \\+ ;\\nCompiler: HolyC parser rejected source\\n"
                 +">99-27;\\n[0-9.]+s ans=0x00000048=72\\n>\\n"))
             throw new AssertionError("Unexpected contents in the live guest DolDoc: "+transcript);
         if(combined && !captured.toString(StandardCharsets.UTF_8).contains("boot-doldoc-open 17 3 3F68CE431B80E93B"))
             throw new AssertionError("Original formatted document was not verified in the shell process");
         if(combined) output.println("guest-desktop-complete welcome pixels and shell answer in the same framebuffer");
-        output.println("guest-shell-window physical 95-10; -> original HolyC answer 85, diagnostic, then answer 72 in visible guest pixels");
+        if(collision) output.println("stock-collision physical Escape restored the shell; answer 51");
+        else output.println("guest-shell-window physical 95-10; -> original HolyC answer 85, diagnostic, then answer 72 in visible guest pixels");
     }
 }

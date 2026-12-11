@@ -129,3 +129,5 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 - [x] Compile and late-link fresh multi-function HolyC word modules with locals and loops entirely in a running JVM in the bounded probe; see [HOLYC_JVM_LIVE_COMPILER.md](HOLYC_JVM_LIVE_COMPILER.md).
 
 - [x] Publish typed live JVM program symbols, resolve deferred imports, and retire handles; see [JVM_PROGRAM_LINKER.md](JVM_PROGRAM_LINKER.md).
+
+- JVM virtual boot disk: the AIR-emitted host I/O oracle exercises real guest drive records and mounted directories through `BlkDevsInitAll`, `DskChg`, `HomeSet` and `Cd`. Full `KMain` and shell verification remain separate.

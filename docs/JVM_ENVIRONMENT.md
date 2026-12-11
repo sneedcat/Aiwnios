@@ -32,3 +32,14 @@ live-compiler probes remain independent cross-checks.
 This API does not yet replace the complete HCRT boot platform. In
 particular, launching the real `KMain` and shell requires wiring the
 remaining platform imports and the initial task/program entry.
+
+## Virtual boot disk
+
+The Java boot disk supplies the virtual branches of `BlkDevsInitAll`,
+`DskChg`, `HomeSet` and `Cd` for the JVM's KMain path. It allocates the real
+guest drive tables in the guest heap; offsets, signatures and constants come
+from an AIR-emitted HolyC layout method. Its mounted directories are exactly
+those exposed to `VFs`; the guest's current drive and directory are updated
+along with that view. It neither probes physical drives nor emulates RedSea.
+The host I/O oracle now checks setup and directory switching through
+AIR-emitted HolyC against persistent and read-only mounts.

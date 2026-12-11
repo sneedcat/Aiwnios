@@ -62,6 +62,27 @@ def main():
         run(j/'bin/java','-Djava.awt.headless=true','-Xverify:all','--illegal-native-access=deny',
             '-cp',tmp,'aiwnios.runtime.GuestEnvironmentOracle',combined,env={'PATH':'','LC_ALL':'C'},cwd=combined)
 
+        exporter=(sys.executable,ROOT/'tools/holyc-to-jvm.py','--module','--unsafe')
+        native=(a.compiler.resolve(strict=True),a.boot.resolve(strict=True))
+        run(*exporter,*native,HERE/'DiskLayout.HC','DiskLayout',tmp/'HcrtDiskLayout.class',env=env)
+        disk_imports={
+            'BlkDevsInitAll':'HcrtDisk.blkDevsInitAll:()V',
+            'DskChg':'HcrtDisk.dskChg:(J)V',
+            'HomeSet':'HcrtDisk.homeSet:(J)V',
+            'Cd':'HcrtDisk.cd:(JJ)J',
+            'VFsExists':'GuestHostIO.exists:(J)J',
+        }
+        disk_args=[arg for name,target in disk_imports.items()
+                   for arg in ('--import',f'{name}=aiwnios/runtime/{target}')]
+        run(*exporter,*disk_args,*native,HERE/'BootDisk.HC',
+            'BootDisk,BootDiskWalk',tmp/'BootDiskGuest.class',env=env)
+        run(j/'bin/javac','--release','22','-cp',tmp,'-d',tmp,
+            host/'HcrtDisk.java',HERE/'BootDiskOracle.java')
+        disk=tmp/'disk'
+        disk.mkdir()
+        run(j/'bin/java','-Djava.awt.headless=true','-Xverify:all','--illegal-native-access=deny',
+            '-cp',tmp,'aiwnios.runtime.BootDiskOracle',disk,env={'PATH':'','LC_ALL':'C'},cwd=disk)
+
 
 if __name__=='__main__':
     main()

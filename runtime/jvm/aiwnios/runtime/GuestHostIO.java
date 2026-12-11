@@ -240,6 +240,64 @@ public final class GuestHostIO implements AutoCloseable {
         synchronized (this) { checkOpen(); return resolve(task, name, write).path; }
     }
 
+    // KMain's virtual bootstrap also maintains the guest's CTask/CDrv view.
+    // These package-only operations use the same mounted roots as VFs imports.
+    synchronized Map<Character,Boolean> bootMounts() {
+        checkOpen();
+        var result = new java.util.TreeMap<Character,Boolean>();
+        drives.forEach((name, drive) -> result.put(name, drive.writable));
+        return java.util.Collections.unmodifiableMap(result);
+    }
+
+    record DrivePath(char drive, String directory) {
+        String absolute() { return drive + ":" + directory; }
+    }
+
+    DrivePath bootPath(long pointer, String defaultPath, char boot, DrivePath home) {
+        Task task=active();
+        if (task.host!=this) throw new IllegalStateException("Boot disk requires its own I/O scope");
+        String path=pointer==0 ? defaultPath : pathString(task,pointer).strip();
+        char drive=task.drive;
+        if (path.length()>=2 && path.charAt(1)==':') {
+            drive=switch (path.charAt(0)) {
+                case ':' -> boot;
+                case '~' -> {
+                    if(home==null) throw new IllegalArgumentException("Home not set");
+                    yield home.drive;
+                }
+                default -> letter(path.charAt(0));
+            };
+            path=path.substring(2);
+            if (!path.startsWith("/")) path="/"+path;
+        }
+        if (path.equals("~") || path.startsWith("~/")) {
+            if (home==null) throw new IllegalArgumentException("Home not set");
+            drive=home.drive;
+            path=home.directory + path.substring(1);
+        }
+        synchronized (this) {
+            var resolved=resolve(task,drive+":"+path,false);
+            var rel=resolved.drive.root.relativize(resolved.path).toString();
+            return new DrivePath(drive,"/"+rel);
+        }
+    }
+
+    boolean bootChangeDirectory(DrivePath path, boolean make) {
+        Task task=active();
+        if (task.host!=this) throw new IllegalStateException("Boot disk requires its own I/O scope");
+        synchronized (this) {
+            var result=resolve(task,path.absolute(),false);
+            if (!Files.isDirectory(result.path,NO_LINK)) {
+                if (!make || !result.drive.writable) return false;
+                try { Files.createDirectories(result.path); }
+                catch (IOException failure) { return false; }
+            }
+            task.drive=path.drive;
+            task.cwd.put(path.drive,result.drive.root.relativize(result.path));
+            return true;
+        }
+    }
+
     public static long ticksMicros() {
         GuestHostIO host = active().host;
         return Math.max(0, (host.nanoTime.getAsLong() - host.origin) / 1000);

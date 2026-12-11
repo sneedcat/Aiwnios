@@ -100,6 +100,7 @@ class HcrtStaticStartup {
                                     HcrtKernel.AfterKernel verifyInput = () -> {
                                         if (keyboard != null) keyboard.exercise();
                                         if (mouse != null) mouse.exercise();
+                                        if (environment != null && keyboard != null) keyboard.verifyFontShortcut();
                                         if (environment != null && Boolean.getBoolean("hcrt.prompt")) runPrompt(environment);
                                     };
                                     if (environment != null)

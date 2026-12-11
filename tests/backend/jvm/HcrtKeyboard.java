@@ -21,6 +21,7 @@ public final class HcrtKeyboard implements AutoCloseable {
     private final long task, cnts, cpu;
     private final MemorySegment keyboard, focus;
     private final NativeCalls.Registration target;
+    private final java.lang.invoke.MethodHandle guestFifoRemove;
     private final long bootNs = System.nanoTime();
     private long registered;
     private boolean ready, interruptPending;
@@ -39,6 +40,8 @@ public final class HcrtKeyboard implements AutoCloseable {
             focus = arena.allocate(Long.BYTES, Long.BYTES);
             var body = MethodHandles.publicLookup().findStatic(guest, "KBCb",
                     MethodType.methodType(void.class, long.class, long.class));
+            guestFifoRemove = MethodHandles.publicLookup().findStatic(guest,"GuestFifoI64Rem",
+                    MethodType.methodType(long.class,long.class,long.class));
             target = NativeCalls.registerManaged(MethodHandles.filterReturnValue(body,
                     MethodHandles.constant(long.class, 0L)), SIGNATURE);
             ACTIVE.set(this);
@@ -182,6 +185,48 @@ public final class HcrtKeyboard implements AutoCloseable {
             NativeMemory.store(jiffies,oldTicks,8);
             DataHeap.free(buffer);
         }
+    }
+
+    /** Run the actual guest keyboard pump on this carrier while its platform scope is active. */
+    public void pump() throws Exception {
+        if (current()!=this || !ready) throw new IllegalStateException("Guest keyboard pump not ready");
+        guest.getMethod("CheckForKBData").invoke(null);
+    }
+
+    /** Checked non-retaining bridge to the real guest FIFO, including a stack out-parameter. */
+    public static long fifoRemove(long fifo,long output) throws Throwable {
+        var keyboard=current();
+        var tail=DataHeap.currentOwner().allocationTail(output);
+        if ((tail==null ? NativeMemory.frameBytesRemaining(output) : tail.byteSize()) < Long.BYTES)
+            throw new IndexOutOfBoundsException("FIFO output is not a live guest word");
+        return (long)keyboard.guestFifoRemove.invokeExact(fifo,output);
+    }
+
+    public static void sleepMillis(long milliseconds) throws InterruptedException {
+        Thread.sleep(milliseconds);
+    }
+
+    public void verifyFontShortcut() throws Exception {
+        var scancode = guest.getMethod("Char2ScanCode", long.class,long.class);
+        long code = (long)scancode.invoke(null,(long)'f',0L) | call("FontKeyFlags");
+        long oldFont = HcrtKernel.currentFont();
+        long value = DataHeap.calloc(8,0);
+        if (value==0) throw new OutOfMemoryError("Guest keyboard test word");
+        try {
+            var pop = guest.getMethod("DispatchPop",long.class);
+            emit('f',code);
+            pump();
+            long alternate=HcrtKernel.currentFont();
+            if (alternate!=HcrtKernel.auxFont() || alternate==oldFont ||
+                (long)pop.invoke(null,value)!=1 || NativeMemory.load(value,8)!=code)
+                throw new AssertionError("Guest input pump did not dispatch the font shortcut");
+            emit('f',code);
+            pump();
+            if (HcrtKernel.currentFont()!=oldFont || (long)pop.invoke(null,value)!=1 ||
+                NativeMemory.load(value,8)!=code || (long)pop.invoke(null,value)!=0)
+                throw new AssertionError("Guest font shortcut failed to restore the prior font");
+            System.out.printf("boot-kmain 19 1%n");
+        } finally { DataHeap.free(value); }
     }
 
     private static String readLine() throws IOException {

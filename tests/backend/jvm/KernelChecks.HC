@@ -57,3 +57,5 @@ I64 KernelCallbackExercise() {
   CtrlAltF(0);
   return text.font==standard && text.aux_font==aux;
 }
+
+I64 KernelCurrentFont() { return text.font; }

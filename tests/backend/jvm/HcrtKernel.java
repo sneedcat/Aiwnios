@@ -121,6 +121,9 @@ public final class HcrtKernel implements AutoCloseable {
     public static long progress() { return field(9); }
     public static long focus() { return HcrtKeyboard.focus(); }
     public static long ctrls() { return field(11); }
+    public static long currentFont() throws Exception {
+        return (long)active().guest.getMethod("KernelCurrentFont").invoke(null);
+    }
     public static long font() { return boot("sys_font_std"); }
     public static long auxFont() { return boot("sys_font_cyrillic"); }
     public static long breakFlags() { return boot("SYS_CTRL_ALT_FLAGS"); }

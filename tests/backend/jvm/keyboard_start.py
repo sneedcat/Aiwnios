@@ -13,6 +13,8 @@ IMPORTS = {
     "IsValidPtr": f"{HOST}.isValidPtr:(J)J",
     "__GetTicks": f"{HOST}.ticks:()J",
     "InteruptCore": f"{HOST}.requestInterrupt:(J)V",
+    "__Sleep": f"{HOST}.sleepMillis:(J)V",
+    "FifoI64Rem": f"{HOST}.fifoRemove:(JJ)J@2",
 }
 DATA = {
     "kbd": f"{HOST}.keyboard:()J", "cnts": f"{HOST}.counts:()J",
@@ -21,6 +23,7 @@ DATA = {
     "NORMAL_KEY_SCAN_DECODE_TABLE": f"{HOST}.normal:()J",
     "SHIFT_KEY_SCAN_DECODE_TABLE": f"{HOST}.shift:()J",
     "CTRL_KEY_SCAN_DECODE_TABLE": f"{HOST}.control:()J",
+    "keydev": "aiwnios/runtime/HcrtKernel.keydev:()J",
 }
 
 
@@ -36,15 +39,21 @@ extern U8 NORMAL_KEY_SCAN_DECODE_TABLE[0x5a],SHIFT_KEY_SCAN_DECODE_TABLE[0x50],C
         decls, body("Keyboard.HC", b"I64 Char2ScanCode(", b"U8 scan_code_map["),
         body("Keyboard.HC", b"U0 KbdInit(", b"I64 KbdMsgsQue("),
         body("Keyboard.HC", b"U0 KBCb(", b"SetKBCallback(&KBCb);"),
+        body("Keyboard.HC", b"U0 CheckForKBData("),
+        body("KMisc.HC", b"Bool LBEqu(", b"U16 EndianU16("),
+        b"I64 FontKeyFlags() { return SCF_CTRL|SCF_ALT; }",
+        b"Bool DispatchPop(I64 *value) { return FifoI64Rem(kbd.scan_code_fifo,value); }",
         body("KDataTypes.HC", b"CFifoI64 *FifoI64New(", b"U0 FifoI64Del("),
-        body("KDataTypes.HC", b"Bool FifoI64Ins(", b"Bool FifoI64Peek("),
+        body("KDataTypes.HC", b"Bool FifoI64Ins(", b"Bool FifoI64Peek(")
+            .replace(b"Bool FifoI64Rem(", b"Bool GuestFifoI64Rem(",1),
         body("KTask.HC", b"Bool TaskValidate(", b"\nI64 TaskInit(").split(b"\n}\n", 1)[0]+b"\n}\n",
         checks]))
     methods = ("Char2ScanCode,ScanCode2Char,KbdInit,KBCb,FifoI64New,FifoI64Ins,"
-               "FifoI64Rem,TaskValidate,KbdBytes,KeyUpFlag,InputPop,KeyboardCheck,KeyboardJiffies")
+               "GuestFifoI64Rem,TaskValidate,KbdBytes,KeyUpFlag,InputPop,KeyboardCheck,KeyboardJiffies,"
+               "CheckForKBData,LBEqu,FontKeyFlags,DispatchPop")
     opts = [arg for option, imports in (("--import",IMPORTS),("--data-import",DATA))
             for n,v in imports.items() for arg in (option,f"{n}={v}")]
-    subprocess.run([sys.executable, ROOT/"tools/holyc-to-jvm.py", "--unsafe", "--module", *opts,
+    subprocess.run([sys.executable, ROOT/"tools/holyc-to-jvm.py", "--unsafe", "--module", "--managed-indirect", "CheckForKBData", *opts,
                     binary, root, source, methods, out/"HcrtCompiledKeyboard.class"],
                    env=env, check=True, timeout=60)
     script = (b'U8 *keys="'+TEXT.encode("ascii")+b'";\n'+decls+checks+b'''

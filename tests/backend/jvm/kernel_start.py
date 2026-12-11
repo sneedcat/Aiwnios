@@ -57,7 +57,7 @@ def prepare(binary,root,out,env):
     methods=["KMain","SysGlblsInit","SysGrInit","AStrNew","ACAlloc","SwapI64","QueInit","QueIns","QueRem",
              "KeyDevRem","KeyDevAdd","CtrlAltCBSet","KeyDevInit","TaskDerivedValsUpdate","WinDerivedValsUpdate",
              "BreakLock","tS","ProgressBarsRst","ProgressBarsRegTf","LBEqu","ToUpper","SysDefinesLoad",
-             "KernelSize","KernelInspect","KernelCallbackExercise","HashStr","HashMix","HashIdx","HashSingleTableFind",*KEY_CALLBACKS]
+             "KernelSize","KernelInspect","KernelCallbackExercise","KernelCurrentFont","HashStr","HashMix","HashIdx","HashSingleTableFind",*KEY_CALLBACKS]
     imports={
         "JvmSpinHint":f"{HOST}.pause:()V", "RegWrite":f"{HOST}.registryWrite:(JJ[J)J",
         "JvmStartUserTerminal":f"{HOST}.startUserTerminal:()V", "Msg":f"{HOST}.message:(JJJJ)V",
@@ -96,11 +96,22 @@ KMain;
 I64 i;
 for(i=0;i<18;i++) "boot-kmain %d %d\\n", i, KernelInspect(i);
 "boot-kmain 18 %d\\n", KernelCallbackExercise;
+I64 sc=Char2ScanCode('f')|SCF_ALT|SCF_CTRL;
+I64 *word=CAlloc(8);
+U64 *font=text.font;
+KBCb('f',sc);
+CheckForKBData;
+Bool skipped=text.font==text.aux_font || text.font==font;
+Bool key_one=FifoI64Rem(kbd.scan_code_fifo,word) && *word==sc;
+KBCb('f',sc);
+CheckForKBData;
+"boot-kmain 19 %d\\n",!skipped && key_one && text.font==font &&
+  FifoI64Rem(kbd.scan_code_fifo,word) && *word==sc && !FifoI64Rem(kbd.scan_code_fifo,word);
 ExitAiwnios(0);
 ''')
     run=subprocess.run([binary,"-F","-dc","KernelOracle.HC"],cwd=root,env=env,
                        capture_output=True,text=True,check=True,timeout=60)
     rows=re.findall(r"^boot-kmain [^\r\n]+$",run.stdout,re.M)
-    if len(rows)!=19:
+    if len(rows)!=20:
         raise ValueError(f"Native KMain oracle could not execute: {run.stdout[-1800:]}")
     return rows

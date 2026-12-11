@@ -1832,6 +1832,11 @@ ins_label:
 		    cc->local_var_entry->member_class
 		    );
 	    }
+	    if(rpn->type==HC_C_BASE_PTR && cc->local_var_entry->cir_local_id) {
+              I64 tr=OptClassFwd(cc->local_var_entry->member_class)->raw_type;
+              if(cc->local_var_entry->member_class->ptr_stars_cnt) tr=RT_PTR;
+              rpn->local_id=-((cc->local_var_entry->cir_local_id<<4)|tr);
+            }
 	    if(cc->local_var_entry->flags&MLF_FUN) {
 //TempleOS stores Function class in ->fun_ptr for some reason(when MLF_FUN is set) 
 	      rpn->ic_class=cc->local_var_entry->fun_ptr;

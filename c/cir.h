@@ -35,7 +35,7 @@ struct CIRNode {
   int32_t arg2;   // second operand root
   int32_t callee; // CALL callee node (was ICArgN(r,length))
   // ---- payload (the old CRPN scalar fields) ----
-  int32_t length; // operand count / arg count / byte count
+  union { int32_t length, local_id; }; // leaves have fixed arity: BASE_PTR carries declaration metadata
   int32_t raw;    // RT_* raw type
   int32_t flags;  // ICF_* flags
   int32_t line;   // source line

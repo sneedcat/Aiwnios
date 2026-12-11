@@ -40,6 +40,7 @@ void CL_AotAsmRelocAt(int64_t i, void **site, char **name, int64_t *offset,
 // CLFlatNode is a zero-copy view of c/cir.h CIRNode.  Keep the C and Rust
 // mirrors honest: a layout change in either must fail the build, never silently
 // reinterpret a field.
+_Static_assert(__builtin_offsetof(CLFlatNode, length) == __builtin_offsetof(CIRNode, local_id), "typed-local field mismatch");
 _Static_assert(sizeof(CLFlatNode) == sizeof(CIRNode),
                "CLFlatNode no longer mirrors CIRNode");
 _Static_assert(__builtin_offsetof(CLFlatNode, op) ==

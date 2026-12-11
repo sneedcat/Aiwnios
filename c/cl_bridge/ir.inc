@@ -1,5 +1,68 @@
 // Zero-copy IR view, function metadata, CCodeMisc, globals, and reloc names.
 
+// Assign no registers here. Both backends consume the same declaration identity
+// and declared type. FRAME remains a correct fallback for old consumers.
+// Keep the prototype bounded and fail closed for frame observation / aliases.
+static void finish_typed_locals(CCmpCtrl *cc, CIRArray *a) {
+  static _Thread_local int enabled, trace;
+  if (!enabled) {
+    const char *v=getenv("AIWN_CIR_TYPED_LOCALS");
+    enabled = v && !strcmp(v,"1") ? 1 : -1;
+    trace = getenv("AIWN_CIR_TYPED_TRACE")!=NULL;
+  }
+  if (enabled < 0 || !CL_BackendOwnsOptimizations(!!(cc->flags&CCF_AOT_COMPILE)) ||
+      a->n_order > 4096) return;
+  int any = 0;
+  for (int e=1; e<a->n_order; ++e) {
+    CIRNode *n=CIR_AT(a,a->order[e]);
+    if (n->op==IC_RAW_BYTES || n->op==IC_ADDR_OF || n->op==IC_LOCK ||
+        (n->op>=IC_BT && n->op<=IC_LBTR) || n->op==IC_TYPECAST || n->op==IC_SUB_CALL || n->op==IC_SUB_RET ||
+        n->op==IC_SUB_PROLOG || n->op==IC_GET_VARGS_PTR ||
+        (n->flags&ICF_LOCK_EXPR)) return;
+    if (n->op==IC_BASE_PTR && n->local_id<0) any=1;
+  }
+  if (!any) return;
+  // Byte ownership by declaration prevents an untagged/overlapping view of a
+  // local from disagreeing with its SSA value. No unbounded frame allocation.
+  unsigned char bytes[4097]={0}, bad[128]={0};
+  int ends[128]={0}, types[128]={0};
+  for (int e=1; e<a->n_order; ++e) {
+    CIRNode *n=CIR_AT(a,a->order[e]);
+    if (n->op!=IC_BASE_PTR) continue;
+    int64_t off=n->integer;
+    int tag=n->local_id < 0 && n->local_id >= -2047 ? -n->local_id : 0;
+    int id=tag>>4, raw=tag&15;
+    if (!id && off<=0) continue; // caller arguments cannot overlap private slots
+    if(off<=0 || off>4096) return;
+    if(id) {
+      if(raw!=n->raw || raw<RT_I64i || raw>RT_PTR ||
+         off<8 || (ends[id] && (ends[id]!=off || types[id]!=raw))) bad[id]=1;
+      ends[id]=off; types[id]=raw;
+    }
+    int w=8; // conservatively treat unknown views as eight bytes
+    if (n->raw==RT_I8i || n->raw==RT_U8i) w=1;
+    if (n->raw==RT_I16i || n->raw==RT_U16i) w=2;
+    if (n->raw==RT_I32i || n->raw==RT_U32i) w=4;
+    for(int k=0;k<w && off-k>0;++k) {
+      int old=bytes[off-k], owner=id?id:255;
+      if(old && old!=owner) {
+        if(id) bad[id]=1;
+        if(old<128) bad[old]=1;
+        bytes[off-k]=255;
+      } else bytes[off-k]=owner;
+    }
+  }
+  int uses=0;
+  for (int e=1; e<a->n_order; ++e) {
+    CIRNode *n=CIR_AT(a,a->order[e]);
+    if(n->op==IC_BASE_PTR && n->local_id<0 && n->local_id>=-2047) {
+      int id=(-n->local_id)>>4;
+      if(id && !bad[id]) {n->local_id=0x544c0000|id; ++uses;}
+    }
+  }
+  if(trace && uses) fprintf(stderr,"typed-cir: %s %d uses\n",CL_CurFuncName(cc),uses);
+}
+
 // ---- zero-copy IR view ------------------------------------------------------
 // No snapshot, no translation, no second graph: hand the backend the borrowed
 // CIRArray's chunk table and execution-order list.  CL_IrNode()/CL_IrLink()
@@ -11,6 +74,7 @@ CLIrArray CL_IrArrayBuild(CCmpCtrl *cc) {
   CIRArray *a = cc->code_ctrl->ir;
   if (!a || !a->chunk || !a->order)
     return (CLIrArray){NULL, NULL, 0, 0}; // let the backend report it loudly
+  finish_typed_locals(cc, a);
   return (CLIrArray){(const CLFlatNode *const *)a->chunk, a->order, a->n,
                      a->n_order};
 }

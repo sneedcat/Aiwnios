@@ -2428,6 +2428,10 @@ unsafe fn compile_impl(
             let nd = &flat[i];
             let id = nd.integer as i64;
             match nd.op {
+                IC_BASE_PTR if (nd.length & !127) == 0x544c0000 => {
+                    let local = i64::MIN + i64::from(nd.length & 127);
+                    if !ids_i.contains(&local) { ids_i.push(local); }
+                }
                 IC_IREG if !ids_i.contains(&id) => ids_i.push(id),
                 IC_FREG if !ids_f.contains(&id) => ids_f.push(id),
                 _ => {}
@@ -2867,6 +2871,10 @@ unsafe fn compile_impl(
                     let addr = be.data_symbol(&mut b, &name);
                     stack.push(Val::rvalue(addr, raw, node));
                 }
+            }
+            IC_BASE_PTR if (nd.length & !127) == 0x544c0000 => {
+                let key = i64::MIN + i64::from(nd.length & 127);
+                stack.push(Val::reg(be.ireg_vars[&key], nd.raw, node));
             }
             IC_BASE_PTR => {
                 let off = nd.integer as i64;
@@ -4970,12 +4978,6 @@ pub unsafe extern "C" fn CL_OptLevelFromName(name: *const c_char) -> i32 {
 // ---------------------------------------------------------------------------
 // C entry point
 // ---------------------------------------------------------------------------
-/// Compile a HolyC IR function owned by `cctrl` and return its executable entry.
-///
-/// # Safety
-/// `cctrl` must point to a valid `CCmpCtrl` for the duration of the call.
-/// `res_sz`, `dbg_info`, and `heap` must each be null or valid pointers to
-/// caller-owned storage matching the `OptPassFinal` C ABI.
 #[unsafe(no_mangle)]
 pub extern "C" fn CL_BackendOwnsOptimizations(_is_aot: i64) -> i64 {
     unsafe extern "C" {
@@ -4984,6 +4986,12 @@ pub extern "C" fn CL_BackendOwnsOptimizations(_is_aot: i64) -> i64 {
     i64::from(unsafe { AiwnCirLegacyOpt() } == 0)
 }
 
+/// Compile a HolyC IR function owned by `cctrl` and return its executable entry.
+///
+/// # Safety
+/// `cctrl` must point to a valid `CCmpCtrl` for the duration of the call.
+/// `res_sz`, `dbg_info`, and `heap` must each be null or valid pointers to
+/// caller-owned storage matching the `OptPassFinal` C ABI.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn CL_Compile(
     cctrl: *mut CCmpCtrl,

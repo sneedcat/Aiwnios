@@ -1151,7 +1151,15 @@ static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
     // Ordinary locals get declaration-order slots. Explicit bindings alone
     // keep a register id, subject to the existing addressability rule.
     int has_explicit_register = 0;
+    int ordinal = 0;
     for (CMemberLst *m = cctrl->cur_fun->base.members_lst; m; m = m->next) {
+      ++ordinal;
+      int raw = m->member_class->ptr_star_cnt ? RT_PTR : m->member_class->raw_type;
+      m->opt_idx = ordinal > cctrl->cur_fun->argc && ordinal <= 127 &&
+          (m->reg == REG_MAYBE || m->reg == REG_ALLOC) && !m->dim.next &&
+          !m->fun_ptr && !(m->flags & MLF_STATIC) && raw >= RT_I64i && raw <= RT_PTR &&
+          (raw == RT_PTR || (!m->member_class->members_lst && m->member_class->sz == 8)) ?
+          -((ordinal << 4) | raw) : 0;
       if (m->reg == REG_MAYBE || m->reg == REG_ALLOC || (m->flags & MLF_STATIC))
         m->reg = REG_NONE;
       has_explicit_register |= m->reg != REG_NONE;
@@ -1256,6 +1264,7 @@ static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
           rpn->op = IC_IREG;
         rpn->integer = i;
       } else {
+        if (!legacy_opt) rpn->local_id = rpn->local_mem->opt_idx;
         i = rpn->local_mem->off;
         rpn->op = IC_BASE_PTR;
         rpn->integer = i;

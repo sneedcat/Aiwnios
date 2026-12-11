@@ -805,7 +805,8 @@ public class CMemberLst
   CMemberLstMeta *meta;
   U32	use_cnt;
   U16	flags;
-  I8	reg,pad;
+  I8	reg;
+  U8    cir_local_id; //1..127 declaration ordinal for eligible private scalars
   I64	offset,size;
   CArrayDim dim;
   U8	*static_data;
@@ -1686,7 +1687,8 @@ class CIRNode {
   I32 next,prev;       //physical chain, newest-first from head->next
   I32 fwd,arg1,arg2;   //tree links as node indices
   I32 callee;          //set by the C opt pass for CALL nodes
-  I32 length,raw;
+  union { I32 length,local_id; }; //BASE_PTR has no variable-length operands
+  I32 raw;
   union {
     I32 flags;
     I32 ic_flags;
@@ -1695,7 +1697,7 @@ class CIRNode {
     I32 line;
     I32 ic_line;
   };
-  I32 pad;             //C's union at 56 needs 8-byte alignment
+  I32 pad;             //HolyC code-context owner tag
   union {
     I64 integer;
     I64 imm_i64;

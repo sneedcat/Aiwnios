@@ -1197,7 +1197,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     }
 
     case IC_BASE_PTR: {
-      stack[sp++] = av_frame(-(int64_t)nd->integer, nd->raw, (uint32_t)r);
+      if ((nd->length & ~127) == 0x544c0000) {
+        unsigned v=air_reg_var(al,0,INT64_MIN + (nd->length & 127));
+        stack[sp++] = av_var(v,nd->raw,(uint32_t)r);
+      } else stack[sp++] = av_frame(-(int64_t)nd->integer, nd->raw, (uint32_t)r);
       break;
     }
 

@@ -204,7 +204,7 @@ def bootstrap(binary, root, env):
     return log
 
 def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, task_init=False,
-        second_task=False, live=None, compiler_tables=False):
+        second_task=False, live=None, compiler_tables=False, compiler_init=False):
     binary = binary.resolve(strict=True)
     env = {k:v for k,v in os.environ.items() if not k.startswith("AIWN_")}
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", AIWN_BLOCK_BACKEND="1",
@@ -222,6 +222,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
         if len(wanted_tables)+len(after_task)+len(PREFIX)+4+task_records+int(task_init) > 32768:
             raise ValueError("startup tables exceed the bounded capture request")
         baseline_limit = len(PREFIX)+4+len(wanted_tables)+task_records+int(task_init)+len(after_task)
+        baseline_limit += 2 if compiler_init else 0
         bootstrap(binary, root, env)
         initial = inventory(root/"HCRT2.BIN", baseline_limit)
         validate(initial)
@@ -234,6 +235,9 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
         capture = initial[-1] if compiler_tables else initial[-1][:-1] if task_init else initial[-1] if strings else entries
         (out/"request.txt").write_text("".join(f"{entry:x}\n" for entry,_ in capture))
         env["AIWN_HCRT_JVM_PROBE_DIR"] = str(out)
+        if compiler_init:
+            env["AIWN_HCRT_COMPILER_RECORDS"] = "1"
+        boot_opts = []
         if task_init:
             env["AIWN_HCRT_TASK_RECORD"] = "1"
         log = bootstrap(binary, root, env)
@@ -314,13 +318,23 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                         rows.append("#task-init\n")
                         append_tables(initial[-1][count:count+len(after_task)], after_task)
                         count += len(after_task)
+                        if compiler_init:
+                            records = initial[-1][count:count+2]
+                            expected_calls = [(f"{entry:x}",name) for (entry,refs),name in
+                                              zip(records,("CmpLoadDefines","CmpFillTables"),strict=True)]
+                            if re.findall(r"^hcrt-jvm: boot-call (\w+) (\w+)$", log, re.M) != expected_calls:
+                                raise ValueError(f"Original compiler thunks not captured: {expected_calls}")
+                            from compiler_start import prepare
+                            native_compiler = prepare(binary, root, out, module_env)
+                            boot_opts = ["-Dhcrt.compilerRecords="+",".join("HcrtInit"+rip for rip,name in expected_calls)]
+                            count += 2
                     next_entry, refs = initial[-1][count]
             elif ("sys_pos_pows_lets", 0, 11) not in refs:
                 raise ValueError(f"unexpected next startup record {count+1}: {refs!r}")
             manifest.write_text("".join(rows))
             if compiler_tables:
                 boundary = re.findall(rf"^hcrt-jvm: unresolved-startup-call {next_entry:x} (\w+)$", log, re.M)
-                if boundary != ["CmpLoadDefines"]:
+                if boundary != (["CMiscInit"] if compiler_init else ["CmpLoadDefines"]):
                     raise ValueError(f"Unknown boundary after compiler tables: {count+1}, {boundary}")
             blob_rows = re.findall(r"^hcrt-jvm: static-data ([0-9a-f]+) ([0-9a-f]+)$", log, re.M)
             if len(blob_rows) != len(blobs) or dict(blob_rows) != blobs:
@@ -370,6 +384,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 ROOT/"runtime/jvm/aiwnios/runtime/TaskDispatch.java",
                                 ROOT/"runtime/jvm/aiwnios/runtime/GuestScheduler.java",
                                 Path(__file__).parent/"HcrtTaskRuntime.java",
+                                Path(__file__).parent/"HcrtCompilerStartup.java",
                                 Path(__file__).parent/"HcrtSecondScheduler.java",
                                 Path(__file__).parent/"HcrtStaticStartup.java"))
             if live:
@@ -377,25 +392,31 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 Path(__file__).parent/"HcrtLiveCompiler.java"))
             subprocess.run([javac, "-d", out, *sources], check=True, timeout=45)
             # Native access is off unless the live-compiler experiment explicitly requests it.
-            if second_task:
+            if second_task or compiler_init:
                 access = ["--enable-native-access=ALL-UNNAMED", "-Xcheck:jni"] if live else ["--illegal-native-access=deny"]
                 if not live and subprocess.run([java, *access, "-version"], capture_output=True, timeout=10).returncode:
                     access = []
                 extra = [p.resolve(strict=True) for p in live] if live else []
                 runtime_env = {k: v for k, v in env.items() if not k.startswith("AIWN_HCRT_")}
-                started = subprocess.run([java, *access, "-Xverify:all", "-cp", out, main, *args, *extra],
+                started = subprocess.run([java, *boot_opts, *access, "-Xverify:all", "-cp", out, main, *args, *extra],
                                          capture_output=True, text=True, timeout=45, env=runtime_env)
                 if started.returncode:
                     raise ValueError(f"JVM second task failed:\n{started.stdout}{started.stderr}")
                 print(started.stdout, end="")
                 jvm_task = re.findall(r"^task-(?:second|yield) [^\r\n]+$", started.stdout, re.M)
-                if sorted(jvm_task) != sorted(native_task):
+                if compiler_init:
+                    states = re.findall(r"^boot-(?:def|cmp) [^\r\n]+$", started.stdout, re.M)
+                    if states != native_compiler:
+                        raise ValueError(f"Native/JVM definition or token table mismatch: {states!r} != {native_compiler!r}")
+                if second_task and sorted(jvm_task) != sorted(native_task):
                     raise ValueError(f"Native/JVM child task mismatch: {native_task!r} != {jvm_task!r}")
                 if live and not re.search(r"^live-child: ", started.stdout, re.M):
                     raise ValueError("No proof of a live-compiled child entry")
             else:
                 subprocess.run([java, "-Xverify:all", "-cp", out, main, *args], check=True, timeout=45)
-        if compiler_tables:
+        if compiler_init:
+            print(f"Stopped before record {count+1} ({next_entry:#x}): {boundary[0]}() must install the internal classes and keywords.")
+        elif compiler_tables:
             print(f"Stopped before record {count+1} ({next_entry:#x}): {boundary[0]}() must install definitions in Adam's existing hash table.")
         elif task_init:
             mode = "native compiler only in the opt-in child test" if live else "no native fallback"
@@ -429,11 +450,14 @@ if __name__ == "__main__":
     parser.add_argument("--tables", action="store_true", help="extend the ordered heap run through compiled date/charset tables")
     parser.add_argument("--strings", action="store_true", help="bind the real static data and continue through the later scalar tables")
     parser.add_argument("--task-init", action="store_true", help="run the actual TaskInit boot record")
+    parser.add_argument("--compiler-init", action="store_true", help="run CmpLoadDefines and CmpFillTables in Adam and compare guest data against native")
     parser.add_argument("--compiler-tables", action="store_true", help="continue on the same live task through both fonts and the compiler metadata tables")
     parser.add_argument("--second-task", action="store_true", help="schedule a second real HolyC task after the boot TaskInit")
     parser.add_argument("--live-compiler", type=Path, nargs=2, metavar=("LIB", "BOOT"),
                         help="also compile a child entry with the opt-in native compiler inside this JVM process")
     args=parser.parse_args()
+    if args.compiler_init and not args.compiler_tables:
+        parser.error("--compiler-init needs --compiler-tables")
     if args.compiler_tables and not args.task_init:
         parser.error("--compiler-tables needs --task-init")
     if args.live_compiler and not args.second_task:
@@ -453,6 +477,6 @@ if __name__ == "__main__":
         else:
             heap_source = args.heap_source.resolve(strict=True) if args.heap_source else None
             run(args.run,args.jdk,args.managed,args.air_runtime.resolve(strict=True),
-                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler,args.compiler_tables)
+                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler,args.compiler_tables,args.compiler_init)
     except (OSError,ValueError,struct.error,subprocess.SubprocessError) as e:
         raise SystemExit(str(e))

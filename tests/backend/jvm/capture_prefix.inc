@@ -62,6 +62,30 @@ static void hcrt_jvm_emit_task_record(const char *path, unsigned long long rip,
 }
 
 
+/* Link the actual nullary short startup thunk, not a synthetic Java call. */
+static void hcrt_jvm_emit_boot_call(const char *path, unsigned long long rip,
+                                    const AirFunction *f, const char *name, const char *method) {
+  AirValue vals[2] = {{.op=AIR_NOP, .type=AIR_I64}, f->v[1]};
+  AirFunction linked = *f;
+  linked.v = vals; linked.vcap = linked.nv;
+  const AirJvmImport imp = {"aiwnios/runtime/HcrtCompilerStartup", method, "()J"};
+  const AirJvmBinding binding = {1,1};
+  const AirJvmMethod thunk = {.name="run", .function=&linked, .calls=&binding, .ncalls=1, .returns_void=1};
+  char cls[64], file[4096];
+  snprintf(cls, sizeof cls, "HcrtInit%llx", rip);
+  if (snprintf(file, sizeof file, "%s/%s.class", path, cls) >= (int)sizeof file) return;
+  AirMachineCode code = {0};
+  AirCompileError err = {0};
+  if (!air_compile_jvm_module_linked(cls, &thunk, 1, NULL, 0, NULL, 0, &imp, 1, 1, &code, &err)) return;
+  FILE *out = fopen(file, "wbx");
+  if (out) {
+    int ok = fwrite(code.bytes, 1, code.size, out) == code.size;
+    if (fclose(out) || !ok) remove(file);
+    else fprintf(stderr, "hcrt-jvm: boot-call %llx %s\n", rip, name);
+  } else fprintf(stderr, "hcrt-jvm: duplicate or unwritable boot call at %llx\n", rip);
+  free(code.bytes);
+}
+
 static int hcrt_rip_compare(const void *a, const void *b) {
   uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
   return (x > y) - (x < y);
@@ -110,8 +134,16 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
       v[0].op == AIR_SHORT_ADDR && v[1].op == AIR_CALL && !v[1].aux &&
       (unsigned)v[0].aux < (unsigned)al->ndata) {
     const DataItem *d = al->data + v[0].aux;
-    if (d->kind == DK_SHORT && d->misc)
-      fprintf(stderr, "hcrt-jvm: unresolved-startup-call %llx %s\n", rip, CL_RelocName(d->misc));
+    if (d->kind == DK_SHORT && d->misc) {
+      const char *name = CL_RelocName(d->misc);
+      const char *method = !strcmp(name, "CmpLoadDefines") ? "loadDefines" :
+                           !strcmp(name, "CmpFillTables") ? "fillTables" : NULL;
+      if (method && getenv("AIWN_HCRT_COMPILER_RECORDS") && !v[0].imm && !v[1].a &&
+          !f->calls[0].is_vararg && !f->calls[0].has_vargc_val && !f->calls[0].vargc_imm &&
+          !f->calls[0].ret_f64 && !f->ncall_args && f->calls[0].short_data_idx==v[0].aux)
+        hcrt_jvm_emit_boot_call(path, rip, f, name, method);
+      else fprintf(stderr, "hcrt-jvm: unresolved-startup-call %llx %s\n", rip, name);
+    }
     return;
   }
   enum { MAX_VALUES = 64 };

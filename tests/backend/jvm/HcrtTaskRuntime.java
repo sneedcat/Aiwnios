@@ -25,6 +25,7 @@ public final class HcrtTaskRuntime implements AutoCloseable {
     private DataHeap.TaskBinding binding;
     private ChildBootstrap initializingChild;
     private int calls;
+    private long adamData;
 
     private HcrtTaskRuntime(long task, long counts, Class<?> guest) throws Throwable {
         if (task == 0 || counts == 0 || TaskContext.load(0, 0xf0) != task)
@@ -93,7 +94,10 @@ public final class HcrtTaskRuntime implements AutoCloseable {
             return result;
         }
         long result = scope.heaps.heapCtrlInit(control, task, kind);
-        if (kind == 0) scope.binding = scope.data.bindTask(task, result);
+        if (kind == 0) {
+            scope.binding = scope.data.bindTask(task, result);
+            scope.adamData = result;
+        }
         return result;
     }
 
@@ -163,6 +167,10 @@ public final class HcrtTaskRuntime implements AutoCloseable {
             throw t;
         } finally { initializingChild = null; }
     }
+
+    public DataHeap.Scope enterAdamHeap() { return data.enter(adamData); }
+
+    public GuestStrings stringScope() { return strings; }
 
     Class<?> guest() { return guest; }
     long bootTask() { return task; }

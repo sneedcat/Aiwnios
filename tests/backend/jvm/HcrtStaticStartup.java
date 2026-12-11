@@ -1,4 +1,5 @@
 import aiwnios.runtime.HcrtTaskRuntime;
+import aiwnios.runtime.HcrtCompilerStartup;
 import aiwnios.runtime.HcrtSecondScheduler;
 import air.runtime.NativeCalls;
 import air.runtime.NativeMemory;
@@ -51,15 +52,21 @@ class HcrtStaticStartup {
                     if (TaskContext.load(0, FS) != task || NativeMemory.load(adam+8, 8) != task)
                         throw new AssertionError("TaskInit did not preserve the boot task binding");
                     rest.run();
-                    if (secondTask) {
-                        long nonce = System.nanoTime() & 0x7fff_ffffL;
-                        MethodHandle live = null;
-                        if (liveLib != null) {
-                            Class<?> liveCompiler = Class.forName("HcrtLiveCompiler");
-                            live = (MethodHandle) liveCompiler.getMethod("compile", String.class,
-                                    String.class, long.class).invoke(null, liveLib, liveBoot, nonce);
+                    String compiler = System.getProperty("hcrt.compilerRecords");
+                    try (var adamHeap = compiler == null ? null : runtime.enterAdamHeap();
+                         var startup = compiler == null ? null : new HcrtCompilerStartup(
+                            Class.forName("HcrtCompiledDefines"), task, runtime.stringScope())) {
+                        if (startup != null) startup.verify(compiler.split(","));
+                        if (secondTask) {
+                            long nonce = System.nanoTime() & 0x7fff_ffffL;
+                            MethodHandle live = null;
+                            if (liveLib != null) {
+                                Class<?> liveCompiler = Class.forName("HcrtLiveCompiler");
+                                live = (MethodHandle) liveCompiler.getMethod("compile", String.class,
+                                        String.class, long.class).invoke(null, liveLib, liveBoot, nonce);
+                            }
+                            HcrtSecondScheduler.verify(runtime, live, nonce);
                         }
-                        HcrtSecondScheduler.verify(runtime, live, nonce);
                     }
                 }
             } else rest.run();
@@ -83,6 +90,6 @@ class HcrtStaticStartup {
                     HcrtLiteralStartup.runTables(manifest, data::blob, rest ->
                         setTask(data, bootCell, args[15], args[16], counts, taskRecord, secondTask, liveLib, liveBoot, rest)));
         }
-        HcrtLiteralStartup.report(manifest, taskRecord == null ? 2 : 3);
+        HcrtLiteralStartup.report(manifest, (taskRecord == null ? 2 : 3) + (System.getProperty("hcrt.compilerRecords") == null ? 0 : 2));
     }
 }

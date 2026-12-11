@@ -1,6 +1,6 @@
 # Probe real HCRT startup statements on the JVM
 
-This developer test can run the first **3,169 ordered IET_MAIN records** from
+This developer test can run the first **3,171 ordered IET_MAIN records** from
 the x64 HCRT, with shorter modes for the earlier milestones. It is not
 a JVM boot of Aiwnios. Native Aiwnios performs the two
 self-hosted HolyC compilations; a separate JVM runs the resulting startup
@@ -273,3 +273,23 @@ On x64 with JDK 27 the 3,169-record run also matches the native second-task
 result. It stops before the original short call to `CmpLoadDefines()` in
 record 3,170. That call must install real definitions in Adam's live hash
 table using `DefineLstLoad`; it is not another static table write.
+
+## Execute the first compiler initialization calls
+
+Add `--compiler-init` to the `--compiler-tables` run. The two original
+nullary call thunks after the data tables now invoke the generated HolyC
+`CmpLoadDefines` and `CmpFillTables` while Adam is current, with his data
+heap set as the default. `DefineLstLoad`, hashing, and bucket insertion
+are unchanged HolyC bodies. Fifteen definition names are looked up in
+Adam's live hash table; their string bytes and sub-index contents, and
+all 1,180 U32 entries in the four operator/token maps, match native startup.
+
+The explicit Java bootstrap imports provide a bounded copy from registered
+static blobs into heap storage, source-location lookup and the unpadded
+hex formatting used by `MStrPrint("AD:0x%X",Caller(1))`. The latter
+receives a copied Java `long[]`, never a pointer into an expired frame.
+The debugger source links resolve to the genuine generating class, method
+and bytecode site; these virtual addresses are not native return PCs.
+This is not a full portable MStrPrint, native stack unwinder, or HolyC REPL.
+The next record, 3,172, calls `CMiscInit` to create the compiler's internal
+classes and keyword hash entries.

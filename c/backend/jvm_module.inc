@@ -253,10 +253,12 @@ static char air_jvm_import_abi(int64_t raw, int unsafe_memory) {
 // an ignored integer result, and requires --unsafe for native pointer types.
 static int air_jvm_import_signature(const HcCHashFun *fun, const char *descriptor,
                                     int unsafe_memory) {
-  if (fun->base.flags & 0x7f00) return 0; // same fixed HolyC ABI as module methods
+  int variadic = !!(fun->base.flags & (1U<<14)); // Ff_DOT_DOT_DOT
+  if (fun->base.flags & 0x3f00 || (variadic && !unsafe_memory)) return 0;
   unsigned argc = fun->arg_cnt;
-  if (argc > 127 || strlen(descriptor) != (size_t)argc + 3 ||
-      descriptor[0] != '(' || descriptor[argc+1] != ')') return 0;
+  size_t end = argc + 1 + (variadic ? 2 : 0);
+  if (argc > 127 || strlen(descriptor) != end + 2 || descriptor[0] != '(' ||
+      descriptor[end] != ')' || (variadic && strncmp(descriptor+argc+1, "[J", 2))) return 0;
   const HcCMemberLst *member = fun->base.member_lst_and_root;
   for (unsigned i = 0; i < argc; ++i, member = member->next) {
     if (!member) return 0;
@@ -266,7 +268,7 @@ static int air_jvm_import_signature(const HcCHashFun *fun, const char *descripto
     if (!type || type == 'V' || type != descriptor[i+1]) return 0;
   }
   char ret = air_jvm_import_abi(air_jvm_holyc_raw(fun->return_class), unsafe_memory);
-  return ret && ret == descriptor[argc+2];
+  return ret && ret == descriptor[end+1];
 }
 
 typedef struct {

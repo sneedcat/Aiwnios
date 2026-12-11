@@ -37,7 +37,7 @@ The test submits each command after the running JVM has printed the
 actual guest prompt. It also checks 11 statements against a native
 `ExePutS2` oracle and stresses 256 recovery cycles in one JVM. Native
 Aiwnios is used only for the offline cross-export and comparison; the
-packaged session runs with no native compiler or Wasm runtime.
+packaged session runs entirely in the JVM, without a native compiler.
 
 This is still the signed-word compiler profile. It does not expose
 persistent interactive definitions, arbitrary HCRT calls, DolDoc

@@ -28,9 +28,12 @@ buffer access, named display imports, a framebuffer snapshot, and
 managed keyboard dispatch. The existing ordered boot, display and
 live-compiler probes remain independent cross-checks.
 
-This API does not yet replace the complete HCRT boot platform. In
-particular, launching the real `KMain` and shell requires wiring the
-remaining platform imports and the initial task/program entry.
+The [JVM boot image](HCRT_JVM_STARTUP_PROBE.md) invokes the original
+`KMain` and can launch a focused HolyC terminal task from its Java window.
+The [interactive profile](HOLYC_JVM_PROMPT.md) handles successive signed-word
+commands and recovers from parser errors. It is not the original full
+graphical environment; the [live module compiler](HOLYC_JVM_LIVE_COMPILER.md)
+has a separate set of supported types and imports.
 
 ## Virtual boot disk
 

@@ -1,9 +1,7 @@
 # Java host I/O for Aiwnios's JVM backend
 
-The browser target provides an Aiwnios drive directory and a persistent
-Emscripten `/persist` mount, a console, and clocks. The JVM backend can
-provide the same guest-facing services directly in Java, without
-Emscripten, a Wasm engine or native compiler callbacks.
+The JVM backend implements drives, a console, and clocks directly in Java.
+It does not use native compiler callbacks.
 
 `GuestHostIO` supplies the imports behind `VFsSetPwd`, `VFsSetDrv`,
 `VFsExists`, `VFsIsDir`, `VFsFSize`, `VFsFRead`, `VFsFWrite`,

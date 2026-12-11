@@ -50,8 +50,7 @@ public final class HcrtMouse implements AutoCloseable {
     }
 
     public static void pause() {
-        // AiwnWasmPause's portable fence, with the JVM's own spin hint.
-        // The JVM event loop doesn't proxy Emscripten syscalls.
+        // Publish memory effects before the JVM spin hint.
         java.lang.invoke.VarHandle.fullFence();
         Thread.onSpinWait();
     }

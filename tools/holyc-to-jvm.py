@@ -102,7 +102,7 @@ def main():
         # rather than Python's host; KernelA.HH uses it for ABI layouts and
         # to declare Fs/Gs as intrinsics instead of external native calls.
         targets = ("TARGET_X86", "TARGET_AARCH64", "TARGET_AARCH64_APPLE",
-                   "TARGET_RISCV", "TARGET_WASM")
+                   "TARGET_RISCV")
         target_text = "".join(f'#ifdef {t}\n"#define {t} 1\\n"\n#endif\n' for t in targets)
         (work / "Module.HC").write_text(
             '#include "JvmTarget.HH"\n#include "Src/KernelA.HH"\n#include "Input.HC"\n')

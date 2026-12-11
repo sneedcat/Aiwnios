@@ -1,7 +1,6 @@
 # The Java platform for Aiwnios
 
-The JVM counterpart of the Wasm host is a Java runtime instance, not a
-Wasm target or an interpreter. `GuestEnvironment` owns the drive and
+`GuestEnvironment` owns the drive and
 console services, one indexed 640 × 480 display and input queue, and the
 typed `ProgramLinker` namespace. The embedding scheduler owns the guest
 heap and enters an environment scope around calls on each HolyC task.

@@ -36,20 +36,16 @@ invocation by name. No guest compilation heap stays open during calls.
 
 ## Managed late linking
 
-As with the Wasm path, publication happens after code emission and successful
-VM definition: the JVM resolves the generated Java methods, registers them
+Publication happens after code emission and successful JVM class definition: the JVM resolves the generated Java methods, registers them
 as opaque managed call handles, and only then exposes those handles. No
 handle is a data address. The managed task oracle compiles on one real
 cooperative task, yields, invokes the new module using registered handles
 from its peer task, resumes with the previous `Fs`, `Gs`, and heap state,
 and verifies that closing the link revokes the handles.
 
-The Wasm reference starts at `Src/AIWNIOS_CodeGen.HC` and
-`c/backend/block_lower.inc:air_try_wasm`. The latter runs shared C
-`air_lower_full`, resolves relocations, then late-links into the browser's
-Wasm table. JVM equivalents are managed CIR-to-AIR lowering, class
-definition, and AIR's existing managed-call registry. No Wasm interpreter,
-JS runtime, fake executable address, or native compiler bridge is involved.
+The JVM path uses managed CIR-to-AIR lowering, class definition, and
+AIR’s managed-call registry. It needs no native compiler bridge or
+executable guest addresses.
 
 ## Limits
 

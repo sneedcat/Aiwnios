@@ -14,7 +14,7 @@ SDL_EVENTS = (
 
 
 def sdl_reference(root):
-    # Execute the exact SDL callback used for Wasm, feeding controlled SDL
+    # Execute the native SDL callback with controlled SDL
     # events offline. No C helper/library is packaged into the Java image.
     windows = (ROOT/"c/windows.c").read_text()
     start = windows.index("static int SDLCALL MSCallback(")
@@ -51,7 +51,7 @@ int main(void) {
     log = subprocess.check_output([exe], text=True, timeout=10)
     outputs = [tuple(map(int,row.split())) for row in log.splitlines()]
     if len(outputs) != len(SDL_EVENTS) or any(len(row)!=4 for row in outputs):
-        raise ValueError(f"Wasm SDL reference incomplete: {log}")
+        raise ValueError(f"Native SDL reference incomplete: {log}")
     return outputs
 
 
@@ -63,8 +63,8 @@ def prepare(binary, root, out, env):
         decls, body("Mouse.HC", b"U0 GridInit(", b"U0 MsHardHndlr("),
         body("Mouse.HC", b"U0 MsHardSet(", b"U0 KbdMsRst("),
         body("Mouse.HC", b"U0 MsInit2(", b"I64 ms_mtx="),
-        # Use the same portable spin hint that TARGET_WASM gives this body.
-        b"#define PAUSE AiwnWasmPause;\n",
+        # Bind the pause operation to the Java host.
+        b"extern U0 JvmMouseSpinWait();\n#define PAUSE JvmMouseSpinWait;\n",
         body("Mouse.HC", b"U0 HMSSet4(", b"SetMSCallback(&HMSSet4);"),
         body("KDataTypes.HC", b"CFifoU8 *FifoU8New(", b"U0 FifoU8Del("),
         body("KMath.HC", b"I64 ClampI64(", b"I64 SqrI64(").split(b"\n}\n",1)[0]+b"\n}\n",
@@ -74,7 +74,7 @@ def prepare(binary, root, out, env):
         checks]))
     methods = ("GridInit,MsUpdate,MsSet,MsInit,MsHardSpeedSet,MsHardSetPre,MsHardSetPost,"
                "MsHardSet,MsInit2,HMSSet4,FifoU8New,ClampI64,SqrI64,Trunc,LBEqu,MouseSize,MouseText,MouseRead")
-    imports = {"AiwnWasmPause":f"{HOST}.pause:()V", "MAlloc":"aiwnios/runtime/DataHeap.malloc:(JJ)J",
+    imports = {"JvmMouseSpinWait":f"{HOST}.pause:()V", "MAlloc":"aiwnios/runtime/DataHeap.malloc:(JJ)J",
                "MemSet":f"{HOST}.memSet:(JJJ)J", "MemCpy":f"{HOST}.memCpy:(JJJ)J"}
     data = {"text":"aiwnios/runtime/HcrtTaskRuntime.text:()J",
             "cnts":"aiwnios/runtime/HcrtKeyboard.counts:()J",

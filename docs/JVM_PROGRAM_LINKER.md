@@ -1,13 +1,12 @@
 # Java runtime program linker
 
-`ProgramLinker` is the JVM equivalent of the program-symbol and late-link
-environment provided by Aiwnios's Wasm host. It deals in Java method handles
-and owned Java memory, never in Wasm binaries or native executable pointers.
+`ProgramLinker` publishes and resolves program symbols on the JVM. It uses
+Java method handles and owned Java memory, never native executable pointers.
 
-| Wasm/native mechanism | Java runtime equivalent |
+| Guest operation | Java runtime implementation |
 |---|---|
-| Instantiate the new module before publication (`Module.aiwnLateLink`) | AIR defines and verifies the JVM class; publish its verified Java exports into a per-runtime `ProgramLinker`. |
-| Place code in the callable table and return an index | Allocate an opaque AIR managed-call token for each exact (J, F, D) descriptor using the existing registry. |
+| Instantiate the new module before publication | AIR defines and verifies the JVM class; publish its verified Java exports into a per-runtime `ProgramLinker`. |
+| Make generated code callable | Allocate an opaque AIR managed-call token for each exact (J, F, D) descriptor using the existing registry. |
 | Resolve HCRT named imports (`LoadOneImport`, `SysSymImportsResolve2`) | Validate required typed imports transactionally; retain deferred typed slots until a compatible export is published. |
 | Heap storage exports | Export a live guest `MemorySegment`, check minimum extent and request writes explicitly. |
 | Published entries used by scheduled tasks | Resolve under the namespace lock; invoke acquired targets outside that lock, so a guest call can re-enter the runtime. |
@@ -39,8 +38,8 @@ java -Xverify:all --illegal-native-access=deny -cp /tmp/aiwn-linker-classes \
   aiwnios.runtime.ProgramLinkerOracle
 ```
 
-This does not replace the guest's complete system-symbol hash table,
-load a Wasm-target snapshot, or add arbitrary external-symbol syntax to
+This does not replace the guest's complete system-symbol hash table or add
+arbitrary external-symbol syntax to
 the bounded live HolyC compiler. The runtime can bind typed platform or
 application exports explicitly; the original frontend still needs a
 general JVM linker hook for external imports throughout full HCRT.

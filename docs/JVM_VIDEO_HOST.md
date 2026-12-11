@@ -1,8 +1,7 @@
 # Java display and input host
 
-`aiwnios.runtime.GuestDisplay` is the JVM platform implementation of the
-browser/Wasm indexed video and input contract, without loading its SDL
-library, native Aiwnios, or Wasm. It presents a fixed 640×480 PAL8 screen,
+`aiwnios.runtime.GuestDisplay` implements indexed video and input in Java.
+It presents a fixed 640×480 PAL8 screen,
 producing RGB Java snapshots. `GuestWindow` is an optional Swing frontend
 for those same frames and events. A headless embedding needs no window;
 it can inspect a `BufferedImage` and post raw HolyC key codes and mouse events.
@@ -24,7 +23,7 @@ responsibility; the display host does not change Fs or Gs.
 | `SetMSCallback` | `setMouseCallback:(J)V` |
 | `AIWNIOS_SetCaptureMouse` | `setCaptureMouse:(J)V` |
 
-`UpdateScreen` is synchronous like the Emscripten path. It reads only the
+`UpdateScreen` is synchronous. It reads only the
 requested rows and width through the supplied stride; the input buffer
 must be wholly within a live guest allocation or registered static native
 segment. It copies into Java-owned storage before returning. Like SDL,
@@ -34,7 +33,7 @@ indices use the low four bits after setting a color. Invalid stride does
 not publish a frame. A freed/unregistered/revoked address is rejected
 instead of going through an unrestricted raw read.
 
-Input uses the shared Wasm/SDL scancode and modifier contract and its mouse
+Input uses the HolyC scancode and modifier contract and its mouse
 viewport, wheel, button and relative-motion rules. Event producers can run
 on the GUI/host thread; call `drainInput(budget)` inside an active display
 and heap scope on the guest event pump. Callback handles are managed-only

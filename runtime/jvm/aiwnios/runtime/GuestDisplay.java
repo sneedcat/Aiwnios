@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * JVM equivalent of the browser/Wasm 640x480 indexed SDL surface and event
+ * Java host for the 640x480 indexed display and event
  * handoff. The guest thread presents frames and drains input. Host UI threads
  * can take RGB snapshots and post events, but never execute guest code.
  */
@@ -116,7 +116,7 @@ public final class GuestDisplay implements AutoCloseable {
         Arrays.fill(rgb,palette[0]);
     }
 
-    /** HolyC UpdateScreen: synchronous snapshot like Emscripten _UpdateScreen. */
+    /** HolyC UpdateScreen: synchronous guest framebuffer snapshot. */
     public static void updateScreen(long address,long width,long height,long pitch) {
         current().update(address,width,height,pitch);
     }
@@ -177,7 +177,7 @@ public final class GuestDisplay implements AutoCloseable {
     /** Post a raw HolyC key event, e.g. from a headless terminal client. */
     public synchronized boolean postKey(long character,long scan) { return queue(true,new long[]{character,scan}); }
 
-    /** Encode an SDL-style physical PC scan code with the Wasm host's flags. */
+    /** Encode a physical PC scan code using the HolyC keyboard flags. */
     public static long scanCode(int scan,boolean down,boolean shift,boolean ctrl,boolean alt,boolean caps,boolean num) {
         if (scan < 0 || scan > 255) throw new IllegalArgumentException("Not a PC scan code");
         return scan | (down?0:KEY_UP) | (shift?SHIFT:NO_SHIFT) | (ctrl?CTRL:0)

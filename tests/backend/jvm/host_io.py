@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify Wasm-style host I/O against actual HolyC code emitted to the JVM."""
+"""Verify the Java host I/O against actual HolyC code emitted to the JVM."""
 import argparse
 import os
 from pathlib import Path

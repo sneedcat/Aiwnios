@@ -364,7 +364,7 @@ later task message pump or a HolyC shell. `KbdInit` normally runs inside
 Record 3,939 is still pending: `SetMSCallback(&HMSSet4)` needs an original
 guest mouse handler and its managed input/state.
 
-## Original mouse callback with the Wasm host event rules
+## Original mouse callback with native SDL event rules
 
 Add `--mouse` to the `--keyboard` run. Record 3,939 registers the original
 generated HolyC `HMSSet4` through the same managed function-handle contract.
@@ -372,13 +372,12 @@ The next four records initialize the profiler's pointer, CPU, buffer
 cursor and active flag. The JVM stops before record 3,944, the first
 entry of x86-only opcode metadata in this x64-derived image.
 
-The Java host ports the browser/Wasm SDL `MSCallback` logic in
+The Java host implements the SDL `MSCallback` contract in
 `c/windows.c`: left/right button bits, inverted cumulative wheel values,
 viewport clamping and scaling to 640×480, and relative motion from the
 center. The offline oracle compiles and executes the original C callback
 with the same eight event structures, then feeds its arguments into the
 original native HolyC handler. All 32 translated values and 136 checked
-guest state values match JVM. The JVM handler uses the existing Wasm
-`PAUSE` import convention with a Java full fence and spin hint, not native
-inline assembly. The real `MsInit2` and `MsInit` run for the isolated input
+guest state values match JVM. The JVM handler uses a Java full fence and
+spin hint instead of native inline assembly. The real `MsInit2` and `MsInit` run for the isolated input
 fixture; neither is counted as part of the ordered prefix.

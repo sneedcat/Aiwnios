@@ -19,7 +19,7 @@ def inventory(file, limit=len(PREFIX)+4):
     image = file.read_bytes()
     signature, _, pos, size = HDR.unpack_from(image)
     if signature != b"X86\0" or size != len(image) or not HDR.size <= pos < size:
-        raise ValueError("This probe needs a native x64 HCRT2.BIN (not a WASM image)")
+        raise ValueError("This probe needs a native x64 HCRT2.BIN")
     end_code = pos - HDR.size
     mains, exports, relocs, last_name = [], [], [], None
     counts = Counter()
@@ -464,7 +464,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                 if mouse:
                     observed = re.findall(r"^boot-mouse(?:-sdl)? [^\r\n]+$", started.stdout, re.M)
                     if observed != native_mouse:
-                        raise ValueError(f"Native/Wasm SDL and JVM mouse mismatch: {native_mouse!r} != {observed!r}")
+                        raise ValueError(f"Native SDL and JVM mouse mismatch: {native_mouse!r} != {observed!r}")
                 if second_task and sorted(jvm_task) != sorted(native_task):
                     raise ValueError(f"Native/JVM child task mismatch: {native_task!r} != {jvm_task!r}")
                 if live and not re.search(r"^live-child: ", started.stdout, re.M):
@@ -523,7 +523,7 @@ if __name__ == "__main__":
     parser.add_argument("--second-task", action="store_true", help="schedule a second real HolyC task after the boot TaskInit")
     parser.add_argument("--live-compiler", type=Path, nargs=2, metavar=("LIB", "BOOT"),
                         help="also compile a child entry with the opt-in native compiler inside this JVM process")
-    parser.add_argument("--mouse", action="store_true", help="bind the original HMSSet4 callback and validate Wasm SDL event translation")
+    parser.add_argument("--mouse", action="store_true", help="bind the original HMSSet4 callback and validate native SDL event translation")
     parser.add_argument("--keyboard", action="store_true", help="bind the original KBCb guest callback and verify live guest FIFO input")
     parser.add_argument("--bundle", type=Path, help="write the verified JVM-only boot to a new executable .jar")
     args=parser.parse_args()

@@ -28,7 +28,7 @@ import java.util.Objects;
 import java.util.function.LongSupplier;
 
 /**
- * JVM host bindings for Aiwnios's Wasm-style filesystem, terminal and clocks.
+ * JVM host bindings for Aiwnios's filesystem, terminal and clocks.
  * Mounts are explicit trusted host directories. Guest strings and I/O buffers
  * must be in a live guest allocation or frame, or a registered immutable module.
  */
@@ -121,7 +121,7 @@ public final class GuestHostIO implements AutoCloseable {
 
     /**
      * Mount bundled source media read-only, and a separate writable host directory
-     * for the drive that corresponds to Wasm's persistent /persist mount.
+     * for the persistent guest drive.
      */
     public synchronized void mount(char name, Path root, boolean writable) throws IOException {
         checkOpen();

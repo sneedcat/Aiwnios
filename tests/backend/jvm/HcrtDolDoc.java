@@ -84,6 +84,7 @@ public final class HcrtDolDoc implements AutoCloseable {
                         if(style==0) throw new AssertionError("Guest styled layout failed");
                         System.out.printf("boot-doldoc-style %016X%n",style);
                     } finally {free(b); free(a);}
+                    System.out.printf("boot-doldoc-controls %d%n",doc.guest.getMethod("GameDocCheck",long.class).invoke(null,1L));
                 } finally { ACTIVE.remove(); }
             }
         } finally {

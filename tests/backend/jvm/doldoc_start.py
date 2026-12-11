@@ -167,6 +167,16 @@ def export(binary, root, out, env, markup=False):
                               b"  if (!(doc->flags & DOCF_NO_CURSOR) ||")
     else:
         extra=b""
+    controls=body("DocRecalcLib.HC",b"public U0 DocBottom(",b"public Bool DocHighlightCursor(")
+    # This API is a document clear command even in the shell's plain-text view.
+    # Insert the same real DOCT_CLEAR entry rather than interpreting a format
+    # string in plaintext or deleting the Java view's text independently.
+    old=b'  if (clear_holds)\n    DocPrint(doc,"$$CL+H$$");\n  else\n    DocPrint(doc,"$$CL$$");'
+    if old not in controls: raise ValueError("HolyC DocClear command changed")
+    controls=controls.replace(old,b"""  CDocEntry *command=DocEntryNewBase(doc,DOCT_CLEAR);
+  if (clear_holds)
+    command->de_flags|=DOCEF_HOLD;
+  DocInsEntry(doc,command);""")
     code.write_bytes(b"\n".join([
         b"extern CBlkDevGlbls blkdev; extern I64 __GetTicks();\n",
         doc_globs,gr_globs,bmp,b"extern I64 JvmDocMin(I64,I64);",graphics_text,
@@ -187,7 +197,8 @@ def export(binary, root, out, env, markup=False):
         body("DocDblBuf.HC",b"public CDoc *DocPut(",b"public CDoc *DocDisplay("),
         body("DocForm.HC",b"U0 DocFormFwd(",b"U0 DocDataFmt("),
         body("DocRecalcLib.HC",b"public U0 DocTop(",b"public U0 DocCenter("),
-        body("DocRecalcLib.HC",b"I64 DocCharDist(",b"U0 DocDelToNum("),
+        body("DocRecalcLib.HC",b"I64 DocCharDist(",b"U0 DocBorderLstDraw("),
+        controls,Path(__file__).with_name("GameDocCheck.HC").read_bytes(),
         DOCS.read_bytes(),STYLE.read_bytes(),extra,
         b"extern Bool JvmShellOpen(); extern U8 *JvmShellNewline();",
         body("DocGet.HC",b"public U8 *DocScanLine(",b"U8 *DocGetStr2("),
@@ -197,7 +208,7 @@ def export(binary, root, out, env, markup=False):
         "QueIns","QueInsRev","QueRem","QueInit","LBEqu","DocLock","DocUnlock","IsEditableText",
         "DocEntryNewBase","DocEntryNewTag","DocEntryDel","DocUndoDel","DocRemSoftNewLines","DocInsEntry",
         "DocRst","DocDel","DocNew","DocPutS","DocWrite","DocSave","DocPut","DocFormFwd","DocFormBwd",
-        "DocTop","DocCharDist","EdLeftClickLink","DocRecalc","JvmDocRecalcItem","JvmDocRecalcTail","DocWordWrapDel","DocRecalcXY","DocSplitTag","DocWordWrapAdd","DocTmpAttr",
+        "DocTop","DocCharDist","DocBottom","DocClear","DocCursor","DocDelToEntry","DocDelToNum","GameDocCheck","EdLeftClickLink","DocRecalc","JvmDocRecalcItem","JvmDocRecalcTail","DocWordWrapDel","DocRecalcXY","DocSplitTag","DocWordWrapAdd","DocTmpAttr",
         "JvmDocLayout","JvmDocExercise","JvmDocBitmaps","JvmDocDefaults","StrUtil","BreakLock",
         "DocPutKey","ChkDollarBufSize","EdCharIns","EdCharDel","DocCaptureUndo","JvmDocEntryNewChar",
         "JvmDocAttach","JvmDocDetach","JvmDocPaint","JvmDocMessage","TextLenAttr","TextLenAttrStr","JvmDocStyleGeometry",
@@ -233,8 +244,8 @@ def export(binary, root, out, env, markup=False):
     unbound = {
         "DocEntryRun":(4,"J"),"DocDataScan":(2,"V"),"DocBinDel":(2,"V"),"DocBinsValidate":(1,"V"),"PrsDollarCmd":(2,"J"),
         "DocForm":(5,"J"),"Doc2PlainText":(2,"J"),"DocBorderLstDraw":(1,"V"),
-        "DocDataFmt":(3,"V"),"DocDelToEntry":(3,"V"),
-        "MusicSettingsRst":(0,"V"),"DocDelToNum":(2,"V"),"DocHighlight":(4,"J"),"FilesFindMatch":(3,"J"),"Sprite3":(6,"V"),
+        "DocDataFmt":(3,"V"),
+        "MusicSettingsRst":(0,"V"),"DocHighlight":(4,"J"),"FilesFindMatch":(3,"J"),"Sprite3":(6,"V"),
         "DCDepthBufAlloc":(1,"J"),"SpriteTypeMask":(1,"J"), "DocBinFindNum":(2,"J"),
     }
     imports.update({name:f"{HOST}.unsupported{arity}{result}:({'J'*arity}){result}"
@@ -285,7 +296,9 @@ def export(binary, root, out, env, markup=False):
 
 def reference(binary,root,env):
     script=root/"DolDocNativeOracle.HC"
-    script.write_bytes(STYLE.read_bytes()+Path(__file__).with_name(script.name).read_bytes())
+    script.write_bytes(STYLE.read_bytes()+Path(__file__).with_name("GameDocCheck.HC").read_bytes()+
+                       Path(__file__).with_name(script.name).read_bytes().replace(b"ExitAiwnios(0);",
+                           b'"Native DolDoc controls %d\\n",GameDocCheck;\nExitAiwnios(0);'))
     run=subprocess.run([binary,"-F","-dc",script.name],cwd=root,env=env,capture_output=True,
                        encoding="utf-8",check=True,timeout=60)
     if "Native DolDoc writes 2" not in run.stdout.splitlines():
@@ -303,6 +316,10 @@ def reference(binary,root,env):
     if len(style)!=1 or style[0]=="0000000000000000":
         raise ValueError(f"Native styled layout was not verified: {run.stdout[-2000:]}")
     checked.append(f"boot-doldoc-style {style[0]}")
+    controls=re.findall(r"^Native DolDoc controls (\d+)$",run.stdout,re.M)
+    if controls!=["15"]:
+        raise ValueError(f"Native DolDoc cursor and clear parity fixture failed: {controls!r}")
+    checked.append(f"boot-doldoc-controls {controls[0]}")
     return checked
 
 

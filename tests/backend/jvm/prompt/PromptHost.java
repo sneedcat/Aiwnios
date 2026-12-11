@@ -272,6 +272,17 @@ public final class PromptHost {
         long runnable=(long)method(Class.forName("HcrtCompiledTask"),"Layout",long.class,1).invokeExact(22L);
         registerPlatform(s,"Spawn",spawn,task,word,List.of(opaque,opaque,opaque,integer,task,integer,integer),
                          java.util.Collections.nCopies(7,word),Map.of(1,0L,2,0L,3,-1L,4,0L,5,0L,6,runnable));
+        Class<?> doc;
+        try {doc=Class.forName("HcrtCompiledDolDoc",false,s.guest.getClassLoader());}
+        catch(ClassNotFoundException noDolDoc) {return;}
+        var document=new Parameter(pointer,"CDoc",1);
+        var boolType=new Parameter(bool,null,0);
+        var cursor=lookup.findStatic(doc,"DocCursor",MethodType.methodType(long.class,long.class,long.class));
+        registerPlatform(s,"DocCursor",cursor,boolType,word,List.of(boolType,document),
+            settingsCarriers,settingsDefaults);
+        var clear=lookup.findStatic(doc,"DocClear",MethodType.methodType(void.class,long.class,long.class));
+        registerPlatform(s,"DocClear",MethodHandles.filterReturnValue(clear,MethodHandles.constant(long.class,0L)),
+            new Parameter(voidType,null,0),word,List.of(document,boolType),settingsCarriers,settingsDefaults);
     }
 
     private static void runApplication(ProgramLinker linker,long token,long argument) {

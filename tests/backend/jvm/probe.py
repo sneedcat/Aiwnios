@@ -516,7 +516,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                     rendered = re.findall(r"^boot-graphics(?:-frame|-jobs|-menu|-circle|-random|-settings)? [^\r\n]+$",started.stdout,re.M)
                     if rendered != native_frames:
                         raise ValueError(f"Native/JVM graphics mismatch:\n{native_frames!r} != {rendered!r}")
-                if doldoc and re.findall(r"^boot-doldoc-(?:write|key|style) [^\r\n]+$",started.stdout,re.M)!=native_doc:
+                if doldoc and re.findall(r"^boot-doldoc-(?:write|key|style|controls) [^\r\n]+$",started.stdout,re.M)!=native_doc:
                     raise ValueError("Native/JVM plain DolDoc write mismatch")
                 if welcome and re.findall(r"^boot-doldoc-open [^\r\n]+$",started.stdout,re.M)!=[native_welcome]:
                     raise ValueError(f"Native/JVM Start.DD mismatch: {native_welcome}")

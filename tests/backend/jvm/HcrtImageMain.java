@@ -16,12 +16,16 @@ public final class HcrtImageMain {
         boolean prompt = args.length == 1 && args[0].equals("--prompt");
         boolean desktop = args.length == 1 && args[0].equals("--desktop");
         boolean terminalTest = args.length == 1 && args[0].equals("--terminal-test");
-        boolean graphicsWindow = args.length == 1 && args[0].equals("--guest-desktop");
+        boolean editor = args.length == 1 && args[0].equals("--guest-desktop-doldoc");
+        boolean graphicsWindow = editor || args.length == 1 && args[0].equals("--guest-desktop");
         if (args.length != 0 && !prompt && !desktop && !terminalTest && !graphicsWindow)
-            throw new IllegalArgumentException("Expected --prompt, --desktop, --terminal-test, or --guest-desktop");
+            throw new IllegalArgumentException("Expected --prompt, --desktop, --terminal-test, --guest-desktop, or --guest-desktop-doldoc");
         if (graphicsWindow && HcrtImageMain.class.getResource("/boot/graphics") == null)
             throw new IllegalArgumentException("This image has no compiled HolyC graphics");
+        if (editor && HcrtImageMain.class.getResource("/boot/doldoc")==null)
+            throw new IllegalArgumentException("This image has no compiled DolDoc");
         System.setProperty("hcrt.graphicsWindow",Boolean.toString(graphicsWindow));
+        System.setProperty("hcrt.graphicsDoc",Boolean.toString(editor));
         if ((desktop || terminalTest) && HcrtImageMain.class.getResource("/boot/terminal") == null)
             throw new IllegalArgumentException("This image has no desktop terminal");
         if (desktop || terminalTest) System.setProperty("hcrt.terminal",desktop?"desktop":"headless");

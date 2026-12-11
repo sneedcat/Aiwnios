@@ -102,6 +102,7 @@ I64 GraphicsDrainJobs(I64 *words) {
   I64 n=0, flags=0, code;
   while (code=ScanMsg(words,words+1)) {
     n++;
+    JvmGraphicsInput(code,words[0],words[1]);
     if (code==MSG_KEY_DOWN && words[0]=='x') flags|=1;
     if (code==MSG_KEY_UP && words[0]=='x') flags|=2;
     if (code==MSG_MS_MOVE && 100<=words[0]<=200 && 100<=words[1]<=200) flags|=4;

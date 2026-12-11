@@ -18,13 +18,14 @@ import java.util.HexFormat;
 public final class HcrtDolDoc implements AutoCloseable {
     private static final ThreadLocal<HcrtDolDoc> ACTIVE=new ThreadLocal<>();
     private static final ValueLayout.OfByte BYTE=ValueLayout.JAVA_BYTE;
-    private final Arena arena=Arena.ofConfined();
+    private final Arena arena=Arena.ofShared();
     private final Class<?> guest=Class.forName("HcrtCompiledDolDoc");
     private final DataHeap heap=DataHeap.currentOwner();
     private final MemorySegment state;
-    private final MemorySegment[] bitmaps=new MemorySegment[6];
+    private final MemorySegment[] bitmaps=new MemorySegment[7];
     private final long diskAddress;
     private final NativeCalls.Registration link;
+    private long completedWrites;
 
     private HcrtDolDoc(HcrtTaskRuntime task) throws Exception {
         diskAddress=task.blkdevSegment().address();
@@ -58,9 +59,11 @@ public final class HcrtDolDoc implements AutoCloseable {
                 if (ACTIVE.get()!=null) throw new IllegalStateException("Nested plain DolDoc probe");
                 ACTIVE.set(doc);
                 try {
-                    byte[] edited=doc.edit(destination);
-                    System.out.printf("boot-doldoc-write %d %s%n",edited.length,
-                                      HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(edited)));
+                    doc.initialize();
+                    byte[] edited=doc.edit(destination,"(EDIT)");
+                    System.out.printf("boot-doldoc-write %d %s%n",edited.length,digest(edited));
+                    edited=doc.edit(destination,"x");
+                    System.out.printf("boot-doldoc-key %d %s%n",edited.length,digest(edited));
                 } finally { ACTIVE.remove(); }
             }
         } finally {
@@ -71,15 +74,22 @@ public final class HcrtDolDoc implements AutoCloseable {
         }
     }
 
-    private byte[] edit(Path output) throws Exception {
+    private void initialize() throws Exception {
         guest.getMethod("JvmDocBitmaps").invoke(null);
         guest.getMethod("JvmDocDefaults").invoke(null);
-        long name=allocate("J:/save.txt"), a=allocate("alpha $$ literal\nbeta\tsecond\n"), b=allocate("(EDIT)");
+    }
+
+    private static String digest(byte[] data) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+    }
+
+    private byte[] edit(Path output,String keys) throws Exception {
+        long name=allocate("J:/save.txt"), a=allocate("alpha $$ literal\nbeta\tsecond\n"), b=allocate(keys);
         try {
             var exercise=guest.getMethod("JvmDocExercise",long.class,long.class,long.class);
             if ((long)exercise.invoke(null,name,a,b)!=1) throw new AssertionError("Original DocWrite did not write");
             byte[] written=Files.readAllBytes(output);
-            byte[] expected="al(EDIT)pha $$ literal\nbeta\tsecond\n".getBytes(StandardCharsets.US_ASCII);
+            byte[] expected=("al"+keys+"pha $$ literal\nbeta\tsecond\n").getBytes(StandardCharsets.US_ASCII);
             if (!Arrays.equals(written,expected)) throw new AssertionError("DocWrite disagreed with the inserted text: "+
                 new String(written,StandardCharsets.US_ASCII));
             return written;
@@ -91,6 +101,89 @@ public final class HcrtDolDoc implements AutoCloseable {
         if (address==0) throw new OutOfMemoryError("DolDoc test string");
         heap.allocation(address).setString(0,s);
         return address;
+    }
+
+    /** An actual guest plaintext editor bound to the scheduled foreground task. */
+    static final class EditorSession implements AutoCloseable {
+        private final Path directory=Files.createTempDirectory("aiwn-jvm-editor-");
+        private final java.util.ArrayDeque<AutoCloseable> scopes=new java.util.ArrayDeque<>();
+        private final HcrtDolDoc host;
+        private long document;
+        private boolean saved;
+
+        EditorSession(HcrtTaskRuntime task,HcrtCompilerStartup compiler,GuestEnvironment environment) throws Exception {
+            try {
+                scopes.push(environment.io().mountTemporary('J',directory,true));
+                host=new HcrtDolDoc(task);
+                scopes.push(host);
+                scopes.push(task.stringScope().registerModule(host.guest));
+                scopes.push(compiler.registerModuleBlobs(host.guest));
+                Files.writeString(directory.resolve("save.txt"),"old longer content\n".repeat(12));
+            } catch (Exception | Error failure) {
+                try { close(); } catch(Exception cleanup) { failure.addSuppressed(cleanup); }
+                throw failure;
+            }
+        }
+
+        AutoCloseable enter() {
+            if (ACTIVE.get()!=null) throw new IllegalStateException("Editor scope is already active");
+            ACTIVE.set(host);
+            return () -> {
+                if (ACTIVE.get()!=host) throw new IllegalStateException("Mismatched editor scope");
+                ACTIVE.remove();
+            };
+        }
+
+        boolean attached() {return document!=0;}
+
+        void attach() throws Exception {
+            host.initialize();
+            long name=host.allocate("J:/save.txt"), sample=host.allocate("alpha $$ literal\nbeta\tsecond\n");
+            try {
+                document=(long)host.guest.getMethod("JvmDocAttach",long.class,long.class).invoke(null,name,sample);
+                if (document==0) throw new IllegalStateException("Editor needs an unused guest document slot");
+            } finally {free(sample); free(name);}
+        }
+
+        void paint(long task) throws Exception {
+            if(document!=0) host.guest.getMethod("JvmDocPaint",long.class,long.class).invoke(null,task,document);
+        }
+
+        void deliver(long code,long key,long scan) throws Exception {
+            if (document==0) return;
+            long old=host.completedWrites;
+            host.guest.getMethod("JvmDocMessage",long.class,long.class,long.class,long.class)
+                .invoke(null,code,key,scan,document);
+            if (host.completedWrites!=old) saved=true;
+        }
+
+        void detach() throws Exception {
+            if (document!=0) {
+                host.guest.getMethod("JvmDocDetach",long.class).invoke(null,document);
+                document=0;
+            }
+        }
+
+        @Override public void close() throws Exception {
+            Exception failure=null;
+            while (!scopes.isEmpty()) try { scopes.pop().close(); }
+            catch(Exception cleanup) {
+                if (failure==null) failure=cleanup; else failure.addSuppressed(cleanup);
+            }
+            try {
+                Path output=directory.resolve("save.txt");
+                if(saved) {
+                    byte[] data=Files.readAllBytes(output);
+                    System.out.printf("boot-doldoc-desktop-saved %d %s%n",data.length,
+                          digest(data));
+                }
+                Files.deleteIfExists(output);
+                Files.deleteIfExists(directory);
+            } catch(Exception cleanup) {
+                if (failure==null) failure=cleanup; else failure.addSuppressed(cleanup);
+            }
+            if(failure!=null) throw failure;
+        }
     }
 
     private byte[] cString(long address) {
@@ -116,6 +209,9 @@ public final class HcrtDolDoc implements AutoCloseable {
     public static long bitmap3() {return scope().bitmaps[3].address();}
     public static long bitmap4() {return scope().bitmaps[4].address();}
     public static long bitmap5() {return scope().bitmaps[5].address();}
+    public static long bitmap6() {return scope().bitmaps[6].address();}
+    public static long allocSize(long pointer) {return scope().heap.allocation(pointer).byteSize();}
+    public static long upper(long ch) {return ch>='a' && ch<='z' ? ch-'a'+'A' : ch;}
     public static double seconds() {return HcrtGraphics.seconds();}
     public static long isCmdLineMode() {return 0;}
     public static void free(long pointer) {if (pointer!=0) DataHeap.free(pointer);}
@@ -157,7 +253,9 @@ public final class HcrtDolDoc implements AutoCloseable {
     }
     public static long write(long path,long data,long size,long date,long attr) {
         if (date!=0 || attr!=0) throw unsupported();
-        return GuestHostIO.replaceFile(path,data,size);
+        long result=GuestHostIO.replaceFile(path,data,size);
+        if (result!=0) scope().completedWrites++;
+        return result;
     }
     private static UnsupportedOperationException unsupported() {
         return new UnsupportedOperationException("Plain DolDoc checkpoint does not support this rich editor operation");

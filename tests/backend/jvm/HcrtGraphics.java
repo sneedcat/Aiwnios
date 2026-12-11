@@ -31,6 +31,7 @@ public final class HcrtGraphics implements AutoCloseable {
     private final MemorySegment gr,winmgr,stdPalette,currentPalette,manager,drawTask,ode,setPalette;
     private final MemorySegment oldMouse,clickOrigin,music,autoComplete,menuEntry,printable;
     private GuestWindow desktop;
+    private HcrtDolDoc.EditorSession editor;
     private final List<NativeCalls.Registration> registrations=new ArrayList<>();
     private final long cpuBytes, taskBytes;
     private final long adam=HcrtCompilerStartup.adamField();
@@ -127,9 +128,13 @@ public final class HcrtGraphics implements AutoCloseable {
                     throw new IllegalStateException("Boot menu requires an unused guest menu slot");
                 try {
                     System.out.printf("boot-graphics-menu %s%n",g.menuDigest(menu));
+                    boolean editing=Boolean.getBoolean("hcrt.graphicsDoc");
                     try (var window = Boolean.getBoolean("hcrt.graphicsWindow")
-                            ? GuestWindow.open(environment.display(),"Aiwnios native HolyC frame") : null) {
-                        g.verifyScheduled(task,environment,adamIo,keyboard,mouse,window,first);
+                            ? GuestWindow.open(environment.display(),editing?"Aiwnios HolyC DolDoc":"Aiwnios native HolyC frame") : null;
+                         var editor = editing?new HcrtDolDoc.EditorSession(task,compiler,environment):null) {
+                        g.editor=editor;
+                        try { g.verifyScheduled(task,environment,adamIo,keyboard,mouse,window,first); }
+                        finally {g.editor=null;}
                     }
                 } finally { menu.invoke(null,menuStatus==2?3L:0L,0L); }
             } finally { ACTIVE.remove(); }
@@ -232,9 +237,11 @@ public final class HcrtGraphics implements AutoCloseable {
                 GuestScheduler.yieldTask();
                 if (window!=null) {
                     try (var platform=environment.enter(adamIo); var core=kernel.enterWorker();
-                         var keys=keyboard.enterWorker(); var pointer=mouse.enterWorker()) {
+                         var keys=keyboard.enterWorker(); var pointer=mouse.enterWorker();
+                         var editorScope=graphics.editor==null?null:graphics.editor.enter()) {
                         ACTIVE.set(graphics);
                         try {
+                            if (graphics.editor!=null) graphics.editor.attach();
                             long words=DataHeap.calloc(2*Long.BYTES,check.adam);
                             if (words==0) throw new OutOfMemoryError("Guest message arguments");
                             try {
@@ -247,7 +254,10 @@ public final class HcrtGraphics implements AutoCloseable {
                                 }
                                 observeJobs(check,(long)drain.invoke(null,words));
                             } finally { DataHeap.free(words); }
-                        } finally { ACTIVE.remove(); }
+                        } finally {
+                            try {if (graphics.editor!=null) graphics.editor.detach();}
+                            finally {ACTIVE.remove();}
+                        }
                     }
                 }
             } finally { DataHeap.free(taskName); }
@@ -263,7 +273,8 @@ public final class HcrtGraphics implements AutoCloseable {
                 throw new IllegalStateException("Window manager was not selected as its own task");
             var io=environment.io().newTask(task.data(),'T');
             try (var platform=environment.enter(io); var core=kernel.enterWorker();
-                 var keys=keyboard.enterWorker(check.child); var pointer=mouse.enterWorker()) {
+                 var keys=keyboard.enterWorker(check.child); var pointer=mouse.enterWorker();
+                 var editorScope=graphics.editor==null?null:graphics.editor.enter()) {
                 ACTIVE.set(graphics);
                 try {
                     long visible=(long)graphics.guest.getMethod("GraphicsSpawnedSetup",long.class).invoke(null,check.adam);
@@ -434,7 +445,19 @@ public final class HcrtGraphics implements AutoCloseable {
     public static void unsupportedMedia() {
         throw new UnsupportedOperationException("Guest screen recording and song playback are not loaded");
     }
-    public static void unsupportedDocument(long task) { throw new UnsupportedOperationException("DolDoc graphics not loaded"); }
+    public static void drawDocument(long task) throws Exception {
+        var g=active();
+        if (g.editor==null) throw new UnsupportedOperationException("DolDoc graphics not loaded");
+        g.editor.paint(task);
+    }
+    public static long sampleEnabled() {
+        var editor=active().editor;
+        return editor==null || !editor.attached()?1:0;
+    }
+    public static void focusInput(long code,long first,long second) throws Exception {
+        var editor=active().editor;
+        if(editor!=null) editor.deliver(code,first,second);
+    }
     public static void unsupportedOde(long task) { throw new UnsupportedOperationException("Nonempty guest ODEs not loaded"); }
     public static void unsupportedCpu(long callback,long cpu,long index) {
         throw new UnsupportedOperationException("This Java guest has only CPU zero");

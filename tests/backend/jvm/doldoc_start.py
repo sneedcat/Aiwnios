@@ -17,6 +17,24 @@ def export(binary, root, out, env):
         b"size=CAlloc(sizeof(I64));\n  buf=DocSave(doc,size);")
     write=write.replace(b"buf,size,0",b"buf,*size,0").replace(b"  Free(buf);",b"  Free(size); Free(buf);")
     put=body("DocPutS.HC",b"CDocEntry *DocPutS(",b"public CDocEntry *DocPrint(")
+    keys=body("DocPutKey.HC",b"public U0 DocPutKey(",b"Bool KDDocPutKey(")
+    regular=keys.index(b"  } else {\n    doc_ce=doc->cur_entry;")
+    save=keys[keys.index(b"\tcase CH_CTRLS:"):keys.index(b"\tcase CH_CTRLT:")]
+    unlock=keys[keys.index(b"  if (unlock)\n    DocUnlock(doc);"):]
+    keys=keys[:regular]+b"  } else if (!(sc&SCF_ALT)) switch (ch) {\n"+save+b"  }\n"+unlock
+    keys=re.sub(rb'KeyDescSet\("[^"]+"(?:,st)?\);',b'JvmUnsupportedDocLayout;',keys)
+    edit=body("DocChar.HC",b"U0 ChkDollarBufSize(",b"U0 EdLineDel(").replace(
+        b'DocPrint(doc,"%s",doc->dollar_buf);',b"JvmUnsupportedDocLayout;")
+    edit=edit.replace(b"DocEntryNewTag(doc,doc_ce,&ch)",b"JvmDocEntryNewChar(doc,doc_ce,ch)")
+    edit=b"""CDocEntry *JvmDocEntryNewChar(CDoc *doc,CDocEntry *entry,I64 ch) {
+        U8 *word=CAlloc(2,doc->mem_task);
+        CDocEntry *made;
+        *word=ch;
+        made=DocEntryNewTag(doc,entry,word);
+        Free(word);
+        return made;
+    }
+    """+edit
     docnew=body("DocNew.HC",b"public CDoc *DocNew(")
     recalc=body("DocRecalc.HC",b"I64 DocWordWrapDel(")
     index=recalc.index(b"public Bool DocRecalc(")
@@ -39,7 +57,8 @@ def export(binary, root, out, env):
     merge=main.index(b"  if (!same_win) {",main.index(b"  //LOOK HERE",cursor))
     main=main[:cursor]+b"  }\n"+main[merge:]
     main=main.replace(b"  win_task=doc->win_task;",b"""  if (!(doc->flags & (DOCF_PLAIN_TEXT|DOCF_PLAIN_TEXT_TABS)) ||
-      !(doc->flags & DOCF_NO_CURSOR) || recalc_flags!=RECALCt_NORMAL)
+      !(doc->flags & DOCF_NO_CURSOR) ||
+      (recalc_flags!=RECALCt_NORMAL && recalc_flags!=RECALCt_TO_SCRN))
     JvmUnsupportedDocLayout;
   win_task=doc->win_task;""",1)
     main=main.replace(b"  win_task=doc->win_task;",b"  CJvmDocRecalcScratch *jvm_state=CAlloc(sizeof(CJvmDocRecalcScratch));\n  win_task=doc->win_task;",1)
@@ -54,16 +73,19 @@ def export(binary, root, out, env):
         b"} doldoc;",b"};\nextern CDolDocGlbls doldoc;")
     gr_globs=(ROOT/"Src/GrGlbls.HC").read_bytes().replace(b"} gr;",b"};\nextern CGrGlbls gr;")
     bitmaps=("zero_cr_nl_cursor","zero_tab_cr_nl_cursor","zero_tab_cr_nl_cursor_dollar",
-             "displayable","white_space","safe_dollar")
+             "displayable","white_space","safe_dollar","printable")
     def bitmap_words(name):
         values=re.findall(rb"0x[0-9A-Fa-f]+|\b\d+\b",body("StrA.HC",f"  char_bmp_{name}[16]=".encode(),b"},"))[1:]
         if len(values)!=16:
             raise ValueError(f"Unexpected size of source bitmap {name}: {values!r}")
         return b"\n".join(f"char_bmp_{name}[{i}]=".encode()+value+b";" for i,value in enumerate(values))
     bmp=b"U0 JvmDocBitmaps() {\n"+b"\n".join(bitmap_words(n) for n in bitmaps)+b"\n}"
+    graphics_text=body("GrTextBase.HC",b"Bool TextLenAttrStr(",b"public U0 TextBorder(")
+    graphics_text=graphics_text[:graphics_text.index(b"\n}",graphics_text.index(b"Bool TextLenAttr("))+2]
+    graphics_text=graphics_text.replace(b"MinI64(",b"JvmDocMin(")
     code.write_bytes(b"\n".join([
         b"extern CBlkDevGlbls blkdev; extern I64 __GetTicks();\n",
-        doc_globs,gr_globs,bmp,
+        doc_globs,gr_globs,bmp,b"extern I64 JvmDocMin(I64,I64);",graphics_text,
         body("StrA.HC",b"U8 *StrUtil(",b"U8 *StrFirstOcc("),
         b"extern CWinMgrGlbls winmgr;\n",
         (ROOT/"Src/CQue.HC").read_bytes(),
@@ -75,7 +97,8 @@ def export(binary, root, out, env):
         b"extern I64 JvmUnsupportedLink(CDoc *,CDocEntry *);"
         b"extern U8 *JvmUnsupportedDocString(); extern U0 JvmUnsupportedDocLayout();"
         b"I64 EdLeftClickLink(CDoc *doc,CDocEntry *entry) {return JvmUnsupportedLink(doc,entry);}",
-        docnew,put,write,recalc,
+        docnew,put,write,recalc,keys,edit,
+        body("DocFile.HC",b"Bool DocCaptureUndo(",b"U0 DocUndoRestore("),
         body("DocFile.HC",b"public U8 *DocSave(",b"public Bool DocWrite("),
         body("DocDblBuf.HC",b"public CDoc *DocPut(",b"public CDoc *DocDisplay("),
         body("DocForm.HC",b"U0 DocFormFwd(",b"U0 DocDataFmt("),
@@ -88,6 +111,8 @@ def export(binary, root, out, env):
         "DocRst","DocDel","DocNew","DocPutS","DocWrite","DocSave","DocPut","DocFormFwd","DocFormBwd",
         "DocTop","EdLeftClickLink","DocRecalc","DocWordWrapDel","DocRecalcXY","DocSplitTag","DocWordWrapAdd","DocTmpAttr",
         "JvmDocLayout","JvmDocExercise","JvmDocBitmaps","JvmDocDefaults","StrUtil","BreakLock",
+        "DocPutKey","ChkDollarBufSize","EdCharIns","DocCaptureUndo","JvmDocEntryNewChar",
+        "JvmDocAttach","JvmDocDetach","JvmDocPaint","JvmDocMessage","TextLenAttr","TextLenAttrStr",
     ]
     imports={
         "CAlloc":f"{HEAP}.calloc:(JJ)J","MAlloc":f"{HEAP}.malloc:(JJ)J",
@@ -100,6 +125,8 @@ def export(binary, root, out, env):
         "IsCmdLineMode":f"{HOST}.isCmdLineMode:()J","PutS2":"aiwnios/runtime/GuestHostIO.putS:(J)V",
         "__GetTicks":"aiwnios/runtime/GuestHostIO.ticksMillis:()J",
         "tS":f"{HOST}.seconds:()D","Blink":"HcrtCompiledGraphics.Blink:(D)J",
+        "Char2KeyName":"HcrtCompiledGraphics.Char2KeyName:(JJ)J",
+        "ToUpper":f"{HOST}.upper:(J)J","MSize":f"{HOST}.allocSize:(J)J",
         "JvmUnsupportedLink":f"{HOST}.unsupportedLink:(JJ)J",
         "FileWrite":f"{HOST}.write:(JJJJJ)J",
         "TextBorder":"HcrtCompiledGraphics.TextBorder:(JJJJJJJ)V",
@@ -110,7 +137,7 @@ def export(binary, root, out, env):
     }
     # Closed branches for markup, sprites, data binds, complete editor UI and forms.
     unbound = {
-        "DocBinDel":(2,"V"),"DocBinsValidate":(1,"V"),"PrsDollarCmd":(2,"J"),
+        "DocEntryRun":(4,"J"),"DocDataScan":(2,"V"),"DocBinDel":(2,"V"),"DocBinsValidate":(1,"V"),"PrsDollarCmd":(2,"J"),
         "DocForm":(5,"J"),"Doc2PlainText":(2,"J"),"DocBorderLstDraw":(1,"V"),
         "DocCharDist":(3,"J"),"DocDataFmt":(3,"V"),"DocDelToEntry":(3,"V"),
         "MusicSettingsRst":(0,"V"),"DocDelToNum":(2,"V"),"DocHighlight":(4,"J"),"FilesFindMatch":(3,"J"),"Sprite3":(6,"V"),
@@ -121,8 +148,8 @@ def export(binary, root, out, env):
     imports.update({
         "MAllocIdent":f"{HOST}.cloneAllocation:(JJ)J",
         "StrOcc":f"{HOST}.occurrences:(JJ)J",
-        "Spaces2Tabs":f"{HOST}.unsupported2J:(JJ)J","TextLenAttr":f"{HOST}.unsupported5J:(JJJJJ)J",
-        "TextLenAttrStr":f"{HOST}.unsupported5J:(JJJJJ)J",
+        "Spaces2Tabs":f"{HOST}.unsupported2J:(JJ)J","JvmDocMin":"java/lang/Math.min:(JJ)J",
+        "WinToTop":"HcrtCompiledGraphics.WinToTop:(JJ)J",
         "TextLenStr":"HcrtCompiledGraphics.TextLenStr:(JJJJJJ)J",
         "HashFind":"HcrtCompiledGraphics.HashFind:(JJJJ)J",
         "JvmUnsupportedDocString":f"{HOST}.unsupported0J:()J",
@@ -141,7 +168,7 @@ def export(binary, root, out, env):
     address={"EdLeftClickLink":f"{HOST}.leftClick:()J"}
     opts=[word for flag,items in (("--import",imports),("--data-import",data),("--code-address",address))
           for n,m in items.items() for word in (flag,f"{n}={m}")]
-    subprocess.run([sys.executable,ROOT/"tools/holyc-to-jvm.py","--module","--unsafe","--managed-indirect","DocRecalc",*opts,
+    subprocess.run([sys.executable,ROOT/"tools/holyc-to-jvm.py","--module","--unsafe","--managed-indirect","DocRecalc,DocPutKey",*opts,
                     binary,root,code,",".join(methods),out/"HcrtCompiledDolDoc.class"],
                     env=env,check=True,timeout=60)
 
@@ -151,9 +178,15 @@ def reference(binary,root,env):
     script.write_bytes(Path(__file__).with_name(script.name).read_bytes())
     run=subprocess.run([binary,"-F","-dc",script.name],cwd=root,env=env,capture_output=True,
                        encoding="utf-8",check=True,timeout=60)
-    if "Native DolDoc write 1" not in run.stdout.splitlines():
+    if "Native DolDoc writes 2" not in run.stdout.splitlines():
         raise ValueError(f"Native DolDoc write failed: {run.stdout[-2000:]}")
-    data=(root/"DolDocSaved.txt").read_bytes()
-    if data!=b"al(EDIT)pha $$ literal\nbeta\tsecond\n":
-        raise ValueError(f"Unexpected native DocWrite content: {data!r}")
-    return f"boot-doldoc-write {len(data)} {hashlib.sha256(data).hexdigest()}"
+    checked=[]
+    for kind,name,expected in (
+        ("write","DolDocSaved.txt",b"al(EDIT)pha $$ literal\nbeta\tsecond\n"),
+        ("key","DolDocEditor.txt",b"alxpha $$ literal\nbeta\tsecond\n"),
+    ):
+        data=(root/name).read_bytes()
+        if data!=expected:
+            raise ValueError(f"Unexpected native DocWrite content: {data!r}")
+        checked.append(f"boot-doldoc-{kind} {len(data)} {hashlib.sha256(data).hexdigest()}")
+    return checked

@@ -50,6 +50,8 @@ extern CD3I64 jvm_single_ms;
 extern U0 CheckForKBData();
 extern U0 JvmUnsupportedMedia();
 extern U0 JvmDesktopPoll();
+extern I64 JvmGraphicsSample();
+extern U0 JvmGraphicsInput(I64,I64,I64);
 extern U0 GraphicsWriteSample();
 extern U0 DrawMenu(CDC *);
 extern U8 *ScanCode2KeyName(I64);
@@ -150,7 +152,7 @@ def prepare(binary, root, out, env):
     wm_sleep=wm_sleep.replace(b"  CheckForKBData;",b"  JvmDesktopPoll;\n  CheckForKBData;")
     # Render the differential sample as HolyC before the original frame call.
     wm_sleep=wm_sleep.replace(b"    timeout_val=WinMgrRenderFrame;",
-                              b"    GraphicsWriteSample;\n    timeout_val=WinMgrRenderFrame;")
+                              b"    if (JvmGraphicsSample) GraphicsWriteSample;\n    timeout_val=WinMgrRenderFrame;")
     wm_task=body("WinMgr.HC",b"U0 WinMgrTaskLoop(",b"U0 WinMgrTask(")
     # Managed errors leave the worker and are never masked as a guest Beep.
     wm_task=wm_task.replace(b"    try {\n",b"    {\n",1)
@@ -293,6 +295,7 @@ def prepare(binary, root, out, env):
         "FifoI64Rem":"aiwnios/runtime/HcrtKeyboard.fifoRemove:(JJ)J@2",
         "MsUpdate":"aiwnios/runtime/HcrtMouse.applyPosition:(JJJJJ)V",
         "JvmUnsupportedMedia":f"{HOST}.unsupportedMedia:()V","JvmDesktopPoll":f"{HOST}.desktopPoll:()V",
+        "JvmGraphicsSample":f"{HOST}.sampleEnabled:()J","JvmGraphicsInput":f"{HOST}.focusInput:(JJJ)V",
         "Char2ScanCode":"aiwnios/runtime/HcrtKeyboard.encode:(JJ)J","StrCpy":f"{HOST}.strCpy:(JJ)J",
         "JvmGraphicsMax":"java/lang/Math.max:(JJ)J","StrLen":f"{HOST}.strLen:(J)J","DocRecalc":f"{HOST}.unsupportedRecalc:(JJ)J",
         "Kill":f"{HOST}.unsupportedKill:(JJJ)J",
@@ -304,7 +307,7 @@ def prepare(binary, root, out, env):
         "ScreenUpdateInProgress":f"{DISPLAY}.screenUpdateInProgress:()J",
         "UpdateScreen":f"{DISPLAY}.updateScreen:(JJJJ)V","__GrPaletteColorSet":f"{DISPLAY}.paletteColorSet:(JJ)V",
         "IsValidPtr":f"{HOST}.isValidPtr:(J)J","LowPass1":f"{HOST}.lowPass:(DDDD)D",
-        "JvmUnsupportedOde":f"{HOST}.unsupportedOde:(J)V","DocUpdateTaskDocs":f"{HOST}.unsupportedDocument:(J)V",
+        "JvmUnsupportedOde":f"{HOST}.unsupportedOde:(J)V","DocUpdateTaskDocs":f"{HOST}.drawDocument:(J)V",
     }
     data = {n:f"{HOST}.{m}:()J" for n,m in DATA.items()}
     data.update(char_bmp_printable=f"{HOST}.printable:()J",sys_semas="aiwnios/runtime/HcrtKernel.semas:()J",
@@ -330,7 +333,8 @@ def reference(binary, root, env):
     script = root / "GraphicsOracle.HC"
     script.write_bytes(body("Job.HC",b"CJob *TaskMsg(",b"Bool JobResScan(")+body("WinMgr.HC",b"U0 WinMgrStart(",b"U0 WinMgrTaskLoop(")+
         body("WinMgr.HC",b"I64 WinMgrRenderFrame(",b"I64 WinMgrSleep(")+
-        Path(__file__).with_name("GraphicsKernelChecks.HC").read_bytes() + b'''
+        Path(__file__).with_name("GraphicsKernelChecks.HC").read_bytes().replace(
+            b"    JvmGraphicsInput(code,words[0],words[1]);\n",b"") + b'''
 InitCPUs;
 GrInit1;
 GrInit2;

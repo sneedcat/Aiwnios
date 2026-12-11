@@ -1,13 +1,19 @@
-U8 *old="pre-existing data that is longer than the edited file\npre-existing tail\n";
-FileWrite("T:/DolDocSaved.txt",old,StrLen(old));
-U8 *a=StrNew("alpha $$$$ literal\nbeta\tsecond\n"),*b=StrNew("(EDIT)");
-CDoc *doc=DocNew("T:/DolDocSaved.txt");
-doc->flags|=DOCF_PLAIN_TEXT|DOCF_NO_CURSOR;
-DocPutS(doc,a);
-doc->cur_entry=doc->head.next;
-doc->cur_col=2;
-DocPutS(doc,b);
-"Native DolDoc write %d\n",DocWrite(doc);
-DocDel(doc);
-Free(a); Free(b);
+U0 NativeDocSave(U8 *path,U8 *keys)
+{
+  U8 *old="pre-existing data that is longer than the edited file\npre-existing tail\n";
+  U8 *a=StrNew("alpha $$$$ literal\nbeta\tsecond\n");
+  CDoc *doc=DocNew(path);
+  FileWrite(path,old,StrLen(old));
+  doc->flags|=DOCF_PLAIN_TEXT|DOCF_NO_CURSOR|DOCF_DONT_SWAP_OUT;
+  DocPutS(doc,a);
+  doc->cur_entry=doc->head.next;
+  doc->cur_col=2;
+  while (*keys) DocPutKey(doc,*keys++,0);
+  DocPutKey(doc,CH_CTRLS,0);
+  DocDel(doc);
+  Free(a);
+}
+NativeDocSave("T:/DolDocSaved.txt","(EDIT)");
+NativeDocSave("T:/DolDocEditor.txt","x");
+"Native DolDoc writes 2\n";
 ExitAiwnios(0);

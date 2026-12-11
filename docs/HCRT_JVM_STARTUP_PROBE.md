@@ -518,15 +518,26 @@ graphical job loop are not exercised by this message checkpoint.
 ### Plain DolDoc edit and save checkpoint
 
 Add `--doldoc` to the graphics probe. The generated HolyC
-creates a document, inserts into the middle of an existing text tag,
-recalculates its layout, and uses the original DocSave/DocWrite to
-replace a longer text file on a fresh temporary Java-mounted drive.
+creates a document, supplies key input through the original DocPutKey
+and EdCharIns in the middle of an existing text tag, and handles Ctrl+S
+through the original DocSave/DocWrite. The save replaces a longer text
+file on a fresh temporary Java-mounted drive.
 The native oracle writes the same document. The test compares complete
 file bytes including tabs, newlines and literal dollar signs. The
 standalone JAR reruns this headless checkpoint with native access denied.
 
-The restricted calculation still executes the original text, tab and
-newline logic. Rich entries or non-normal layout requests fail closed;
-the full original DocRecalc exceeds the JVM method-size limit. This
-checkpoint does not attach a DolDoc to the visible window, preserve an
-editor cursor in the file, or route live menu and key events into it.
+Use `java --illegal-native-access=deny -Xverify:all -jar AiwniosDolDoc.jar
+--guest-desktop-doldoc` to see the same plaintext document in the actual
+guest window. The original guest scheduler, keyboard queue, and window
+manager deliver typed text and the File > Save menu action to the same
+document. Actual HolyC recalculation paints the guest glyphs. The
+temporary J: document is removed when the window closes; the mode is a
+boot checkpoint, not a persistent editor for host files.
+
+The separate `GraphicsDocumentWindowOracle.java` Robotic Xvfb test
+types into the document, verifies the changed guest pixels, then saves
+through physical Alt+Down. Its complete saved file matches the native
+oracle for that edit. Rich entries and unbound editor commands remain
+outside the checkpoint. Full DocRecalc exceeds the JVM method-size limit;
+the restricted emitter retains its original plain text, tab, and newline
+logic, and rejects unsupported layout requests.

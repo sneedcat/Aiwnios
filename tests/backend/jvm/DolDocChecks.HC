@@ -14,13 +14,49 @@ U0 JvmDocDefaults() {
 
 I64 JvmDocExercise(U8 *name,U8 *a,U8 *b) {
   CDoc *doc=DocNew(name);
-  Bool ok;
-  doc->flags|=DOCF_PLAIN_TEXT|DOCF_NO_CURSOR;
+  doc->flags|=DOCF_PLAIN_TEXT|DOCF_NO_CURSOR|DOCF_DONT_SWAP_OUT;
   DocPutS(doc,a);
   doc->cur_entry=doc->head.next;
   doc->cur_col=2;
-  DocPutS(doc,b);
-  ok=DocWrite(doc);
+  while (*b) DocPutKey(doc,*b++,0);
+  DocPutKey(doc,CH_CTRLS,0);
   DocDel(doc);
-  return ok;
+  return TRUE;
+}
+
+CDoc *JvmDocAttach(U8 *name,U8 *contents) {
+  CDoc *doc;
+  if (Fs->display_doc || Fs->put_doc || Fs->border_doc) return NULL;
+  doc=DocNew(name);
+  doc->flags|=DOCF_PLAIN_TEXT|DOCF_NO_CURSOR|DOCF_DONT_SWAP_OUT;
+  DocPutS(doc,contents);
+  doc->cur_entry=doc->head.next;
+  doc->cur_col=2;
+  Fs->put_doc=Fs->display_doc=doc;
+  doc->user_data=Bt(&Fs->display_flags,DISPLAYf_SHOW) |
+      2*Bt(&Fs->win_inhibit,WIf_SELF_DOC);
+  LBts(&Fs->display_flags,DISPLAYf_SHOW);
+  Fs->win_inhibit&=~WIF_SELF_DOC;
+  WinToTop(Fs);
+  return doc;
+}
+
+U0 JvmDocDetach(CDoc *doc) {
+  if (Fs->display_doc==doc && Fs->put_doc==doc) {
+    Fs->display_doc=Fs->put_doc=NULL;
+    LBEqu(&Fs->display_flags,DISPLAYf_SHOW,doc->user_data&1);
+    LBEqu(&Fs->win_inhibit,WIf_SELF_DOC,!!(doc->user_data&2));
+    DocDel(doc);
+  }
+}
+
+U0 JvmDocPaint(CTask *task,CDoc *doc) {
+  if (task->display_doc==doc)
+    DocRecalc(doc,RECALCt_TO_SCRN);
+}
+
+U0 JvmDocMessage(I64 code,I64 ch,I64 scan,CDoc *doc) {
+  if (code==MSG_KEY_DOWN && (ch==CH_CTRLS || ((32<=ch<127 || ch=='\n' || ch=='\t') &&
+       !(scan&(SCF_CTRL|SCF_ALT)))))
+    DocPutKey(doc,ch,scan);
 }

@@ -33,7 +33,7 @@ METHODS=(
     'HashStr','HashMix','HashIdx','HashFind','HashAdd','HashAddAfter','HashTableNew','CmpAddKw',
     'MemberFind','OptClassFwd','PrsKeyWord','PrsWhile','PrsIf','PrsFor','PrsStmtNext','PrsStmt','COCPush','COCPop','COCPopNoFree','COCAppend','PrsFunJoin','PrsFunNew','PrsType','PrsVarLst',
     'LexBackupLastChar','LexPush','LexPopRestore','LexPopNoRestore','MemberAdd','MemberLstNew',
-    'MemberClassBaseFind','ManagedScalarDims','LoopFunction','LoopSignature','LoopVariable',
+    'MemberClassBaseFind','ManagedArrayDims','LoopFunction','LoopSignature','LoopVariable',
     'HashSingleTableFind','ImplicitFunCall',
 )
 UNAVAILABLE={
@@ -109,7 +109,7 @@ def build(work,binary,boot,jdk,prompt=False):
     join=join.replace(b'&UndefinedExtern',b'0')
     fun=replace_one(chunk(stack,b'CHashFun *PrsFunNew(',b'U0 COCInit('),b',Fs)',b',NULL)')
     pt=replace_one(chunk(prs_var,b'CHashClass *PrsType(',b'U0 PrsDotDotDot('),
-        b'PrsArrayDims(cc,mode,tmpad);',b'ManagedScalarDims(cc,mode,tmpad);')
+        b'PrsArrayDims(cc,mode,tmpad);',b'ManagedArrayDims(cc,mode,tmpad);')
     pt=replace_one(pt,b'ptr_stars_cnt=0;\n  while (cc->token',
         b"if(cc->token=='(') LexExcept(cc,\"Function pointer declarators not bound in the scalar JVM profile\");"
         b'\n  ptr_stars_cnt=0;\n  while (cc->token')
@@ -170,7 +170,7 @@ def build(work,binary,boot,jdk,prompt=False):
         chunk((ROOT/'Src/LexLib.HC').read_bytes(),b'CMemberLst *MemberFind(',b'CMemberLst *MemberClassBaseFind('),
         chunk((ROOT/'Src/OptLib.HC').read_bytes(),b'CHashClass *OptClassFwd(',b'\n}\n')+b"\n}\n",
         (HERE/'LoopDecl.HH').read_bytes(),
-        b'extern U0 ManagedScalarDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim);',
+        b'extern U0 ManagedArrayDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim);',
         b'extern U0 AOTSwitchSection(CCmpCtrl *cc,I64 section);',
         fun,chunk(stmt,b'CHashClass *PrsClass(',b'CHashFun *PrsFunJoin('),join, pt, var,
         chunk(lxl,b'U0 LexBackupLastChar(',b'I64 MemberMetaData('),
@@ -352,6 +352,7 @@ ExitAiwnios(0);
     (native/'NativeRecords.HC').write_bytes(record_src+b"""
 LiveHeader rows[3];
 LiveWord overlaid;
+LivePacket packet;
 I64 r,first,update,word;
 MemSet(rows,0,sizeof(LiveHeader)*3);
 overlaid.word=0x0102030405060708;
@@ -361,12 +362,18 @@ for(r=0;r<3;r++) {
   word=UpdateLow(&overlaid,64+r);
   "record %d %d %d %d %d\\n",r,first,update,word,rows[r].counter;
 }
+MemSet(&packet,0,sizeof(LivePacket));
+packet.tag=3;
+for(r=0;r<3;r++) {
+  first=UpdatePacket(&packet,r,260+7*r);
+  "field-array %d %d %d %d\\n",r,first,packet.items[r],packet.bytes[1];
+}
 ExitAiwnios(0);
 """)
     ref_record=run(binary,'-F','-dc','NativeRecords.HC',cwd=native,env=env,stdin=subprocess.DEVNULL,
                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT).stdout
-    expected_records=[r for r in ref_record.splitlines() if r.startswith(b'record ')]
-    if len(expected_records)!=3:
+    expected_records=[r for r in ref_record.splitlines() if r.startswith((b'record ',b'field-array '))]
+    if len(expected_records)!=6:
         raise ValueError(f'native compiler did not run record fixtures: {ref_record[-2000:]!r}')
     record_file=separate/'RecordTools.HC'
     record_file.write_bytes(record_src)
@@ -395,7 +402,7 @@ I64 DifferentWeight(I64 x,I64 y) {return x-y;}
     if got_import!=expected_imports:
         raise ValueError(f'Native/JVM extern mismatch: {got_import!r} vs {expected_imports!r}')
     print(f'{len(expected_imports)} cross-module extern results matched native; unload, rebind and ABI checks passed.')
-    print('Packed class fields, struct indexing and union overlay matched native.')
+    print('Packed and fixed-array fields, struct indexing and union overlay matched native.')
     print('Live I64*/U8* indexed writes/reads and array sums matched native; invalid extents rejected.')
     print(task_result.decode(),end='')
     print(f'{len(units)} fresh .HC files / {len(functions)} functions compiled in a running JVM; '

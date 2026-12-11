@@ -1,9 +1,23 @@
-U0 ManagedScalarDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim) {
-  // For non-array declarators this is exactly PrsArrayDims's initialization.
-  if(cc->token=='[') LexExcept(cc,"Array declarators not bound in the scalar JVM profile");
+U0 ManagedArrayDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim) {
+  // The actual HolyC lexer supplies the constant token. Use the same
+  // CArrayDim representation as PrsArrayDims for a fixed first dimension.
   dim->next=NULL;
   dim->cnt=0;
   dim->total_cnt=1;
+  if(cc->token!='[') return;
+  if(mode.u8[1]!=PRS1B_CLASS)
+    LexExcept(cc,"Fixed arrays are supported in class and union fields");
+  Lex(cc);
+  if(cc->token!=TK_I64 || cc->cur_i64<1 || cc->cur_i64>256)
+    LexExcept(cc,"Expected a fixed array extent between 1 and 256");
+  I64 n=cc->cur_i64;
+  if(Lex(cc)!=']') LexExcept(cc,"Expected ']' after fixed array extent");
+  if(Lex(cc)=='[') LexExcept(cc,"Only one fixed array dimension is supported");
+  CArrayDim *extent=CAlloc(sizeof(CArrayDim));
+  extent->cnt=n;
+  extent->total_cnt=1;
+  dim->next=extent;
+  dim->total_cnt=n;
 }
 
 U0 LoopBind(CCmpCtrl *cc) {
@@ -145,7 +159,9 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
     // PrsMembers emits a byte offset as IC_ADD(CIR_ADDR_FIELD) before
     // IC_DEREF and repeats the offset in ic_data solely as metadata.
     if(!CirArg1Cls(cc,node) || !CirArg1Cls(cc,node)->ptr_stars_cnt)
-      if(cc->ir->node[node->arg1]->length!=CIR_ADDR_FIELD) return 0;
+      if(!cc->ir->node[node->arg1]->ic_dim &&
+         cc->ir->node[node->arg1]->length!=CIR_ADDR_FIELD &&
+         cc->ir->node[node->arg1]->length!=CIR_ADDR_SCALE) return 0;
     if(node->ic_class && node->ic_class->ptr_stars_cnt==1) return 8;
     if(node->ic_class==cmp.internal_types[RT_U8-RT_I0]) return 1;
     if(node->ic_class==cmp.internal_types[RT_I64-RT_I0]) return 8;

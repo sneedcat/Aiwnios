@@ -23,3 +23,15 @@ I64 HeaderAt(LiveHeader *headers,I64 i,I64 delta) {
   headers[i].counter+=delta;
   return headers[i].counter;
 }
+
+class LivePacket {
+  U8 tag;
+  I64 items[3];
+  U8 bytes[2];
+};
+
+I64 UpdatePacket(LivePacket *packet,I64 index,I64 value) {
+  packet->items[index]=value;
+  packet->bytes[1]=value;
+  return packet->items[index]+packet->bytes[1]+packet->tag;
+}

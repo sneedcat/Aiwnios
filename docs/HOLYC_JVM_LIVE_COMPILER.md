@@ -117,3 +117,10 @@ the JAR. The runtime package requires JDK 24+ and trusted HolyC source.
 
 The [Java runtime linker](JVM_PROGRAM_LINKER.md) is shared by the live compiler
 and the ordered HCRT SetFs relocation.
+
+Packed one-dimensional array fields written with literal extents are also
+supported. The HolyC frontend supplies field offsets, element types, and
+strides. The same native differential oracle covers indexed unaligned
+word stores, byte truncation and the trailing field offsets. Local arrays,
+unsized/multidimensional arrays, and nonliteral extents remain outside this
+profile.

@@ -544,3 +544,19 @@ also checks the original foreground, cursor-movement, tab, and newline
 geometry. The live editor still accepts only its bound plaintext mode:
 rich document parsing, full editor commands and other layout modes
 remain outside this checkpoint.
+
+### Open the original Start.DD in the live JVM window
+
+Build the image with `--graphics --doldoc --welcome` and launch it with
+`java --illegal-native-access=deny -Xverify:all -jar AiwniosWelcome.jar
+--guest-desktop-start`. The original repository file is mounted read-only
+and parsed from live bytes by HolyC DocRead, DocLoad, DocPutS, PrsDollarCmd
+and the generated HolyC lexer. The native oracle compares entry types,
+attributes, geometry, link labels and link targets. The window oracle
+requires the centered welcome glyphs on the actual original framebuffer.
+
+This mode opens the bundled Start.DD only. It has no general file picker,
+source include support, live link execution or binary attachment support.
+Command arguments in this mode are integer or character literals.
+The writable plaintext editor remains available separately with
+`--guest-desktop-doldoc`; the welcome never modifies the bundled file.

@@ -26,6 +26,9 @@ public final class HcrtDolDoc implements AutoCloseable {
     private final long diskAddress;
     private final NativeCalls.Registration link;
     private long completedWrites;
+    private long tokenCtrl;
+    private AutoCloseable lexicalState;
+    private final java.util.ArrayList<Long> tokenAllocations=new java.util.ArrayList<>();
 
     private HcrtDolDoc(HcrtTaskRuntime task) throws Exception {
         diskAddress=task.blkdevSegment().address();
@@ -80,6 +83,14 @@ public final class HcrtDolDoc implements AutoCloseable {
         }
     }
 
+    static void verifyWelcome(HcrtTaskRuntime task,HcrtCompilerStartup compiler,GuestEnvironment environment) throws Exception {
+        try(var session=new EditorSession(task,compiler,environment,true);
+            var active=session.enter()) {
+            try {session.attach();}
+            finally {session.detach();}
+        }
+    }
+
     private void initialize() throws Exception {
         guest.getMethod("JvmDocBitmaps").invoke(null);
         guest.getMethod("JvmDocDefaults").invoke(null);
@@ -116,15 +127,25 @@ public final class HcrtDolDoc implements AutoCloseable {
         private final HcrtDolDoc host;
         private long document;
         private boolean saved;
+        private final boolean welcome;
 
-        EditorSession(HcrtTaskRuntime task,HcrtCompilerStartup compiler,GuestEnvironment environment) throws Exception {
+        EditorSession(HcrtTaskRuntime task,HcrtCompilerStartup compiler,GuestEnvironment environment,
+                      boolean welcome) throws Exception {
+            this.welcome=welcome;
             try {
-                scopes.push(environment.io().mountTemporary('J',directory,true));
+                if(welcome) {
+                    Files.createDirectory(directory.resolve("Doc"));
+                    try(var input=HcrtDolDoc.class.getResourceAsStream("/boot/Start.DD")) {
+                        if(input==null) throw new IllegalStateException("Boot image is missing the original Start.DD");
+                        Files.copy(input,directory.resolve("Doc/Start.DD"));
+                    }
+                    scopes.push(environment.io().mountTemporary('R',directory,false));
+                } else scopes.push(environment.io().mountTemporary('J',directory,true));
                 host=new HcrtDolDoc(task);
                 scopes.push(host);
                 scopes.push(task.stringScope().registerModule(host.guest));
                 scopes.push(compiler.registerModuleBlobs(host.guest));
-                Files.writeString(directory.resolve("save.txt"),"old longer content\n".repeat(12));
+                if(!welcome) Files.writeString(directory.resolve("save.txt"),"old longer content\n".repeat(12));
             } catch (Exception | Error failure) {
                 try { close(); } catch(Exception cleanup) { failure.addSuppressed(cleanup); }
                 throw failure;
@@ -133,10 +154,14 @@ public final class HcrtDolDoc implements AutoCloseable {
 
         AutoCloseable enter() {
             if (ACTIVE.get()!=null) throw new IllegalStateException("Editor scope is already active");
+            var strings=GuestStrings.enter(host.heap);
+            var documentStrings=strings.registerModule(host.guest);
             ACTIVE.set(host);
             return () -> {
                 if (ACTIVE.get()!=host) throw new IllegalStateException("Mismatched editor scope");
-                ACTIVE.remove();
+                try {documentStrings.close();} finally {
+                    try {strings.close();} finally {ACTIVE.remove();}
+                }
             };
         }
 
@@ -144,6 +169,18 @@ public final class HcrtDolDoc implements AutoCloseable {
 
         void attach() throws Exception {
             host.initialize();
+            if(welcome) {
+                host.guest.getMethod("JvmDocMarkupTables").invoke(null);
+                long path=host.allocate("R:/Doc/Start.DD");
+                try {
+                    document=(long)host.guest.getMethod("JvmDocReadWelcome",long.class).invoke(null,path);
+                    long decoded=(long)host.guest.getMethod("JvmDocVerifyRead",long.class).invoke(null,document);
+                    if (decoded==0 || decoded>>>32!=3) throw new AssertionError("Original Start.DD did not parse with three links: "+decoded);
+                    long hash=(long)host.guest.getMethod("JvmDocWelcomeHash",long.class).invoke(null,document);
+                    System.out.printf("boot-doldoc-open %d %d %016X%n",decoded&0xffffffffL,decoded>>>32,hash);
+                } finally {free(path);}
+                return;
+            }
             long name=host.allocate("J:/save.txt"), sample=host.allocate("alpha $$ literal\nbeta\tsecond\n");
             try {
                 document=(long)host.guest.getMethod("JvmDocAttach",long.class,long.class).invoke(null,name,sample);
@@ -156,7 +193,7 @@ public final class HcrtDolDoc implements AutoCloseable {
         }
 
         void deliver(long code,long key,long scan) throws Exception {
-            if (document==0) return;
+            if (document==0 || welcome) return;
             long old=host.completedWrites;
             host.guest.getMethod("JvmDocMessage",long.class,long.class,long.class,long.class)
                 .invoke(null,code,key,scan,document);
@@ -167,6 +204,10 @@ public final class HcrtDolDoc implements AutoCloseable {
             if (document!=0) {
                 host.guest.getMethod("JvmDocDetach",long.class).invoke(null,document);
                 document=0;
+            }
+            if(welcome) {
+                if(host.tokenCtrl!=0) closeLex(host.tokenCtrl);
+                host.guest.getMethod("JvmDocFreeMarkupTables").invoke(null);
             }
         }
 
@@ -184,12 +225,83 @@ public final class HcrtDolDoc implements AutoCloseable {
                           digest(data));
                 }
                 Files.deleteIfExists(output);
+                if(welcome) {
+                    Files.deleteIfExists(directory.resolve("Doc/Start.DD"));
+                    Files.deleteIfExists(directory.resolve("Doc"));
+                }
                 Files.deleteIfExists(directory);
             } catch(Exception cleanup) {
                 if (failure==null) failure=cleanup; else failure.addSuppressed(cleanup);
             }
             if(failure!=null) throw failure;
         }
+    }
+
+    public static long newLex(long source,long flags,long filename) throws Throwable {
+        var doc=scope();
+        if (doc.tokenCtrl!=0 || filename!=0) throw new IllegalStateException("Nested or file-backed markup lexer");
+        byte[] text=doc.cString(source);
+        if (text.length>4096) throw new IllegalArgumentException("DolDoc command is too long");
+        try {
+            doc.lexicalState=HolyCLexHost.suspend();
+            doc.tokenCtrl=HolyCLexHost.prepare(Class.forName("HolyCLex"),doc.heap,text,doc.tokenAllocations);
+            return doc.tokenCtrl;
+        } catch(Throwable failure) {
+            try { doc.freeLexer(); } catch(Exception cleanup) {failure.addSuppressed(cleanup);}
+            throw failure;
+        }
+    }
+
+    public static long lex(long cc) throws Throwable {
+        if (cc==0 || scope().tokenCtrl!=cc) throw new IllegalStateException("Unowned DolDoc lexer state");
+        return HolyCLexHost.Lex(cc);
+    }
+
+    public static long literal(long cc) throws Exception {
+        var doc=scope();
+        return (long)doc.guest.getMethod("JvmDocLiteral",long.class).invoke(null,cc);
+    }
+
+    public static void closeLex(long cc) throws Exception {
+        var doc=scope();
+        if (cc==0 || doc.tokenCtrl!=cc) throw new IllegalStateException("Unowned DolDoc lexer state");
+        try {doc.guest.getMethod("JvmDocReleaseLex",long.class).invoke(null,cc);}
+        finally {doc.freeLexer();}
+    }
+
+    private void freeLexer() throws Exception {
+        try {
+            for(int i=tokenAllocations.size()-1;i>=0;i--) free(tokenAllocations.get(i));
+        } finally {
+            tokenAllocations.clear();
+            tokenCtrl=0;
+            if(lexicalState!=null) {
+                try {lexicalState.close();} finally {lexicalState=null;}
+            }
+        }
+    }
+
+    public static long firstBit(long value) {return value!=0?Long.numberOfTrailingZeros(value):-1;}
+    public static long readonlyPath(long path,long flags) {
+        var doc=scope();
+        String name=new String(doc.cString(path),StandardCharsets.US_ASCII);
+        if (!name.equals("R:/Doc/Start.DD") || flags!=0) throw new IllegalArgumentException("Unexpected DolDoc media path");
+        return doc.allocate(name);
+    }
+    public static long readMarkup(long path,long length,long attributes) {
+        var tail=scope().heap.allocationTail(attributes);
+        if (tail==null || tail.byteSize()<Long.BYTES) throw new IllegalStateException("Unowned DolDoc attributes");
+        tail.set(ValueLayout.JAVA_LONG_UNALIGNED,0,0L);
+        return GuestHostIO.read(path,length);
+    }
+    public static long noHighlight(long name,long mask,long flags) {
+        byte[] path=scope().cString(name);
+        String s=new String(path,StandardCharsets.US_ASCII);
+        if(s.equals("R:/Doc/Start.DD") && flags==0) return 0;
+        throw unsupported();
+    }
+    public static void checkNoBinary(long doc) throws Exception {
+        scope().guest.getMethod("JvmDocAssertNoBins",long.class).invoke(null,doc);
     }
 
     private byte[] cString(long address) {

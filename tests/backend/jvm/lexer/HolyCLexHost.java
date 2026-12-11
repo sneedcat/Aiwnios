@@ -51,12 +51,23 @@ public final class HolyCLexHost {
             return (long)lex.invokeExact(cc, scratch, scratch + scratchBytes);
         } finally { DataHeap.free(scratch); }
     }
-    private static long bytes(byte[] src, int pad) {
-        long p = DataHeap.calloc(Math.addExact(src.length, pad), 0);
+    private static long allocate(long bytes,java.util.List<Long> owned) {
+        long value=DataHeap.calloc(bytes,0);
+        if(value==0) throw new OutOfMemoryError("HolyC lexer state");
+        if(owned!=null) owned.add(value);
+        return value;
+    }
+    private static long bytes(byte[] src, int pad,java.util.List<Long> owned) {
+        long p=allocate(Math.addExact(src.length,pad),owned);
         MemorySegment.copy(MemorySegment.ofArray(src), 0, heap.allocation(p), 0, src.length);
         return p;
     }
     static long prepare(Class<?> cls, DataHeap data, byte[] source) throws Throwable {
+        return prepare(cls,data,source,null);
+    }
+
+    /** Parse one external token buffer in a separate, explicitly rooted parser session. */
+    static long prepare(Class<?> cls, DataHeap data, byte[] source,java.util.List<Long> owned) throws Throwable {
         if(source.length>4*1024*1024) throw new IllegalArgumentException("source exceeds 4 MiB");
         lex=method(cls,"LexWithScratch",long.class,3);
         MethodHandle size=method(cls,"LexSize",long.class,1);
@@ -66,17 +77,35 @@ public final class HolyCLexHost {
                 if(in==null) throw new IllegalStateException("missing bitmap: "+name);
                 byte[] bits=in.readAllBytes();
                 if(bits.length!=64) throw new IllegalArgumentException("bad bitmap: "+name);
-                tables.put(name,bytes(bits,0));
+                tables.put(name,bytes(bits,0,owned));
             }
         }
-        long cc=DataHeap.calloc((long)size.invokeExact(0L),0);
-        long file=DataHeap.calloc((long)size.invokeExact(1L),0);
-        cmpStorage=DataHeap.calloc((long)size.invokeExact(2L),0);
+        long cc=allocate((long)size.invokeExact(0L),owned);
+        long file=allocate((long)size.invokeExact(1L),owned);
+        cmpStorage=allocate((long)size.invokeExact(2L),owned);
         scratchBytes=(long)size.invokeExact(3L);
-        zeroStorage=DataHeap.calloc(4,0);
+        zeroStorage=allocate(4,owned);
         method(cls,"CmpFillTables",void.class,0).invokeExact();
-        method(cls,"LexPrepare",void.class,4).invokeExact(cc,file,bytes(source,1),0L);
+        method(cls,"LexPrepare",void.class,4).invokeExact(cc,file,bytes(source,1,owned),0L);
         return cc;
+    }
+
+    /** Preserve a different lexer consumer while one bounded tag is parsed synchronously. */
+    static AutoCloseable suspend() {
+        var oldTables=Map.copyOf(tables);
+        var oldHeap=heap;
+        var oldLex=lex;
+        long oldScratch=scratchBytes, oldCmp=cmpStorage, oldZero=zeroStorage;
+        clear();
+        return () -> {
+            clear();
+            tables.putAll(oldTables);
+            heap=oldHeap;
+            lex=oldLex;
+            scratchBytes=oldScratch;
+            cmpStorage=oldCmp;
+            zeroStorage=oldZero;
+        };
     }
 
     static void clear() {

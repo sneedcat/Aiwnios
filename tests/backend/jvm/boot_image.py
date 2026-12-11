@@ -16,7 +16,7 @@ def emit(java, output, classes, args, startup_flags, checked):
     args[14] = "@tables"
     properties = dict(item[2:].split("=",1) for item in startup_flags if item.startswith("-D"))
     if ("hcrt.compilerRecords" not in properties or len(properties) != len(startup_flags) or
-            properties.keys() - {"hcrt.compilerRecords", "hcrt.keyboardRecord", "hcrt.mouseRecord", "hcrt.kmain", "hcrt.prompt", "hcrt.terminal", "hcrt.graphics", "hcrt.doldoc"}):
+            properties.keys() - {"hcrt.compilerRecords", "hcrt.keyboardRecord", "hcrt.mouseRecord", "hcrt.kmain", "hcrt.prompt", "hcrt.terminal", "hcrt.graphics", "hcrt.doldoc", "hcrt.doldocWelcomeProof"}):
         raise ValueError("Missing or invalid compiled startup calls in standalone image")
     prompt = properties.get("hcrt.prompt") == "true"
     terminal = properties.get("hcrt.terminal") == "headless"
@@ -47,6 +47,11 @@ def emit(java, output, classes, args, startup_flags, checked):
                 jar.writestr("boot/graphics", "true")
             if properties.get("hcrt.doldoc") == "true":
                 jar.writestr("boot/doldoc", "true")
+            if properties.get("hcrt.doldocWelcomeProof") == "true":
+                jar.write(classes/"boot/Start.DD","boot/Start.DD")
+                if not prompt:
+                    for path in sorted((classes/"lex-tables").glob("*.bin")):
+                        jar.write(path,str(path.relative_to(classes)))
             jar.write(classes / "tables.txt", "boot/tables.txt")
             for cls in sorted(classes.rglob("*.class")):
                 jar.write(cls, str(cls.relative_to(classes)))
@@ -63,7 +68,7 @@ def emit(java, output, classes, args, startup_flags, checked):
                              check=True, timeout=60, text=True, capture_output=True, input=input_command)
         if prompt and not terminal:
             verify_smoke(run.stdout)
-        proof = r"^(?:boot-(?:def|cmp|misc|key|keyboard|mouse|mouse-sdl|kmain|prompt|terminal|graphics|graphics-frame|graphics-manager|graphics-jobs|graphics-menu|doldoc-write|doldoc-key|doldoc-style)|task-(?:second|yield|spawn)|JVM HCRT initializers:) [^\r\n]+$"
+        proof = r"^(?:boot-(?:def|cmp|misc|key|keyboard|mouse|mouse-sdl|kmain|prompt|terminal|graphics|graphics-frame|graphics-manager|graphics-jobs|graphics-menu|doldoc-write|doldoc-key|doldoc-style|doldoc-open)|task-(?:second|yield|spawn)|JVM HCRT initializers:) [^\r\n]+$"
         if re.findall(proof, run.stdout, re.M) != re.findall(proof, checked, re.M):
             raise ValueError("Standalone boot differs from the checked JVM transcript")
         os.link(staged, output)

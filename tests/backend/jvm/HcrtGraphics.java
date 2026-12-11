@@ -128,10 +128,13 @@ public final class HcrtGraphics implements AutoCloseable {
                     throw new IllegalStateException("Boot menu requires an unused guest menu slot");
                 try {
                     System.out.printf("boot-graphics-menu %s%n",g.menuDigest(menu));
-                    boolean editing=Boolean.getBoolean("hcrt.graphicsDoc");
+                    boolean opening=Boolean.getBoolean("hcrt.graphicsWelcome");
+                    if (!opening && Boolean.getBoolean("hcrt.doldocWelcomeProof"))
+                        HcrtDolDoc.verifyWelcome(task,compiler,environment);
+                    boolean editing=opening || Boolean.getBoolean("hcrt.graphicsDoc");
                     try (var window = Boolean.getBoolean("hcrt.graphicsWindow")
-                            ? GuestWindow.open(environment.display(),editing?"Aiwnios HolyC DolDoc":"Aiwnios native HolyC frame") : null;
-                         var editor = editing?new HcrtDolDoc.EditorSession(task,compiler,environment):null) {
+                            ? GuestWindow.open(environment.display(),opening?"Aiwnios Start.DD":editing?"Aiwnios HolyC DolDoc":"Aiwnios native HolyC frame") : null;
+                         var editor = editing?new HcrtDolDoc.EditorSession(task,compiler,environment,opening):null) {
                         g.editor=editor;
                         try { g.verifyScheduled(task,environment,adamIo,keyboard,mouse,window,first); }
                         finally {g.editor=null;}

@@ -10,8 +10,31 @@ HOST = "aiwnios/runtime/HcrtDolDoc"
 HEAP = "aiwnios/runtime/DataHeap"
 DOCS = Path(__file__).with_name("DolDocChecks.HC")
 STYLE = Path(__file__).with_name("DolDocStyle.HC")
+WELCOME_HASH = Path(__file__).with_name("DolDocWelcomeHash.HC")
 
-def export(binary, root, out, env):
+
+def source_markup_tables(binary, root, env, globs):
+    script=root/"DolDocTablesNative.HC"
+    script.write_bytes(globs+Path(__file__).with_name(script.name).read_bytes())
+    run=subprocess.run([binary,"-F","-dc",script.name],cwd=root,env=env,capture_output=True,check=True,timeout=60)
+    fields=re.findall(rb"^doc-ft (\d+) (-?\d+) (-?\d+)$",run.stdout,re.M)
+    entries=re.findall(rb"^doc-hash (\d+) (-?\d+) ([A-Za-z0-9_]{1,63})$",run.stdout,re.M)
+    counts=re.findall(rb"^doc-end (\d+)$",run.stdout,re.M)
+    if len(counts)!=1 or len(fields)!=int(counts[0]) or len(entries)<80 or len(entries)!=sum(
+            line.startswith(b"doc-hash ") for line in run.stdout.splitlines()):
+        raise ValueError(f"Incomplete native markup dictionary: {run.stdout[-2000:]!r}")
+    code=[b"extern U0 JvmUnsupportedDocLayout();"
+          b"U0 JvmDocMarkupTables() { CHashGeneric *e; doldoc.hash=HashTableNew(512);"
+          b"if (!doldoc.hash) JvmUnsupportedDocLayout;"]
+    for i, df, tf in map(lambda field:tuple(map(int,field)),fields):
+        code.append(b"doldoc.dft_de_flags[%d]=%d; doldoc.dft_type_flags[%d]=%d;" % (i,df,i,tf))
+    for typ,val,label in entries:
+        code.append(b'e=CAlloc(sizeof(CHashGeneric)); e->str=StrNew("%s");'
+                    b'e->type=%s; e->user_data0=%s; HashAdd(e,doldoc.hash);' % (label,typ,val))
+    code.append(b"}")
+    return b"\n".join(code)
+
+def export(binary, root, out, env, markup=False):
     code = out/"DolDoc.HC"
     write=body("DocFile.HC",b"public Bool DocWrite(",b'#help_index "DolDoc"')
     write=write.replace(b"I64 size;", b"I64 *size;").replace(b"buf=DocSave(doc,&size);",
@@ -107,11 +130,34 @@ def export(binary, root, out, env):
     graphics_text=body("GrTextBase.HC",b"Bool TextLenAttrStr(",b"public U0 TextBorder(")
     graphics_text=graphics_text[:graphics_text.index(b"\n}",graphics_text.index(b"Bool TextLenAttr("))+2]
     graphics_text=graphics_text.replace(b"MinI64(",b"JvmDocMin(")
+    if markup:
+        parser=body("DocPlain.HC",b"CDocEntry *PrsDollarCmd(",b"U0 DocEntryToggle(")
+        end=parser.index(b"  } catch {")
+        parser=parser[:end]+b"  }\n  return doc_e;\n}\n"
+        parser=parser.replace(b"  try {",b"  {",1)
+        parser=parser.replace(b"Bsf(de_flags)",b"JvmDocBsf(de_flags)")
+        parser=re.sub(rb'MStrPrint\("[^"]+",st2\)',b'JvmUnsupportedDocString',parser)
+        parser=body("DocPlain.HC",b"I64 PrsDocFlagSingle(",b"U8 *Doc2PlainText(")+parser
+        parser=b"extern I64 JvmDocBsf(I64);\n"+source_markup_tables(binary,root,env,doc_globs)+b"\n"+parser
+        lex_ext=body("LexLib.HC",b"U8 *LexExtStr(")
+        fileload=body("DocFile.HC",b"public U0 DocLoad(",b"public U8 *DocSave(")
+        # Read-only text media: no archive payloads or relative compile includes.
+        fileload=fileload.replace(b"  I64 size=0;\n  CDirContext *dirc;",b"  I64 *size=CAlloc(sizeof(I64));")
+        fileload=fileload.replace(b"FileRead(name2,&size,&doc->file_attr)",b"FileRead(name2,size,&doc->file_attr)")
+        fileload=fileload.replace(b"    if (dirc=DirContextNew(name2)) {\n      DocLoad(doc,src,size);\n      DirContextDel(dirc);\n    }",
+                                  b"    DocLoad(doc,src,*size);")
+        fileload=fileload.replace(b"  Free(name2);",b"  Free(name2);Free(size);")
+        extra=(parser+b"\n"+lex_ext+b"\n"+fileload+b"\n"+
+               Path(__file__).with_name("DolDocMarkup.HC").read_bytes()+WELCOME_HASH.read_bytes())
+        recalc=recalc.replace(b"  if (!(doc->flags & (DOCF_PLAIN_TEXT|DOCF_PLAIN_TEXT_TABS)) ||\n      !(doc->flags & DOCF_NO_CURSOR) ||",
+                              b"  if (!(doc->flags & DOCF_NO_CURSOR) ||")
+    else:
+        extra=b""
     code.write_bytes(b"\n".join([
         b"extern CBlkDevGlbls blkdev; extern I64 __GetTicks();\n",
         doc_globs,gr_globs,bmp,b"extern I64 JvmDocMin(I64,I64);",graphics_text,
         body("StrA.HC",b"U8 *StrUtil(",b"U8 *StrFirstOcc("),
-        b"extern CWinMgrGlbls winmgr;\n",
+        b"extern CWinMgrGlbls winmgr;\nextern I64 LexGetChar(CCmpCtrl *);\n",
         (ROOT/"Src/CQue.HC").read_bytes(),
         body("KMisc.HC",b"Bool LBEqu(",b"U16 EndianU16("),
         body("KExcept.HC",b"Bool BreakLock(",b"\n//BreakUnlock"),
@@ -127,7 +173,7 @@ def export(binary, root, out, env):
         body("DocDblBuf.HC",b"public CDoc *DocPut(",b"public CDoc *DocDisplay("),
         body("DocForm.HC",b"U0 DocFormFwd(",b"U0 DocDataFmt("),
         body("DocRecalcLib.HC",b"public U0 DocTop(",b"public U0 DocCenter("),
-        DOCS.read_bytes(),STYLE.read_bytes(),
+        DOCS.read_bytes(),STYLE.read_bytes(),extra,
     ]))
     methods = [
         "QueIns","QueInsRev","QueRem","QueInit","LBEqu","DocLock","DocUnlock","IsEditableText",
@@ -182,6 +228,21 @@ def export(binary, root, out, env):
         "Mat4x4RotZ":f"{HOST}.unsupportedJD:(JD)J",
         "Mat4x4IdentEqu":"HcrtCompiledGraphics.Mat4x4IdentEqu:(J)J",
     })
+    if markup:
+        imports.pop("PrsDollarCmd")
+        methods.extend(("JvmDocReadWelcome","JvmDocMarkupTables","JvmDocFreeMarkupTables","PrsDollarCmd","PrsDocFlags","PrsDocFlagSingle",
+                        "LexExtStr","DocLoad","DocRead","JvmDocLiteral","JvmDocReleaseLex","JvmDocAssertNoBins","JvmDocVerifyRead","JvmDocWelcomeHash"))
+        imports.update({
+            "CmpCtrlNew":f"{HOST}.newLex:(JJJ)J","CmpCtrlDel":f"{HOST}.closeLex:(J)V",
+            "JvmDocBsf":f"{HOST}.firstBit:(J)J","Lex":f"{HOST}.lex:(J)J","LexGetChar":"HolyCLex.LexGetChar:(J)J",
+            "LexExpressionI64":f"{HOST}.literal:(J)J","LexExpression":f"{HOST}.literal:(J)J",
+            "DefineMatch":f"{HOST}.unsupported3J:(JJJ)J","DocBinPtrRst":f"{HOST}.unsupported2J:(JJ)J",
+            "DocDataScan":f"{HOST}.unsupported2V:(JJ)V","StrMatch":f"{HOST}.unsupported2J:(JJ)J",
+            "HashTableNew":"HcrtCompiledGraphics.HashTableNew:(JJ)J","HashAdd":"HcrtCompiledGraphics.HashAdd:(JJ)V",
+            "FileRead":f"{HOST}.readMarkup:(JJJ)J","FileNameAbs":f"{HOST}.readonlyPath:(JJ)J",
+            "DocBinsValidate":f"{HOST}.checkNoBinary:(J)V","FilesFindMatch":f"{HOST}.noHighlight:(JJJ)J",
+            "DocBorderLstDraw":f"{HOST}.unsupported1V:(J)V",
+        })
     data={n:f"{HOST}.{m}:()J" for n,m in {
         "doldoc":"docState","gr":"graphics","winmgr":"winmgr","cnts":"counts","blkdev":"blkdev",
         "text":"text",
@@ -218,3 +279,30 @@ def reference(binary,root,env):
         raise ValueError(f"Native styled layout was not verified: {run.stdout[-2000:]}")
     checked.append(f"boot-doldoc-style {style[0]}")
     return checked
+
+
+def welcome_reference(binary,root,env):
+    script=root/"DolDocWelcomeNative.HC"
+    script.write_bytes(WELCOME_HASH.read_bytes()+Path(__file__).with_name(script.name).read_bytes())
+    run=subprocess.run([binary,"-F","-dc",script.name],cwd=root,env=env,capture_output=True,check=True,timeout=60)
+    match=re.findall(rb"^boot-doldoc-open \d+ \d+ [0-9A-F]{16}$",run.stdout,re.M)
+    if len(match)!=1:
+        raise ValueError(f"Native Start.DD failed: {run.stdout[-2000:]!r}")
+    return match[0].decode("ascii")
+
+
+def prepare_welcome_media(binary,root,out,jdk,with_prompt):
+    import shutil
+    if not with_prompt:
+        from lexer import probe as lex
+        work=root/"jvm-welcome-lexer"
+        work.mkdir()
+        lex.build(work,binary,root,jdk)
+        for path in (work/"HolyCLex.class",work/"aiwnios/runtime/LexUnavailable.class",
+                     *(work/"lex-tables").glob("*.bin")):
+            target=out/path.relative_to(work)
+            target.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(path,target)
+    boot=out/"boot"
+    boot.mkdir(exist_ok=True)
+    shutil.copyfile(ROOT/"Doc/Start.DD",boot/"Start.DD")

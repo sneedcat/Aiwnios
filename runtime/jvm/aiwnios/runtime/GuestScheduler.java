@@ -4,7 +4,7 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.PriorityQueue;
@@ -21,13 +21,26 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class GuestScheduler {
     private static final MethodType SIGNATURE = MethodType.methodType(void.class, long.class);
     private static final ThreadLocal<Worker> ACTIVE = new ThreadLocal<>();
-    private record Worker(GuestScheduler scheduler, Entry entry) {}
+    private static final class Worker {
+        final GuestScheduler scheduler;
+        final Entry entry;
+        boolean suspended,cancelled;
+        Sleeper sleeper;
+        Worker(GuestScheduler scheduler,Entry entry) {
+            this.scheduler=scheduler;
+            this.entry=entry;
+        }
+    }
     private record Sleeper(Worker worker, long deadline, long order) {}
     // Signed subtraction orders nanoTime values within the supported window.
     private static final long NANOS_PER_MILLI = 1_000_000;
     private static final long MAX_SLEEP_MILLIS = Long.MAX_VALUE / 2 / NANOS_PER_MILLI;
     private static final class Cancelled extends RuntimeException {
         Cancelled() { super("Another guest task failed", null, false, false); }
+    }
+
+    private static final class TaskCancelled extends RuntimeException {
+        TaskCancelled() { super("Guest task was stopped",null,false,false); }
     }
 
     /** The task and all raw pointers it uses must stay live until run returns. */
@@ -47,7 +60,7 @@ public final class GuestScheduler {
         return compare == 0 ? Long.compare(a.order, b.order) : compare;
     });
     private long sleepOrder;
-    private final HashSet<Long> live = new HashSet<>();
+    private final HashMap<Long,Worker> live = new HashMap<>();
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
     // turn is a predicate protected by lock, not a notification token.
@@ -96,9 +109,60 @@ public final class GuestScheduler {
         var scheduler = worker.scheduler;
         scheduler.lock.lock();
         try {
-            if (scheduler.failure != null) throw new Cancelled();
+            scheduler.checkRunning(worker);
             scheduler.launch(Objects.requireNonNull(entry));
         } finally { scheduler.lock.unlock(); }
+    }
+
+    /** Update a single live worker without inadvertent resumption at its timer. */
+    public static boolean suspendTask(long task,boolean suspended) {
+        var who=active();
+        var scheduler=who.scheduler;
+        scheduler.lock.lock();
+        try {
+            scheduler.checkRunning(who);
+            var worker=scheduler.live.get(task);
+            if(worker==null || worker.cancelled) return false;
+            boolean prior=worker.suspended;
+            if(prior==suspended) return prior;
+            worker.suspended=suspended;
+            if(suspended) scheduler.ready.remove(worker);
+            else if(worker!=scheduler.turn && worker.sleeper==null)
+                scheduler.ready.addLast(worker);
+            return prior;
+        } finally {scheduler.lock.unlock();}
+    }
+
+    /** Stop only the selected worker, at its next scheduling boundary. */
+    public static boolean stopTask(long task,boolean wait) {
+        var who=active();
+        var scheduler=who.scheduler;
+        scheduler.lock.lock();
+        try {
+            scheduler.checkRunning(who);
+            var worker=scheduler.live.get(task);
+            if(worker==null) return false;
+            if(!worker.cancelled) {
+                worker.cancelled=true;
+                worker.suspended=false;
+                if(worker.sleeper!=null) {
+                    scheduler.sleeping.remove(worker.sleeper);
+                    worker.sleeper=null;
+                }
+                if(worker==who) throw new TaskCancelled();
+                if(!scheduler.ready.contains(worker)) scheduler.ready.addLast(worker);
+            }
+            if(wait) {
+                // All entries ahead of this worker (including the stopped
+                // task's single turn to unwind) run before we regain the CPU.
+                if(!who.suspended) scheduler.ready.addLast(who);
+                scheduler.advance();
+                scheduler.awaitTurn(who);
+                if(scheduler.live.containsKey(task))
+                    throw new IllegalStateException("Stopped guest task did not unwind");
+            }
+            return true;
+        } finally {scheduler.lock.unlock();}
     }
 
     private static Worker active() {
@@ -109,8 +173,9 @@ public final class GuestScheduler {
 
     // Only called under lock. A new task has no permit until selected by advance.
     private void launch(Entry entry) {
-        if (!live.add(entry.task)) throw new IllegalArgumentException("Duplicate scheduled task");
         var worker = new Worker(this, entry);
+        if(live.putIfAbsent(entry.task,worker)!=null)
+            throw new IllegalArgumentException("Duplicate scheduled task");
         try {
             Thread thread = Thread.ofVirtual().name("HolyC-" + threads.size()).unstarted(() -> worker(worker));
             ready.addLast(worker);
@@ -178,18 +243,34 @@ public final class GuestScheduler {
                          catch (InterruptedException cleared) { interrupted = true; }
                 }
             }
-            if (failure != null) throw new Cancelled();
+            checkRunning(worker);
         } finally {
             if (interrupted) Thread.currentThread().interrupt();
         }
     }
 
-    // Only called under lock. A failed worker releases all sleepers immediately
-    // so each is chosen once to unwind, without running any more guest code.
+    private void checkRunning(Worker worker) {
+        if(failure!=null) throw new Cancelled();
+        if(worker.cancelled) throw new TaskCancelled();
+    }
+
+    // Only called under lock. Global failure releases everyone immediately
+    // so each is chosen once to unwind without running further guest code.
     private void wakeReady() {
-        long now = System.nanoTime();
-        while (!sleeping.isEmpty() && (failure != null || sleeping.peek().deadline - now <= 0))
-            ready.addLast(sleeping.poll().worker);
+        if(failure!=null) {
+            for(var worker:live.values()) {
+                worker.sleeper=null;
+                if(worker!=turn && !ready.contains(worker)) ready.addLast(worker);
+            }
+            sleeping.clear();
+            return;
+        }
+        long now=System.nanoTime();
+        while(!sleeping.isEmpty() && sleeping.peek().deadline-now<=0) {
+            var worker=sleeping.poll().worker;
+            worker.sleeper=null;
+            if(!worker.suspended) ready.addLast(worker);
+        }
     }
 
     private void advance() {
@@ -201,10 +282,10 @@ public final class GuestScheduler {
     private void handoff(Worker worker) {
         lock.lock();
         try {
-            if (failure != null) throw new Cancelled();
+            checkRunning(worker);
             wakeReady();
-            if (ready.isEmpty()) return;
-            ready.addLast(worker);
+            if(ready.isEmpty() && !worker.suspended) return;
+            if(!worker.suspended) ready.addLast(worker);
             advance();
             awaitTurn(worker);
         } finally { lock.unlock(); }
@@ -213,8 +294,9 @@ public final class GuestScheduler {
     private void park(Worker worker, long nanos) {
         lock.lock();
         try {
-            if (failure != null) throw new Cancelled();
-            sleeping.add(new Sleeper(worker, System.nanoTime() + nanos, sleepOrder++));
+            checkRunning(worker);
+            worker.sleeper=new Sleeper(worker,System.nanoTime()+nanos,sleepOrder++);
+            sleeping.add(worker.sleeper);
             advance();
             awaitTurn(worker);
         } finally { lock.unlock(); }
@@ -231,6 +313,8 @@ public final class GuestScheduler {
             try (var scope = owner.enterTask(entry.task)) {
                 TaskDispatch.run(owner, fsOffset, entry.task, gsOffset, cpu, entry.body, entry.argument);
             } finally { ACTIVE.remove(); }
+        } catch (TaskCancelled expected) {
+            // The individual worker still unwinds its guest scopes.
         } catch (Throwable t) {
             error = t;
         } finally {

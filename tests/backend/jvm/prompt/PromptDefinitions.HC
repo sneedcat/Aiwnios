@@ -152,11 +152,11 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
     LexExcept(cc,"Expected a function body with at most sixteen scalar parameters");
   arg=fn->member_lst_and_root;
   for(i=0;i<fn->arg_cnt;i++,arg=arg->next)
-    if((arg->member_class!=cmp.internal_types[RT_I64-RT_I0] &&
+    if((!(RT_I8<=arg->member_class->raw_type<=RT_U64) &&
         arg->member_class!=cmp.internal_types[RT_F64-RT_I0] &&
         !arg->member_class->ptr_stars_cnt) || arg->fun_ptr ||
        !arg->cir_local_id || arg->flags&(MLF_DFT_AVAILABLE|MLF_DOT_DOT_DOT|MLF_LASTCLASS))
-      LexExcept(cc,"Only word, float, or typed pointer parameters at the prompt");
+      LexExcept(cc,"Only integral, float, or typed pointer parameters at the prompt");
   fn->exe_addr=slot;
   LBtr(&fn->flags,Cf_EXTERN);
   cc->htc.local_var_lst=cc->htc.fun=fn;

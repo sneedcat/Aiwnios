@@ -323,6 +323,22 @@ def scalar_records(binary,native,env,argv,options):
                      b'session 12 1 51\ndefinitions 4')
 
 
+def integral_arguments(binary,native,env,argv,options):
+    cases=[
+        ('I64 Preserve(Bool x){return x;}',None), ('Preserve(7);',7), ('Preserve(-1);',-1),
+        ('I64 MixWidths(I8 a,U8 b,I16 c,U16 d,I32 e,U32 f){return a+b+c+d+e+f;}',None),
+        ('MixWidths(255,255,65535,65535,4294967295,4294967295);',4295033082),
+        ('MixWidths(256,256,65536,65536,4294967296,4294967296);',0),
+        ('I64 Rop(CColorROPU32 color){return color.c1.rop;}',None),
+        ('Rop(0x12345678);',18),
+        ('I64 Echo(I64 x){return Preserve(x)+Rop(x);}',None),
+        ('Echo(19);',19),
+        ('1+;','error'), ('Echo(51);',51),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-integral-arguments',cases,
+                     b'session 7 1 51\ndefinitions 4')
+
+
 def addressable_locals(binary,native,env,argv,options):
     cases=[
         ('I64 Bump(I64 *p){*p=*p+3;return *p;}',None),
@@ -742,6 +758,7 @@ def run(binary,boot,jdk,air,out):
     layout_queries(binary,native,env,argv,options)
     record_locals(binary,native,env,argv,options)
     scalar_records(binary,native,env,argv,options)
+    integral_arguments(binary,native,env,argv,options)
     addressable_locals(binary,native,env,argv,options)
     assignment_expressions(binary,native,env,argv,options)
     compound_division(binary,native,env,argv,options)

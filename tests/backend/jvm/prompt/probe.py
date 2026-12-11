@@ -104,6 +104,29 @@ def globals_cases(binary,native,env,argv,options):
     persistent_cases(binary,native,env,argv,options,'prompt-globals',cases,b'session 12 4 0\ndefinitions 7')
 
 
+def large_includes(binary,native,env,argv,options):
+    source=b'I64 Accumulate(I64 n){\n'+b'n+=1;\n'*160+b'return n;\n}\n'
+    for dest in (native,options['cwd']): (dest/'Large.HC').write_bytes(source)
+    (native/'LargeOracle.HC').write_bytes(
+        b'#include "T:/Large.HC"\n"large include %d\\n",Accumulate(4);\nExitAiwnios(0);\n')
+    reference=subprocess.run([binary,'-F','-dc','LargeOracle.HC'],cwd=native,env=env,
+        stdin=subprocess.DEVNULL,capture_output=True,check=True,timeout=30)
+    if b'large include 164' not in reference.stdout.splitlines():
+        raise ValueError(f'Native large source reference failed: {reference.stdout[-2000:]!r}')
+    isolate=options['cwd']
+    (isolate/'Nested.HC').write_bytes(b'U0 Nest() {'+b'{'*140+b';'+b'}'*140+b'}\n')
+    (isolate/'TokenLimit.HC').write_bytes(b'U0 TooLong() {'+b';'*34000+b'}\n')
+    data=(b'#include "T:/Large.HC";\nAccumulate(4);\n#include "T:/Nested.HC";\n'
+          b'#include "T:/TokenLimit.HC";\n21*2+9;\n')
+    result=subprocess.run([*argv,'--definitions'],input=data,timeout=30,**options_for_run(options))
+    wanted=(b' ans=0x000000A4=164\n>',b'Compiler: HolyC statement nesting exceeds 128\n>',
+            b'Compiler: HolyC source exceeds the compiler token budget\n>',b' ans=0x00000033=51\n>',
+            b'\nsession 2 2 51\ndefinitions 1\n')
+    if result.returncode or not all(text in result.stdout for text in wanted) or not result.stdout.endswith(wanted[-1]):
+        raise ValueError(f'Large include and recovery differed: {result.stdout!r} {result.stderr[-2000:]!r}')
+    print('Large mounted source matches native and both parser bounds recover in the same prompt.')
+
+
 def discarded_calls(binary,native,env,argv,options):
     cases=[
         ('I64 Hits[1];',None), ('U0 Touch(){Hits[0]+=1;}',None),
@@ -389,6 +412,7 @@ def run(binary,boot,jdk,air,out):
     primitive_views(binary,native,env,argv,options)
     discarded_calls(binary,native,env,argv,options)
     includes(binary,native,env,argv,options)
+    large_includes(binary,native,env,argv,options)
 
 
 if __name__=='__main__':

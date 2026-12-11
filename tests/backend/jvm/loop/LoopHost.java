@@ -24,7 +24,12 @@ import static aiwnios.runtime.HolyCLexHost.method;
 /** Compile and load trusted HolyC integer, floating-point, and pointer modules. */
 public final class LoopHost {
     private static DataHeap heap;
-    private static long tokens, argcTable, scratchFree, asmName, staticCount;
+    private static final long DEFAULT_TOKEN_LIMIT=512, FILE_TOKEN_LIMIT=32768;
+    private static long tokens, tokenLimit=DEFAULT_TOKEN_LIMIT, argcTable, scratchFree, asmName, staticCount;
+
+    static final class TokenBudget extends IllegalArgumentException {
+        TokenBudget() { super("HolyC source exceeds the compiler token budget"); }
+    }
 
     public static long fill(long dst,long ch,long n) {
         if(n!=0) heap.allocationTail(dst).asSlice(0,n).fill((byte)ch);
@@ -34,11 +39,14 @@ public final class LoopHost {
     public static long prs_stk_free() {return scratchFree;}
     public static long aiwn_asm_sym_name() {return asmName;}
     public static long aiwn_static_cnt() {return staticCount;}
-    static void resetTokenBudget() { tokens=0; }
+    static void resetTokenBudget() { tokens=0; tokenLimit=DEFAULT_TOKEN_LIMIT; }
+    static void mountedSourceBudget(long bytes) {
+        tokenLimit=Math.min(FILE_TOKEN_LIMIT,DEFAULT_TOKEN_LIMIT+2*bytes);
+    }
     public static long Lex(long cc) throws Throwable {
-        // The original CPrsStk has three unchecked 255-entry stacks.
-        // Bound total input tokens before entering any larger live parser depth.
-        if(++tokens>512) throw new IllegalArgumentException("HolyC function exceeds runtime token budget");
+        // A total token budget is separate from the bounded guest expression
+        // stacks, include depth, and recursive statement depth.
+        if(++tokens>tokenLimit) throw new TokenBudget();
         return HolyCLexHost.Lex(cc);
     }
     public static void LexExcept(long cc,long message) {
@@ -204,7 +212,7 @@ public final class LoopHost {
         }
         if(counts.length!=tableSize) throw new IllegalStateException("compiler operator metadata extent mismatch");
         heap=data;
-        tokens=0;
+        resetTokenBudget();
         long cc=HolyCLexHost.prepare(lexer,data,source);
         types.invokeExact(alloc(clsSize),alloc(clsSize),alloc(clsSize));
         scratchFree=alloc(8); asmName=alloc(64); staticCount=alloc(8);

@@ -143,6 +143,8 @@ def build(work,binary,boot,jdk,prompt=False):
         b'\t\t    g_lb->hi=3;\n'
         b'\t\t    RPNAddNew(cc,IC_LABEL,g_lb,0,FALSE);\n'
         b'\t\t  }\n') # Native SysUntry runs before evaluating the return expression.
+    ss=replace_one(ss,b"    cc->stmt_lvl++;",
+        b'    if (cc->stmt_lvl>=128) LexExcept(cc,"HolyC statement nesting exceeds 128");\n    cc->stmt_lvl++;')
     kh=(ROOT/'Src/KHashA.HC').read_bytes()
     lxl=(ROOT/'Src/LexLib.HC').read_bytes()
     prs_var=(ROOT/'Src/PrsVar.HC').read_bytes()

@@ -659,3 +659,10 @@ current JVM carrier's actual HolyC task/CPU addresses, with the original
 `CTask *` and `CCPU *` types. The prompt does not substitute a synthetic
 task. The graphical shell's real `Fs->addr==Fs` reads back its own task
 through the managed pointer return and original record metadata.
+
+
+A mounted source file can exceed the interactive 512-token command budget.
+The compiler uses a bounded source-driven budget, capped at 32,768 tokens
+per command. The lexer stops text at the original NUL; binary tail bytes
+do not expand the limit. The statement nesting limit is 128 and budget
+violations recover to the same prompt instead of killing its guest task.

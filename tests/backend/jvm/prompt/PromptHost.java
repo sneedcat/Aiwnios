@@ -60,7 +60,7 @@ public final class PromptHost {
         Set<String> externalRecordNames=Set.of();
         Global pendingGlobal;
         long cc,token;
-        int reads,compiled,errors,sourceBytes,sourceFiles;
+        int reads,compiled,errors,sourceBytes,sourceTextBytes,sourceFiles;
         final boolean continuous;
         boolean eof,guestFailure;
         String diagnostic;
@@ -253,6 +253,10 @@ public final class PromptHost {
             includeName=allocateString(s,file.name());
             method(s.lexer,"LexIncludeStr",void.class,4).invokeExact(cc,includeName,bytes,1L);
             s.sourceBytes+=source.length;
+            int text=0;
+            while(text<source.length && source[text]!=0) text++;
+            s.sourceTextBytes+=text;
+            LoopHost.mountedSourceBudget(s.sourceTextBytes);
         } catch(Throwable failure) {
             DataHeap.free(bytes);
             throw failure;
@@ -581,7 +585,7 @@ public final class PromptHost {
         if(s.cc!=0 || s.compilerScope!=null || buffer!=0 || filename!=0)
             throw new IllegalStateException("Unexpected prompt compiler context");
         s.compilerHeap=s.heap.registerHeap();
-        s.sourceBytes=s.sourceFiles=0;
+        s.sourceBytes=s.sourceTextBytes=s.sourceFiles=0;
         try {
             s.compilerScope=s.heap.enter(s.compilerHeap);
             s.cc=LoopHost.initialize(s.lexer,s.guest,s.heap,new byte[0]);
@@ -632,7 +636,7 @@ public final class PromptHost {
         long titleSource=(long)method(s.guest,"PromptTitleSource",long.class,0).invokeExact();
         try {
             return (long)method(s.guest,"PromptTryBody",long.class,1).invokeExact(cc);
-        } catch(SourceFailure rejected) {
+        } catch(SourceFailure | LoopHost.TokenBudget rejected) {
             method(s.guest,"PromptCompilerExcept",void.class,1).invokeExact(cc);
             s.diagnostic=rejected.getMessage();
             s.errors++;

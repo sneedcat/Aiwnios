@@ -21,6 +21,8 @@ def prepare(binary, root, out, env):
         body("GrPrimatives.HC",b"Bool GrLinePlot(",b"public Bool GrLine("),
         body("GrPrimatives.HC",b"public Bool GrCircle(",b"public Bool GrEllipse("),
         Path(__file__).with_name("CircleRaster.HC").read_bytes(),
+        body("KMathB.HC",b"#define LIN_CONGRUE_A",b"U32 RandU32("),
+        Path(__file__).with_name("GameRandomCheck.HC").read_bytes(),
         b"I64 CirclePixels(CDC *dc) {return dc->body;}",
         b"""
 I64 SleepCheck(Bool idle)
@@ -39,7 +41,7 @@ I64 SleepCheck(Bool idle)
 }
 """,
     )))
-    methods = "Circle,GrPlot1,GrLinePlot,GrCircle,CircleRaster,CirclePixels,Sleep,SleepCheck"
+    methods = "Circle,GrPlot1,GrLinePlot,GrCircle,CircleRaster,CirclePixels,Sleep,SleepCheck,RandU16,RandI32,GameRandomCheck"
     imports = {
         "__GetTicks":"aiwnios/runtime/GuestHostIO.ticksMillis:()J",
         "Yield":"aiwnios/runtime/GuestScheduler.yieldTask:()V",

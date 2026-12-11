@@ -37,6 +37,8 @@ I64 PromptTypeInfo(I64 address,I64 field)
   case 19: return RT_I64;
   case 20: return RT_PTR;
   case 21: return RT_U64; // Bool
+  case 22: return RT_U16;
+  case 23: return RT_I32;
   }
   return 0;
 }

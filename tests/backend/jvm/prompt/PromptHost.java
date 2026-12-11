@@ -176,6 +176,12 @@ public final class PromptHost {
         var sleep=lookup.findStatic(raster,"Sleep",MethodType.methodType(void.class,long.class));
         registerPlatform(s,"Sleep",MethodHandles.filterReturnValue(sleep,MethodHandles.constant(long.class,0L)),
             new Parameter(voidType,null,0),word,List.of(integer),List.of(word),Map.of());
+        var random=MethodType.methodType(long.class);
+        long u16=(long)s.typeInfo.invokeExact(0L,22L), i32=(long)s.typeInfo.invokeExact(0L,23L);
+        registerPlatform(s,"RandU16",lookup.findStatic(raster,"RandU16",random),
+            new Parameter(u16,null,0),word,List.of(),List.of(),Map.of());
+        registerPlatform(s,"RandI32",lookup.findStatic(raster,"RandI32",random),
+            new Parameter(i32,null,0),word,List.of(),List.of(),Map.of());
     }
 
     private static Session current() {

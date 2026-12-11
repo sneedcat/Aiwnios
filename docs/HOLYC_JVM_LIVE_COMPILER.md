@@ -65,11 +65,33 @@ The JVM path uses managed CIR-to-AIR lowering, class definition, and
 AIR’s managed-call registry. It needs no native compiler bridge or
 executable guest addresses.
 
+### Calling a different live module
+
+Declare an `extern` prototype in the caller's HolyC, as in
+[ImportedScore.HC](../examples/holyc-jvm/live/ImportedScore.HC). Bind it
+when compiling, either directly to a Java/HolyC function or to a
+`ProgramLinker.Publication` import slot:
+
+```java
+var provider = LoopHost.compile(providerSource);  // defines I64 Weight(I64,I64)
+var caller = LoopHost.compile(callerSource, Map.of("Weight", provider.exportHandle("Weight")));
+long result = caller.invoke("Score", 7);
+```
+
+All declared imports must be bound, and the JVM signature must match
+exactly (word parameters and word result). An import is not re-exported.
+Bindings belong to the generated hidden class, so two compilations of an
+identical caller can use different providers. To support provider unloading
+and later replacement, bind `publication.wordImport("Weight")` instead.
+In this form each invocation checks the live namespace; an unbound slot fails
+rather than calling stale code. Neither binding strategy resolves native
+symbols. The standalone CLI supplies no imports.
+
 ## Limits
 
 This is not the full `Cmp`/prompt entry point of a booted HCRT. The bounded
 profile doesn't yet cover general types, floats, pointer-to-pointer, local arrays, by-value aggregates, array members,
-external imports, prototypes or forward calls, preprocessing,
+data/FFI imports, undeclared forward calls, preprocessing,
 exceptions, switch, chained relational comparisons, or complete compiler
 semantics. The native C `air_lower_full` is not executed in the JVM;
 the signed-word adapter matches a tested subset. Original HolyC sources

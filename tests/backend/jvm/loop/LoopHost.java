@@ -5,6 +5,9 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.constant.ClassDesc;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -120,6 +123,12 @@ public final class LoopHost {
             } finally { if(!success) namespace.close(); }
         }
 
+        public MethodHandle exportHandle(String name) throws ReflectiveOperationException {
+            Export export=exports.stream().filter(e->e.name().equals(name)).findFirst()
+                .orElseThrow(()->new IllegalArgumentException("Function not found: "+name));
+            return method(type,name,long.class,export.arity());
+        }
+
         public long invoke(String name,long... values) throws Throwable {
             Export export=exports.stream().filter(e->e.name().equals(name)).findFirst()
                 .orElseThrow(()->new IllegalArgumentException("Function not found: "+name));
@@ -182,12 +191,20 @@ public final class LoopHost {
 
     /** Compile one complete trusted .HC module in the running JVM. */
     public static synchronized CompiledModule compile(byte[] source) throws Throwable {
+        return compile(source,Map.of());
+    }
+
+    /** Bind only explicitly declared HolyC externs to supplied Java or guest
+     * MethodHandles. Handles must have the exact word ABI; no adaptation or
+     * fallback to native lookup. The generated hidden class owns the bindings. */
+    public static synchronized CompiledModule compile(byte[] source,Map<String,MethodHandle> imports) throws Throwable {
+        imports=Map.copyOf(imports);
         if(source.length>4096) throw new IllegalArgumentException("HolyC module exceeds input budget");
         source=source.clone();
         for(byte b:source) if(b==0) throw new IllegalArgumentException("NUL in HolyC source");
         Class<?> lexer=Class.forName("HolyCLex"), expr=Class.forName("HolyCLoop");
         var bind=method(expr,"LoopBind",void.class,1);
-        var parse=method(expr,"LoopFunction",long.class,2);
+        var parse=method(expr,"LoopFunction",long.class,3);
         var signature=method(expr,"LoopSignature",long.class,2);
         var variable=method(expr,"LoopVariable",long.class,2);
         var inspect=method(expr,"LoopData",long.class,3);
@@ -197,20 +214,36 @@ public final class LoopHost {
         var opCode=method(expr,"ExpressionOpcode",long.class,1);
         var node=method(expr,"ExpressionNode",long.class,3);
         var functions=new ArrayList<AirWordClass.Function>();
+        var bindings=new ArrayList<MethodHandle>();
+        var importSlots=new ArrayList<Integer>();
+        var exports=new ArrayList<Export>();
         try(var data=new DataHeap(32L<<20); var scope=data.enter(data.registerHeap());
             var strings=GuestStrings.enter(data); var lexBlobs=strings.registerModule(lexer);
             var exprBlobs=strings.registerModule(expr)) {
             long cc=initialize(lexer,expr,data,source);
             bind.invokeExact(cc);
+            long flag=alloc(8);
             for(long slot=0;;slot++) {
-                long name=(long)parse.invokeExact(cc,slot);
+                long name=(long)parse.invokeExact(cc,slot,flag);
                 if(name==0) break;
                 if(slot>=24) throw new IllegalArgumentException("Too many module functions");
                 String symbol=data.allocation(name).getString(0);
+                int nargs=Math.toIntExact((long)signature.invokeExact(cc,0L));
+                if(data.allocation(flag).get(ValueLayout.JAVA_LONG,0)!=0) {
+                    var handle=imports.get(symbol);
+                    Class<?>[] params=new Class<?>[nargs];
+                    java.util.Arrays.fill(params,long.class);
+                    if(handle==null || !handle.type().equals(MethodType.methodType(long.class,params)))
+                        throw new IllegalArgumentException("Unbound or incompatible HolyC extern: "+symbol);
+                    bindings.add(handle);
+                    importSlots.add(Math.toIntExact(slot));
+                    functions.add(new AirWordClass.Function(symbol,nargs,0,List.of(),List.of()));
+                    continue;
+                }
+                exports.add(new Export(symbol,nargs));
                 long nodes=(long)count.invokeExact(cc);
                 if((long)valid.invokeExact(cc,nodes)==0)
                     throw new AssertionError("CIR list and execution order disagree");
-                int nargs=Math.toIntExact((long)signature.invokeExact(cc,0L));
                 long nvars=(long)signature.invokeExact(cc,1L);
                 if(nvars<nargs || nvars>64) throw new IllegalArgumentException("Bad source locals");
                 var locals=new ArrayList<Long>();
@@ -220,12 +253,23 @@ public final class LoopHost {
         } finally {
             clearCompiler();
         }
-        byte[] bytes=AirWordClass.emitModule("LiveHolyC"+NEXT_CLASS.getAndIncrement(),functions,LiveDataMemory.class.describeConstable().orElseThrow());
-        Class<?> compiled=new ClassLoader() {
-            Class<?> loadBytes() { return defineClass(null,bytes,0,bytes.length); }
-        }.loadBytes();
-        return new CompiledModule(compiled,bytes,
-            functions.stream().map(f->new Export(f.name(),f.argc())).toList());
+        if(imports.size()!=bindings.size()) throw new IllegalArgumentException("Undeclared HolyC import binding");
+        if(exports.isEmpty()) throw new IllegalArgumentException("No function definitions in HolyC module");
+        String name="LiveHolyC"+NEXT_CLASS.getAndIncrement();
+        ClassDesc memory=LiveDataMemory.class.describeConstable().orElseThrow();
+        byte[] bytes;
+        Class<?> compiled;
+        if(bindings.isEmpty()) {
+            bytes=AirWordClass.emitModule(name,functions,memory);
+            compiled=new ClassLoader() {
+                Class<?> loadBytes() {return defineClass(null,bytes,0,bytes.length);}
+            }.loadBytes();
+        } else {
+            var owner=ClassDesc.of(LoopHost.class.getPackageName(),name);
+            bytes=AirWordClass.emitModule(owner,functions,memory,importSlots);
+            compiled=MethodHandles.lookup().defineHiddenClassWithClassData(bytes,List.copyOf(bindings),true).lookupClass();
+        }
+        return new CompiledModule(compiled,bytes,exports);
     }
 
     public static void main(String[] args) throws Throwable {

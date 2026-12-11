@@ -222,7 +222,7 @@ def build(work,binary,boot,jdk,prompt=False):
     runtime=ROOT/'runtime/jvm/aiwnios/runtime'
     run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,stub,HERE/'LoopHost.java',HERE/'LiveDataMemory.java',
         HERE/'CirLoopLowering.java',HERE.parent/'expression/CirWordLowering.java',
-        HERE/'LiveCompilerTaskOracle.java',HERE/'LiveArrayOracle.java',HERE/'LiveRecordOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
+        HERE/'LiveCompilerTaskOracle.java',HERE/'LiveArrayOracle.java',HERE/'LiveRecordOracle.java',HERE/'LiveImportsOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
         runtime/'ProgramLinker.java',
         AIR_ROOT/'runtime/java/air/runtime/TaskContext.java',
         AIR_ROOT/'runtime/java22/air/runtime/NativeCalls.java',
@@ -374,6 +374,27 @@ ExitAiwnios(0);
                    stdout=subprocess.PIPE).stdout.splitlines()
     if got_record!=expected_records:
         raise ValueError(f'Native/JVM records mismatch: {got_record!r} vs {expected_records!r}')
+    imports_src=(ROOT/'examples/holyc-jvm/live/ImportedScore.HC').read_bytes()
+    providers=b"""I64 Weight(I64 value,I64 multiplier) {return value*multiplier+value;}
+I64 DifferentWeight(I64 x,I64 y) {return x-y;}
+"""
+    args=(-8,0,1,7,111,2000000000)
+    calls=''.join(f'"import %d %d\\n",{i},Score({i});\n' for i in args).encode()
+    (native/'NativeImports.HC').write_bytes(imports_src+providers+calls+b'ExitAiwnios(0);\n')
+    ref_import=run(binary,'-F','-dc','NativeImports.HC',cwd=native,env=env,stdin=subprocess.DEVNULL,
+                   stdout=subprocess.PIPE,stderr=subprocess.STDOUT).stdout
+    expected_imports=[r for r in ref_import.splitlines() if r.startswith(b'import ')]
+    if len(expected_imports)!=len(args):
+        raise ValueError(f'native compiler did not run extern fixtures: {ref_import[-2000:]!r}')
+    import_file=separate/'ImportedScore.HC'
+    provider_file=separate/'Provider.HC'
+    import_file.write_bytes(imports_src)
+    provider_file.write_bytes(providers)
+    got_import=run(*java[:-1],'aiwnios.runtime.LiveImportsOracle',import_file,provider_file,cwd=separate,
+                   env=runtime_env,stdout=subprocess.PIPE).stdout.splitlines()
+    if got_import!=expected_imports:
+        raise ValueError(f'Native/JVM extern mismatch: {got_import!r} vs {expected_imports!r}')
+    print(f'{len(expected_imports)} cross-module extern results matched native; unload, rebind and ABI checks passed.')
     print('Packed class fields, struct indexing and union overlay matched native.')
     print('Live I64*/U8* indexed writes/reads and array sums matched native; invalid extents rejected.')
     print(task_result.decode(),end='')

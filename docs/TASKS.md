@@ -141,3 +141,7 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
   unaligned fields, record-array indexing and union overlap. By-value
   aggregates and array members remain open.
 - [x] Run the original JVM HolyC terminal session with compiler-error recovery after KMain; see [HOLYC_JVM_PROMPT.md](HOLYC_JVM_PROMPT.md).
+* Live JVM compiler: explicitly bound word-ABI extern functions can call
+  separately compiled HolyC modules or embedder methods. Verified independent
+  bindings of identical source, signature mismatch, unload and rebinding;
+  native symbol lookup/data imports and floating-point imports are not bound.

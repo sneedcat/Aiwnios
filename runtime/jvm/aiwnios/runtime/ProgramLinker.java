@@ -156,6 +156,26 @@ public final class ProgramLinker implements AutoCloseable {
             return dispatch(call,rawArgs);
         }
 
+        /** Typed word-ABI view for class-data bindings in newly emitted guest code.
+         * Delegate every invocation back to this slot: unloading/replacing the
+         * provider must not leave a permanently captured executable handle. */
+        public MethodHandle wordImport(String alias) {
+            synchronized(ProgramLinker.this) {
+                Slot s=slot(this,alias);
+                if(!(s.request.type() instanceof CallType c))
+                    throw new IllegalArgumentException("Not a function import: "+alias);
+                MethodType exact=parse(c.signature());
+                if(exact.returnType()!=long.class || exact.parameterList().stream().anyMatch(t->t!=long.class))
+                    throw new IllegalArgumentException("Not a word function import: "+alias);
+                try {
+                    var dispatch=MethodHandles.lookup().findVirtual(Publication.class,"invokeImport",
+                        MethodType.methodType(long.class,String.class,long[].class)).asFixedArity().bindTo(this);
+                    return MethodHandles.insertArguments(dispatch,0,alias)
+                        .asCollector(long[].class,exact.parameterCount());
+                } catch(ReflectiveOperationException impossible) { throw new AssertionError(impossible); }
+            }
+        }
+
         @Override public void close() {
             synchronized(ProgramLinker.this) {
                 if(!retired) unpublish(this);

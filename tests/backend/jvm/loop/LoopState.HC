@@ -19,6 +19,7 @@ U0 LoopBind(CCmpCtrl *cc) {
   HashAdd(i,h);
   byte_type->str=StrNew("U8");
   HashAdd(byte_type,h);
+  CmpAddKw(h,"extern",KW_EXTERN);
   CmpAddKw(h,"class",KW_CLASS);
   CmpAddKw(h,"union",KW_UNION);
   CmpAddKw(h,"while",KW_WHILE);
@@ -35,7 +36,7 @@ Bool LoopDataType(CHashClass *t) {
   if(t==cmp.internal_types[RT_I64-RT_I0]) return TRUE;
   return t && t->ptr_stars_cnt==1 && t->type&HTT_CLASS;
 }
-U8 *LoopFunction(CCmpCtrl *cc,I64 function_index) {
+U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
   ManagedDeclScratch *decl;
   CHashClass *type;
   CHashFun *f;
@@ -51,6 +52,8 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index) {
     if(cc->token!=';') LexExcept(cc,"Missing ';' after class declaration");
     Lex(cc);
   }
+  *is_import=PrsKeyWord(cc)==KW_EXTERN;
+  if(*is_import) Lex(cc);
   cc->fun_lex_file=cc->lex_include_stk;
   decl=CAlloc(sizeof(ManagedDeclScratch));
   if(cc->token!=TK_IDENT || !(decl->klass=cc->hash_entry))
@@ -63,7 +66,7 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index) {
     LexExcept(cc,"Expected a new signed word function");
   f=PrsFunJoin(cc,type,decl->name,0);
   Free(decl);
-  if(f->arg_cnt>16 || cc->token!='{')
+  if(f->arg_cnt>16 || (!*is_import && cc->token!='{') || (*is_import && cc->token!=';'))
     LexExcept(cc,"Expected a function body with at most sixteen word parameters");
   for(m=f->member_lst_and_root;m;m=m->next)
     if(!LoopDataType(m->member_class) || m->fun_ptr || !m->cir_local_id ||
@@ -75,6 +78,13 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index) {
   // distinction from an integer literal through CIR lowering.
   f->exe_addr=function_index+1;
   LBtr(&f->flags,Cf_EXTERN);
+  if(*is_import) {
+    // The target is an explicitly bound managed symbol. Parsing later calls
+    // uses the same symbolic KCAL slot as a module-local function.
+    cc->htc.fun=f;
+    Lex(cc);
+    return f->str;
+  }
   if(cc->ir) CirFreeAll(cc);
   COCInit(cc);
   cc->flags&=~CCF_HAS_RETURN;

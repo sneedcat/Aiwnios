@@ -284,10 +284,21 @@ AIR-enabled compiler. This experimental route runs compatible functions
 without starting Aiwnios in the JVM.
 
 The [JVM boot image](docs/HCRT_JVM_STARTUP_PROBE.md) starts Aiwnios without
-Wasm or a native compiler at runtime. It can run the original interactive
-HolyC prompt and a separate original-graphics checkpoint. The full
-WinMgr/DolDoc desktop is still in progress. See the [live compiler
-examples and supported features](docs/HOLYC_JVM_LIVE_COMPILER.md).
+Wasm or a native compiler at runtime. Build the image with a native x64
+Aiwnios executable configured with `AIWN_JVM_HCRT_PROBE=ON` and a JDK 24+
+(JDK 27 tested):
+
+```sh
+python3 tools/build-jvm-image.py --native /path/to/aiwnios \
+    --jdk /path/to/jdk --output build/AiwniosGraphics.jar
+java --illegal-native-access=deny -Xverify:all \
+    -jar build/AiwniosGraphics.jar --guest-desktop-doldoc
+```
+
+The desktop uses the original HolyC window manager. The editor test profile
+writes to a temporary guest drive, not over host documents. For a terminal-only
+image, build with `--mode prompt` and run the JAR with `--prompt`.
+See [live compiler examples and limitations](docs/HOLYC_JVM_LIVE_COMPILER.md).
 
 ## Internals & Documentation
 

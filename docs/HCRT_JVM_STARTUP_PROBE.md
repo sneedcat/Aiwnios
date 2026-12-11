@@ -199,3 +199,37 @@ function handle across eight simulated task contexts. The targets read the
 live Fs or Gs binding, and bogus, stale, and wrong-signature handles reject.
 This uses the single-function JVM export. It does not test compiling HolyC
 inside the JVM, module-level indirect calls, or the real task scheduler.
+
+## Spawn and schedule a second HolyC task after the ordered boot prefix
+
+```sh
+python3 tests/backend/jvm/probe.py --run /path/to/aiwnios \\
+    --heap --tables --strings --task-init --second-task \\
+    --jdk /path/to/jdk-27
+```
+
+The JVM carries out all 615 verified startup records, including the
+original HolyC TaskInit for Adam. The optional scheduler probe then allocates
+a child CTask from Adam's heap and invokes the unchanged generated HolyC
+TaskInit a second time. It checks all 1,046 task-state conditions and that
+the child has its own live data heap and stack. The original HolyC
+TaskQueInsChild and TaskQueIns place it in Adam's child and run queues,
+with the native Spawn outer break-lock ordering.
+
+The Java host selects the child from the actual guest run queue, enters
+its Fs and default-heap scope, and runs its generated HolyC entry once.
+The entry checks its own Fs, inherited Gs, parent and hash links, argument,
+and default-heap allocation. TaskQueRem and the sibling-list splice restore
+Adam's queues; the host restores Adam's scope. A separate native process runs
+the original `Spawn` and `Yield` with the exact same guest entry and compares
+the resulting observations. The JVM side does not call native Aiwnios.
+This is one cooperative Java-host turn, not a port of native MakeContext,
+native Spawn/Yield, preemption, pending Break delivery, or TaskEnd. The code
+heap remains a descriptor; the owned probe arena releases the auxiliary
+task allocations when the test ends. Full HCRT still stops before record 616.
+
+The JVM host uses the reusable `aiwnios.runtime.TaskDispatch` adapter for
+one cooperative entry call. It rejects an unregistered task before binding
+it as Fs, and restores the previous AIR task context and heap after either
+a normal return or an exception. Guest HolyC still owns queue membership,
+selection, task initialization, and final unlinking.

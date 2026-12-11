@@ -9,8 +9,8 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 
-/** Java host for the ordered HCRT probe. The generated startup record is the
- * only entry into the generated TaskInit body. This does not start a scheduler. */
+/** Java host for the ordered HCRT probe. The real startup record initializes
+ * Adam, and an explicitly requested scheduling test can initialize a child. */
 public final class HcrtTaskRuntime implements AutoCloseable {
     private static final ThreadLocal<HcrtTaskRuntime> active = new ThreadLocal<>();
     private final Arena globals = Arena.ofConfined();
@@ -23,6 +23,7 @@ public final class HcrtTaskRuntime implements AutoCloseable {
     private final GuestStrings.ModuleSource module;
     private final MethodHandle body;
     private DataHeap.TaskBinding binding;
+    private ChildBootstrap initializingChild;
     private int calls;
 
     private HcrtTaskRuntime(long task, long counts, Class<?> guest) throws Throwable {
@@ -82,6 +83,12 @@ public final class HcrtTaskRuntime implements AutoCloseable {
 
     public static long heapCtrlInit(long control, long task, long kind) {
         var scope = current();
+        ChildBootstrap child = scope.initializingChild;
+        if (child != null) {
+            long result = child.heaps.heapCtrlInit(control, task, kind);
+            if (kind == 0) child.binding = scope.data.bindTask(task, result);
+            return result;
+        }
         long result = scope.heaps.heapCtrlInit(control, task, kind);
         if (kind == 0) scope.binding = scope.data.bindTask(task, result);
         return result;
@@ -96,6 +103,56 @@ public final class HcrtTaskRuntime implements AutoCloseable {
         same(result, task);
         return result;
     }
+
+    /** Single-host queue operation. Native pending Break delivery is not
+     * emulated; fail closed if one is ever requested in the test. */
+    public static long breakUnlock(long task) throws Exception {
+        var scope = current();
+        long self = TaskContext.load(0, 0xf0);
+        if (task == 0) task = self;
+        if (task != self) throw new IllegalStateException("Unlock requires the active JVM task");
+        var area = scope.data.allocation(task);
+        long off = scope.layout(7);
+        var type = ValueLayout.JAVA_INT_UNALIGNED;
+        int flags = area.get(type, off);
+        int lock = Math.toIntExact(scope.layout(20)), pending = Math.toIntExact(scope.layout(21));
+        if ((flags & (1 << pending)) != 0)
+            throw new IllegalStateException("Pending native Break is unsupported");
+        area.set(type, off, flags & ~(1 << lock));
+        return (flags >>> lock) & 1;
+    }
+
+    public static void free(long pointer) { DataHeap.free(pointer); }
+
+    static final class ChildBootstrap implements AutoCloseable {
+        private final HeapBootstrap heaps;
+        private DataHeap.TaskBinding binding;
+        ChildBootstrap(DataHeap owner, long address) { heaps = new HeapBootstrap(owner, address); }
+        @Override public void close() {
+            if (binding != null) binding.close();
+            heaps.close();
+        }
+    }
+
+    ChildBootstrap initializeChild(long child, long stack) throws Throwable {
+        if (current() != this || calls != 1 || binding == null || initializingChild != null ||
+            child == task || TaskContext.load(0, 0xf0) != task)
+            throw new IllegalStateException("Initialize children from the running boot task");
+        ChildBootstrap state = new ChildBootstrap(data, child);
+        initializingChild = state;
+        try {
+            same((long)body.invokeExact(child, stack), child);
+            if (state.binding == null) throw new AssertionError("Missing second task data heap");
+            return state;
+        } catch (Throwable t) {
+            state.close();
+            throw t;
+        } finally { initializingChild = null; }
+    }
+
+    Class<?> guest() { return guest; }
+    long bootTask() { return task; }
+    DataHeap data() { return data; }
 
     public void verify() throws Exception {
         if (current() != this || calls != 1 || binding == null)

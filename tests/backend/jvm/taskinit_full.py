@@ -16,16 +16,15 @@ METHODS = "TaskInit,JobCtrlInit,QueInit,HashTableNew,Seed,Layout,TaskInspect,Exp
 EXTERNALS = b"extern CBlkDevGlbls blkdev;\nextern CTextGlbls text;\nextern CCntsGlbls cnts;\n"
 
 
+def body(file, start, end=None):
+    contents = (ROOT / "Src" / file).read_bytes()
+    first = contents.index(start)
+    return contents[first:contents.index(end, first) if end else len(contents)]
+
+
 def unchanged():
-    src = ROOT / "Src"
-
-    def body(file, start, end):
-        contents = (src / file).read_bytes()
-        first = contents.index(start)
-        return contents[first:contents.index(end, first)]
-
     return b"\n".join([
-        (src / "CQue.HC").read_bytes(),
+        (ROOT / "Src" / "CQue.HC").read_bytes(),
         body("Job.HC", b"U0 JobCtrlInit(", b"\nU0 TaskRst"),
         body("KHashB.HC", b"CHashTable *HashTableNew(", b"\nU0 HashDel("),
         body("KMathB.HC", b"I64 Seed(", b"I64 AbsI64("),
@@ -39,10 +38,23 @@ def results(output):
     return [l for l in output.splitlines() if l.startswith("task-full ")]
 
 
-def emit_module(aiwnios, boot, destination, env, host):
+def emit_module(aiwnios, boot, destination, env, host, scheduler=False):
     """Emit the unchanged guest bodies with explicitly chosen Java host bindings."""
     source = destination.with_suffix(".HC")
-    source.write_bytes(EXTERNALS + unchanged())
+    guest = EXTERNALS + unchanged()
+    methods = METHODS
+    imports = []
+    if scheduler:
+        guest += b"\n".join([
+            body("Sched.HC", b"Bool BreakLock(", b"\n//Ditto"),
+            body("Sched.HC", b"U0 TaskQueIns("),
+            (HERE / "TaskSecond.HC").read_bytes(),
+        ])
+        methods += ",BreakLock,TaskQueIns,TaskQueRem,TaskQueInsChild,ScheduleInspect,SchedulePrepare,ScheduleLink,ScheduleRemoveChild,SecondTask"
+        imports += ["--import", f"BreakUnlock={host}.breakUnlock:(J)J",
+                    "--import", "MSize=aiwnios/runtime/DataHeap.msize:(J)J",
+                    "--import", f"Free={host}.free:(J)V"]
+    source.write_bytes(guest)
     subprocess.run([sys.executable, ROOT / "tools/holyc-to-jvm.py", "--unsafe", "--module",
                     "--data-import", f"text={host}.text:()J",
                     "--data-import", f"blkdev={host}.blkdev:()J",
@@ -52,7 +64,7 @@ def emit_module(aiwnios, boot, destination, env, host):
                     "--import", "MAlloc=aiwnios/runtime/DataHeap.malloc:(JJ)J",
                     "--import", f"DrvTextAttrGet={host}.driveTextAttr:(J)J",
                     "--import", "StrNew=aiwnios/runtime/GuestStrings.strNew:(JJ)J",
-                    aiwnios, boot, source, METHODS, destination],
+                    *imports, aiwnios, boot, source, methods, destination],
                    env=env, timeout=60, check=True)
 
 

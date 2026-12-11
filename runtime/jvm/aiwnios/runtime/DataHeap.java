@@ -92,6 +92,12 @@ public final class DataHeap implements AutoCloseable {
 
     static DataHeap currentOwner() { return active().owner; }
 
+    /** Establish the registered heap of this initialized, live CTask. */
+    public Scope enterTask(long task) {
+        checkOpen();
+        return enter(boundTaskHeap(task).control.address());
+    }
+
     /**
      * Allow the ordinary CTask* route for a live guest allocation in this
      * owner. The guest must separately set CTask.data_heap to the same
@@ -174,8 +180,11 @@ public final class DataHeap implements AutoCloseable {
 
     private Heap selectHeap(long selector) {
         Heap heap = heaps.get(selector);
-        if (heap != null) return heap;
-        TaskBinding binding = tasks.get(selector);
+        return heap != null ? heap : boundTaskHeap(selector);
+    }
+
+    private Heap boundTaskHeap(long task) {
+        TaskBinding binding = tasks.get(task);
         if (binding == null)
             throw new IllegalArgumentException("Unregistered Aiwnios data heap or task");
         if (binding.guest.get(ValueLayout.JAVA_BYTE, TASK_SIGNATURE) == 'H' ||

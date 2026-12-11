@@ -1,4 +1,5 @@
 import aiwnios.runtime.HcrtTaskRuntime;
+import aiwnios.runtime.HcrtSecondScheduler;
 import air.runtime.NativeCalls;
 import air.runtime.NativeMemory;
 import air.runtime.StaticData;
@@ -20,7 +21,7 @@ class HcrtStaticStartup {
     }
 
     private static void setTask(StaticData data, long bootCell, String assign, String set,
-                                long counts, String taskRecord) throws Exception {
+                                long counts, String taskRecord, boolean secondTask) throws Exception {
         long bootField = NativeMemory.load(bootCell, 8);
         long task = NativeMemory.load(bootField, 8); // actual earlier CAlloc result
         long adam = data.zeroed(24, 8);
@@ -47,6 +48,7 @@ class HcrtStaticStartup {
                     runtime.verify();
                     if (TaskContext.load(0, FS) != task || NativeMemory.load(adam+8, 8) != task)
                         throw new AssertionError("TaskInit did not preserve the boot task binding");
+                    if (secondTask) HcrtSecondScheduler.verify(runtime);
                 }
             }
         } finally {
@@ -56,14 +58,16 @@ class HcrtStaticStartup {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 17 && args.length != 18)
+        if (args.length != 17 && args.length != 18 && args.length != 19)
             throw new IllegalArgumentException("Need 14 startup entries, static manifest and 2–3 task records");
-        String taskRecord = args.length == 18 ? args[17] : null;
+        String taskRecord = args.length >= 18 ? args[17] : null;
+        boolean secondTask = args.length == 19 && args[18].equals("second-task");
+        if (args.length == 19 && !secondTask) throw new IllegalArgumentException("Invalid scheduler mode");
         Path manifest = Path.of(args[14]);
         try (var data = new StaticData(1 << 20)) {
             HcrtHeapStartup.run(Arrays.copyOf(args, 14), (bootCell, counts) ->
                     HcrtLiteralStartup.runTables(manifest, data::blob, () ->
-                        setTask(data, bootCell, args[15], args[16], counts, taskRecord)));
+                        setTask(data, bootCell, args[15], args[16], counts, taskRecord, secondTask)));
         }
         HcrtLiteralStartup.report(manifest, taskRecord == null ? 2 : 3);
     }

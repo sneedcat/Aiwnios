@@ -9,6 +9,7 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 - [x] **JVM task heap descriptors**: Match native x86-64 Linux `HeapCtrlInit(NULL, task, 0/1)` in generated JVM calls with [a native layout oracle](JVM_DATA_HEAP.md#empty-task-heap-controls). The code descriptor is non-executable; complete TaskInit and code allocation remain open.
 - [x] **Managed JVM StrNew**: Copy only bounded live guest strings, match native HolyC byte results, and allocate on the registered destination task heap. See [StrNew verification](JVM_DATA_HEAP.md#managed-strnew).
 - [x] [JVM HCRT startup probe](HCRT_JVM_STARTUP_PROBE.md): verify 614 ordered x64 HCRT startup statements on the JVM, including the boot-task allocation, static-data relocations, shared table state, and SetGs/SetFs bindings. TaskInit and full boot remain open.
+- [x] **Second HolyC task on JVM**: schedule one real child after ordered HCRT TaskInit using unchanged HolyC queue methods and scoped Java-host dispatch; compare against native Spawn/Yield. Native context switching and full boot remain open.
 - [x] [TaskInit dependency census and queue differential](HCRT_JVM_TASKINIT.md): validate its four original HolyC queue prerequisites on JVM and identify the first unbound heap import without stubbing TaskInit.
 - [x] **HCRT TaskInit dispatch linkage**: capture the real record 615 thunk; verify its direct JVM import and live relocation loads in the [linkage-only oracle](HCRT_JVM_STARTUP_PROBE.md#linkage-only-check-of-record-615). This test does not run the TaskInit body.
 

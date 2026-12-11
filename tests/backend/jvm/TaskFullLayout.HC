@@ -20,6 +20,8 @@ I64 Layout(I64 n) {
   case 17: return TASKf_NONTIMER_RAND;
   case 18: return sizeof(CCntsGlbls);
   case 19: return offset(CCntsGlbls.jiffies);
+  case 20: return TASKf_BREAK_LOCKED;
+  case 21: return TASKf_PENDING_BREAK;
   default: return -1;
   }
 }

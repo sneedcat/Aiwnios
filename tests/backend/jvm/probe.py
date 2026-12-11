@@ -201,7 +201,8 @@ def bootstrap(binary, root, env):
         raise ValueError("native cross-compilation failed:\n"+log[-2500:])
     return log
 
-def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, task_init=False):
+def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, task_init=False,
+        second_task=False):
     binary = binary.resolve(strict=True)
     env = {k:v for k,v in os.environ.items() if not k.startswith("AIWN_")}
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", AIWN_BLOCK_BACKEND="1",
@@ -290,7 +291,18 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                     from taskinit_full import emit_module
                     module_env = {k: v for k, v in env.items() if not k.startswith("AIWN_HCRT_")}
                     emit_module(binary, root, out / "HcrtCompiledTask.class", module_env,
-                                "aiwnios/runtime/HcrtTaskRuntime")
+                                "aiwnios/runtime/HcrtTaskRuntime", scheduler=second_task)
+                    if second_task:
+                        args.append("second-task")
+                        here = Path(__file__).parent
+                        for case in ("TaskSecond.HC", "TaskScheduleNative.HC"):
+                            shutil.copyfile(here/case, root/case)
+                        reference = subprocess.run([binary, "-F", "-dc", "TaskScheduleNative.HC"],
+                                                   cwd=root, env=module_env, stdin=subprocess.DEVNULL,
+                                                   capture_output=True, text=True, timeout=60, check=True)
+                        native_task = re.findall(r"^task-second [^\r\n]+$", reference.stdout, re.M)
+                        if len(native_task) != 1:
+                            raise ValueError(f"Native scheduler oracle failed:\n{reference.stdout[-3000:]}")
                     count += 1
                     next_entry, refs = initial[-1][count]
             elif ("sys_pos_pows_lets", 0, 11) not in refs:
@@ -340,11 +352,26 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 air/"runtime/java/air/runtime/ModuleBlobs.java",
                                 ROOT/"runtime/jvm/aiwnios/runtime/HeapBootstrap.java",
                                 ROOT/"runtime/jvm/aiwnios/runtime/GuestStrings.java",
+                                ROOT/"runtime/jvm/aiwnios/runtime/TaskDispatch.java",
                                 Path(__file__).parent/"HcrtTaskRuntime.java",
+                                Path(__file__).parent/"HcrtSecondScheduler.java",
                                 Path(__file__).parent/"HcrtStaticStartup.java"))
             subprocess.run([javac, "-d", out, *sources], check=True, timeout=45)
             # Do not enable native access or load any native Aiwnios library.
-            subprocess.run([java,"-Xverify:all","-cp",out,main,*args], check=True, timeout=45)
+            if second_task:
+                deny = ["--illegal-native-access=deny"]
+                if subprocess.run([java, *deny, "-version"], capture_output=True, timeout=10).returncode:
+                    deny = []
+                started = subprocess.run([java, *deny, "-Xverify:all", "-cp", out, main, *args],
+                                         capture_output=True, text=True, timeout=45)
+                if started.returncode:
+                    raise ValueError(f"JVM second task failed:\n{started.stdout}{started.stderr}")
+                print(started.stdout, end="")
+                jvm_task = re.findall(r"^task-second [^\r\n]+$", started.stdout, re.M)
+                if jvm_task != native_task:
+                    raise ValueError(f"Native/JVM child task mismatch: {native_task!r} != {jvm_task!r}")
+            else:
+                subprocess.run([java, "-Xverify:all", "-cp", out, main, *args], check=True, timeout=45)
         if task_init:
             print(f"Stopped before record {count+1} ({next_entry:#x}): relocations {refs!r}; no native fallback.")
         elif strings:
@@ -376,7 +403,10 @@ if __name__ == "__main__":
     parser.add_argument("--tables", action="store_true", help="extend the ordered heap run through compiled date/charset tables")
     parser.add_argument("--strings", action="store_true", help="bind the real static data and continue through the later scalar tables")
     parser.add_argument("--task-init", action="store_true", help="run the actual TaskInit boot record")
+    parser.add_argument("--second-task", action="store_true", help="schedule a second real HolyC task after the boot TaskInit")
     args=parser.parse_args()
+    if args.second_task and not args.task_init:
+        parser.error("--second-task needs --task-init")
     if args.task_init and not args.strings:
         parser.error("--task-init needs --strings")
     if args.strings and not args.tables:
@@ -390,6 +420,6 @@ if __name__ == "__main__":
         else:
             heap_source = args.heap_source.resolve(strict=True) if args.heap_source else None
             run(args.run,args.jdk,args.managed,args.air_runtime.resolve(strict=True),
-                heap_source,args.capture_heap,args.tables,args.strings,args.task_init)
+                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task)
     except (OSError,ValueError,struct.error,subprocess.SubprocessError) as e:
         raise SystemExit(str(e))

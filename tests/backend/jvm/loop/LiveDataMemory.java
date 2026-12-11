@@ -26,16 +26,23 @@ public final class LiveDataMemory {
     public static void storeF64(long addr,double value) {
         range(addr,Double.BYTES).set(ValueLayout.JAVA_DOUBLE_UNALIGNED,0,value);
     }
-    public static long load(long addr,int width) {
-        return switch(width) {
+    public static long load(long addr,int mode) {
+        return switch(mode) {
         case 1 -> Byte.toUnsignedLong(range(addr,1).get(ValueLayout.JAVA_BYTE,0));
+        case 2 -> Short.toUnsignedLong(range(addr,2).get(ValueLayout.JAVA_SHORT_UNALIGNED,0));
+        case 4 -> Integer.toUnsignedLong(range(addr,4).get(ValueLayout.JAVA_INT_UNALIGNED,0));
         case 8 -> range(addr,8).get(ValueLayout.JAVA_LONG_UNALIGNED,0);
+        case 0x11 -> range(addr,1).get(ValueLayout.JAVA_BYTE,0);
+        case 0x12 -> range(addr,2).get(ValueLayout.JAVA_SHORT_UNALIGNED,0);
+        case 0x14 -> range(addr,4).get(ValueLayout.JAVA_INT_UNALIGNED,0);
         default -> throw new IllegalArgumentException("Unsupported HolyC load width");
         };
     }
     public static void store(long addr,long bits,int width) {
         switch(width) {
         case 1 -> range(addr,1).set(ValueLayout.JAVA_BYTE,0,(byte)bits);
+        case 2 -> range(addr,2).set(ValueLayout.JAVA_SHORT_UNALIGNED,0,(short)bits);
+        case 4 -> range(addr,4).set(ValueLayout.JAVA_INT_UNALIGNED,0,(int)bits);
         case 8 -> range(addr,8).set(ValueLayout.JAVA_LONG_UNALIGNED,0,bits);
         default -> throw new IllegalArgumentException("Unsupported HolyC store width");
         }

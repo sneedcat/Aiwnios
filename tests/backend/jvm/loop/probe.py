@@ -29,7 +29,7 @@ METHODS=(
     'PushOpers','PrsPush','PrsPush2','PrsPush3','PrsPop','PrsPop2','PrsPop3',
     'PrsExpression','ExpressionSize','ExpressionTypes','ExpressionEOF',
     'ExpressionCount','ExpressionNode','ExpressionOpcode',
-    'PrsClass','PrsMembers','PrsClassNew','LoopDataType','LoopBind','LoopExceptBuiltin','LoopExceptionLayout','LoopOpcode','LoopData','COCInit','COCMiscNew','COCGoToLabelFind','QueInit','QueIns',
+    'PrsClass','PrsMembers','PrsClassNew','LoopDataType','LoopPrimitive','LoopBind','LoopExceptBuiltin','LoopExceptionLayout','LoopOpcode','LoopData','COCInit','COCMiscNew','COCGoToLabelFind','QueInit','QueIns',
     'HashStr','HashMix','HashIdx','HashFind','HashAdd','HashAddAfter','HashTableNew','CmpAddKw',
     'MemberFind','OptClassFwd','PrsKeyWord','PrsTryBlk','PrsWhile','PrsIf','PrsFor','PrsStmtNext','PrsStmt','COCPush','COCPop','COCPopNoFree','COCAppend','PrsFunJoin','PrsFunNew','PrsType','PrsVarLst',
     'LexBackupLastChar','LexPush','LexPopRestore','LexPopNoRestore','MemberAdd','MemberLstNew',
@@ -46,7 +46,7 @@ UNAVAILABLE={
     'AOTStoreCodeU64':'JJ:V','AOTSwitchSection':'JJ:V','PrsDotDotDot':'JJJ:V','PrsStaticInit':'JJJ:V',
     'LexExtStr':'JJJ','DefineMatch':'JJJ','LexExpression':'J','ClassMemberLstDel':'J:V',
     'UnusedExternWarning':'JJ:V','GetOption':'J','MemberLstDel':'J:V','MemberLstCmp':'JJJ',
-    'MissingType':'J','MissingString':'J',
+    'MissingString':'J',
 }
 
 
@@ -128,8 +128,7 @@ def build(work,binary,boot,jdk,prompt=False):
             b'RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64')
     if var.count(scalar)!=2:
         raise ValueError('HolyC local/argument slot classification changed')
-    var=var.replace(scalar,b'tmpm->member_class->size==8 && '
-        b'(RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64 || '
+    var=var.replace(scalar,b'(RT_I8<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64 || '
         b'OptClassFwd(tmpm->member_class)->raw_type==RT_F64)')
     a=var.index(b'machine_code=LexExpression2Bin(cc,&type);')
     b=var.index(b'cc->flags|=old_flags2&CCF_HAS_MISC_DATA;',a)
@@ -156,17 +155,23 @@ def build(work,binary,boot,jdk,prompt=False):
         stack_prefix=replace_one(stack_prefix,pop,
             b"if(ps->ptr"+suffix+b"<1) throw('Compiler'); "+pop)
     parser=chunk(source,b'Bool PrsExpression(',b'U0 ParserTest(')
-    # This profile does not bind source strings or cast/type parsing. In these
-    # two branches replace the entire unsupported call with a nonreturning stub,
-    # so the JVM never needs to pass private-frame scratch to another method.
-    # Require exact anchors; a frontend edit must not silently change the slice.
-    for original,stub in [
-        (b'tmpc=PrsType(cc,&tmpc,&mode,NULL,NULL,&ic_fun,NULL,&tmpad,0);',b'tmpc=MissingType(cc);'),
-        (b'misc->str=LexExtStr(cc,&str_len);',b'misc->str=MissingString(cc);'),
-    ]:
-        if parser.count(original)!=1:
-            raise ValueError(f'plain-expression profile needs updating: {original!r}')
-        parser=parser.replace(original,stub)
+    # Keep the original cast syntax/type parser. The JVM target still
+    # requires cross-method scratch to belong to the managed guest heap.
+    parser=replace_one(parser,b'tmpc=PrsType(cc,&tmpc,&mode,NULL,NULL,&ic_fun,NULL,&tmpad,0);',
+        b'ManagedDeclScratch *cast=CAlloc(sizeof(ManagedDeclScratch));\n'
+        b'              cast->klass=tmpc; cast->mode=mode;\n'
+        b'              tmpc=PrsType(cc,&cast->klass,&cast->mode,NULL,NULL,&cast->fun_ptr,NULL,&cast->dim,0);\n'
+        b'              ic_fun=cast->fun_ptr; tmpad.next=cast->dim.next; Free(cast);')
+    parser=replace_one(parser,b'misc->str=LexExtStr(cc,&str_len);',b'misc->str=MissingString(cc);')
+    # Preserve the typed cast as its own node for the runtime word lowering.
+    # Otherwise the original frontend folds casts into the operand class and
+    # loses whether the use was a storage reinterpretation or a temporary.
+    rpn_add=chunk(source,b'U0 RPNAdd(CCmpCtrl *cc',b'//start_idx is the first argument')
+    cast_start=rpn_add.index(b'    CHashClass *hcls=rpn->ic_class;')
+    cast_finish=rpn_add.index(b'    rpn->imm_i64=0;',cast_start)
+    rpn_add=rpn_add[:cast_start]+rpn_add[cast_finish:]
+    rpn_add=replace_one(rpn_add,b'cast_done:;',
+                         b'// Managed AIR applies the original typed cast as a separate node.')
     if extension:
         # Keep the real global lvalue lowering, marking only the resolved
         # address from a guest symbol bound to the session's checked heap.
@@ -188,11 +193,12 @@ def build(work,binary,boot,jdk,prompt=False):
         stack_prefix,
         chunk(source,b'U0 CirInsAfter(',b'U0 PrsOffsetOf('),
         chunk(source,b'CIRNode *ICNext(',b'static I64 aiwn_static_cnt'),
-        chunk(source,b'U0 RPNAdd(CCmpCtrl *cc',b'//start_idx is the first argument'),
+        rpn_add,
         chunk(source,b'I64 ImplicitFunCall(',b'CCodeMisc *CodeMiscHashNew('),
         chunk(source,b'Bool LexConstFold(',b'U8 *LexExpression2BinEx('),
-        b'extern CHashClass *MissingType(CCmpCtrl *cc); extern U8 *MissingString(CCmpCtrl *cc);',
+        b'extern U8 *MissingString(CCmpCtrl *cc);',
         chunk(source,b'U0 PrsMembers(',b'// Free-list of CPrsStk'),
+        (HERE/'LoopDecl.HH').read_bytes(),
         parser,
         (HERE.parent/'fold/FoldState.HC').read_bytes(),
         (HERE.parent/'expression/ExpressionState.HC').read_bytes(),
@@ -210,7 +216,6 @@ def build(work,binary,boot,jdk,prompt=False):
         chunk((ROOT/'Src/CInit.HC').read_bytes(),b'U0 CmpAddKw(',b'U0 CmpLoadDefines('),
         chunk((ROOT/'Src/LexLib.HC').read_bytes(),b'CMemberLst *MemberFind(',b'CMemberLst *MemberClassBaseFind('),
         chunk((ROOT/'Src/OptLib.HC').read_bytes(),b'CHashClass *OptClassFwd(',b'\n}\n')+b"\n}\n",
-        (HERE/'LoopDecl.HH').read_bytes(),
         b'extern U0 ManagedArrayDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim);',
         b'extern U0 AOTSwitchSection(CCmpCtrl *cc,I64 section);',
         fun,chunk(stmt,b'CHashClass *PrsClass(',b'CHashFun *PrsFunJoin('),join, pt, var,
@@ -265,7 +270,7 @@ def build(work,binary,boot,jdk,prompt=False):
     run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,stub,HERE/'LoopHost.java',HERE/'LiveDataMemory.java',
         (ROOT/'runtime/jvm/aiwnios/runtime/GuestExceptions.java'),
         HERE/'CirLoopLowering.java',HERE.parent/'expression/CirWordLowering.java',
-        HERE/'LiveCompilerTaskOracle.java',HERE/'LiveArrayOracle.java',HERE/'LiveRecordOracle.java',HERE/'LiveImportsOracle.java',HERE/'LiveFloatOracle.java',HERE/'LiveFloatMemoryOracle.java',HERE/'LiveExceptionOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
+        HERE/'LiveCompilerTaskOracle.java',HERE/'LiveArrayOracle.java',HERE/'LiveRecordOracle.java',HERE/'LiveImportsOracle.java',HERE/'LiveFloatOracle.java',HERE/'LiveFloatMemoryOracle.java',HERE/'LiveNarrowOracle.java',HERE/'LiveExceptionOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
         runtime/'ProgramLinker.java',
         AIR_ROOT/'runtime/java/air/runtime/TaskContext.java',
         AIR_ROOT/'runtime/java22/air/runtime/NativeCalls.java',
@@ -549,6 +554,78 @@ ExitAiwnios(0);
                 env=runtime_env,stdout=subprocess.PIPE).stdout.splitlines()
     if got_mem!=expected_mem:
         raise ValueError(f'Native/JVM F64 memory mismatch: {got_mem!r} vs {expected_mem!r}')
+    narrow_src=(ROOT/'examples/holyc-jvm/live/NarrowTools.HC').read_bytes()
+    cast_src=(ROOT/'examples/holyc-jvm/live/NarrowCasts.HC').read_bytes()
+    (native/'NativeNarrow.HC').write_bytes(narrow_src+cast_src+b"""
+"narrow %d\\n",BumpI8(127);
+"narrow %d\\n",BumpI8(-2);
+"narrow %d\\n",BumpU8(255);
+"narrow %d\\n",BumpU8(-2);
+"narrow %d\\n",BumpI16(32767);
+"narrow %d\\n",BumpI16(-2);
+"narrow %d\\n",BumpU16(65535);
+"narrow %d\\n",BumpU16(-2);
+"narrow %d\\n",BumpI32(2147483647);
+"narrow %d\\n",BumpI32(-2);
+"narrow %d\\n",BumpU32(4294967295);
+"narrow %d\\n",BumpU32(-2);
+"narrow %d\\n",PromoteThenAdd(127,2);
+"narrow %d\\n",PromoteThenAdd(511,255);
+"narrow %d\\n",CarrierReturn(510);
+"narrow %d\\n",BoolWord(510);
+"narrow %d\\n",BoolWord(-1);
+"narrow %d\\n",UnsignedOps(-1,3);
+"narrow %d\\n",UnsignedOps(-1,-1);
+"narrow %d\\n",BoolShift(-3);
+"narrow %d\\n",CastParts(510);
+"narrow %d\\n",CastParts(-2);
+"narrow %d\\n",PutLow(0x1122334455667788,0xfedc);
+F64 narrow_zero=0.0,narrow_one=1.0;
+F64 narrow_infinity=narrow_one/narrow_zero,narrow_nan=narrow_zero/narrow_zero;
+"narrow %d\\n",UByteFromFloat(-3.9);
+"narrow %d\\n",UByteFromFloat(257.9);
+"narrow %d\\n",UByteFromFloat(narrow_infinity);
+"narrow %d\\n",IByteFromFloat(-3.9);
+"narrow %d\\n",WideFromFloat(narrow_infinity);
+"narrow %d\\n",WideFromFloat(narrow_nan);
+"narrow %d\\n",WideFromFloat(-1.0);
+"narrow %d\\n",BoolToFloat(-1)(I64);
+"narrow %d\\n",LargeNarrowFloat(-1)(I64);
+U8 base[32];
+"narrow %d\\n",StoreI8((&base[1])(I8 *),0xdeadff01fe);
+"narrow %d\\n",StoreI8((&base[1])(I8 *),-2);
+"narrow %d\\n",StoreU8((&base[1])(U8 *),0xdeadff01fe);
+"narrow %d\\n",StoreU8((&base[1])(U8 *),-2);
+"narrow %d\\n",StoreI16((&base[1])(I16 *),0xdeadff01fe);
+"narrow %d\\n",StoreI16((&base[1])(I16 *),-2);
+"narrow %d\\n",StoreU16((&base[1])(U16 *),0xdeadff01fe);
+"narrow %d\\n",StoreU16((&base[1])(U16 *),-2);
+"narrow %d\\n",StoreI32((&base[1])(I32 *),0xdeadff01fe);
+"narrow %d\\n",StoreI32((&base[1])(I32 *),-2);
+"narrow %d\\n",StoreU32((&base[1])(U32 *),0xdeadff01fe);
+"narrow %d\\n",StoreU32((&base[1])(U32 *),-2);
+"narrow %d\\n",StoreBool((&base[5])(Bool *),510);
+I64 narrow_memory_start=0x1122334455667788;
+"narrow %d\\n",PutMemoryLow(&narrow_memory_start,0xfedc);
+"narrow %d\\n",ReinterpretPointer((&narrow_memory_start)(U8 *));
+"narrow %d\\n",FixedNarrow(0x18000);
+"narrow %d\\n",FixedNarrow(-2);
+ExitAiwnios(0);
+""")
+    ref_narrow=run(binary,'-F','-dc','NativeNarrow.HC',cwd=native,env=env,stdin=subprocess.DEVNULL,
+                     stdout=subprocess.PIPE,stderr=subprocess.STDOUT).stdout
+    expected_narrow=[r for r in ref_narrow.splitlines() if r.startswith(b'narrow ')]
+    if len(expected_narrow)!=49:
+        raise ValueError(f'native compiler did not run narrow integer fixtures: {ref_narrow[-2500:]!r}')
+    narrow_file=separate/'NarrowTools.HC'
+    cast_file=separate/'NarrowCasts.HC'
+    narrow_file.write_bytes(narrow_src)
+    cast_file.write_bytes(cast_src)
+    got_narrow=run(*java[:-1],'aiwnios.runtime.LiveNarrowOracle',narrow_file,cast_file,cwd=separate,
+                   env=runtime_env,stdout=subprocess.PIPE).stdout.splitlines()
+    if got_narrow!=expected_narrow:
+        raise ValueError(f'Native/JVM narrow mismatch: {got_narrow!r} vs {expected_narrow!r}')
+    print(f'{len(expected_narrow)} narrow integer and Bool results matched native, including cast views and overflow.')
     print(f'{len(expected_mem)} F64 memory results matched native bit-for-bit; direct array indexing and frame bounds passed.')
     print(f'{len(expected_floats)} typed I64/F64 results matched native, including NaN and signed zero.')
     print(f'{len(expected_imports)} cross-module extern results matched native; unload, rebind and ABI checks passed.')

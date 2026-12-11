@@ -153,3 +153,8 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
   pointer aliases and separate JVM direct local/field array indexing.
   Direct native F64 array indexing in the reference compiler remains a
   separate parity issue.
+
+
+* Live JVM compiler: signed/unsigned narrow integers and Bool use the verified
+  HolyC word carrier plus explicit width/signedness at storage boundaries.
+  49 native differential results cover overflow, casts and unsigned arithmetic.

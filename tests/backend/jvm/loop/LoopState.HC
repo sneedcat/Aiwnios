@@ -41,23 +41,31 @@ U0 LoopExceptBuiltin(CHashTable *table,CHashClass *word,U8 *name,I64 slot,I64 na
   HashAdd(fn,table);
 }
 
+CHashClass *LoopPrimitive(CHashTable *h,I64 raw,I64 bytes,U8 *name) {
+  CHashClass *t=PrsClassNew;
+  t->size=bytes; t->raw_type=raw; t->type=HTT_INTERNAL_TYPE;
+  t->str=StrNew(name);
+  cmp.internal_types[raw-RT_I0]=t;
+  HashAdd(t,h);
+  return t;
+}
 U0 LoopBind(CCmpCtrl *cc) {
   CHashTable *h=HashTableNew(64);
-  CHashClass *i=PrsClassNew,*byte_type=PrsClassNew,*f=PrsClassNew;
-  i->size=8; i->raw_type=RT_I64; i->type=HTT_INTERNAL_TYPE;
-  byte_type->size=1; byte_type->raw_type=RT_U8; byte_type->type=HTT_INTERNAL_TYPE;
-  cmp.internal_types[RT_PTR-RT_I0]=cmp.internal_types[RT_I64-RT_I0]=i;
-  cmp.internal_types[RT_U8-RT_I0]=byte_type;
+  CHashClass *i;
   cc->htc.hash_table_lst=cc->htc.glbl_hash_table=cc->htc.local_hash_table=cc->htc.define_hash_table=h;
   cc->htc.hash_mask=HTG_TYPE_MASK-HTT_IMPORT_SYS_SYM;
-  i->str=StrNew("I64");
-  HashAdd(i,h);
-  byte_type->str=StrNew("U8");
-  HashAdd(byte_type,h);
-  f->size=8; f->raw_type=RT_F64; f->type=HTT_INTERNAL_TYPE;
-  f->str=StrNew("F64");
-  cmp.internal_types[RT_F64-RT_I0]=f;
-  HashAdd(f,h);
+  LoopPrimitive(h,RT_I8,1,"I8");
+  LoopPrimitive(h,RT_U8,1,"U8");
+  LoopPrimitive(h,RT_I16,2,"I16");
+  LoopPrimitive(h,RT_U16,2,"U16");
+  LoopPrimitive(h,RT_I32,4,"I32");
+  LoopPrimitive(h,RT_U32,4,"U32");
+  i=LoopPrimitive(h,RT_I64,8,"I64");
+  cmp.internal_types[RT_PTR-RT_I0]=i;
+  // KernelA.HH defines native Bool as U64, not I8 or a truthiness conversion.
+  LoopPrimitive(h,RT_U64,8,"Bool");
+  LoopPrimitive(h,RT_U64,8,"U64");
+  LoopPrimitive(h,RT_F64,8,"F64");
   CmpAddKw(h,"extern",KW_EXTERN);
   CmpAddKw(h,"class",KW_CLASS);
   CmpAddKw(h,"union",KW_UNION);
@@ -76,8 +84,9 @@ U0 LoopBind(CCmpCtrl *cc) {
 // Value slots are signed words or single pointers. Class layout/member
 // offsets are assigned by the normal PrsClass/PrsVarLst frontend.
 Bool LoopDataType(CHashClass *t) {
-  if(t==cmp.internal_types[RT_I64-RT_I0] || t==cmp.internal_types[RT_F64-RT_I0]) return TRUE;
-  return t && t->ptr_stars_cnt==1 && t->type&HTT_CLASS;
+  if(!t) return FALSE;
+  if(t->ptr_stars_cnt==1 && t->type&HTT_CLASS) return TRUE;
+  return !t->ptr_stars_cnt && (RT_I8<=t->raw_type<=RT_U64 || t->raw_type==RT_F64);
 }
 U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
   ManagedDeclScratch *decl;
@@ -104,9 +113,9 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
   Lex(cc);
   type=PrsType(cc,&decl->klass,&decl->mode,NULL,&decl->name,
        &decl->fun_ptr,&decl->symbol,&decl->dim,0);
-  if((type!=cmp.internal_types[RT_I64-RT_I0] && type!=cmp.internal_types[RT_F64-RT_I0]) || !decl->name || decl->fun_ptr ||
+  if(!LoopDataType(type) || type->ptr_stars_cnt || !decl->name || decl->fun_ptr ||
      decl->symbol || cc->token!='(')
-    LexExcept(cc,"Expected an I64 or F64 function");
+    LexExcept(cc,"Expected an integral or F64 function");
   f=PrsFunJoin(cc,type,decl->name,0);
   Free(decl);
   if(f->arg_cnt>16 || (!*is_import && cc->token!='{') || (*is_import && cc->token!=';'))
@@ -139,11 +148,9 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
     LexExcept(cc,"Expected explicit return");
   for(m=f->member_lst_and_root;m;m=m->next) {
     if(m->dim.next) {
-      if((m->member_class!=cmp.internal_types[RT_I64-RT_I0] &&
-          m->member_class!=cmp.internal_types[RT_U8-RT_I0] &&
-          m->member_class!=cmp.internal_types[RT_F64-RT_I0]) || m->offset>=0 ||
-         m->flags&MLF_STATIC)
-        LexExcept(cc,"Only fixed I64, U8 and F64 local arrays in the JVM profile");
+      if(!LoopDataType(m->member_class) || m->member_class->ptr_stars_cnt ||
+         m->offset>=0 || m->flags&MLF_STATIC)
+        LexExcept(cc,"Only fixed word, narrow or F64 local arrays in the JVM profile");
     } else if(!LoopDataType(m->member_class) || !m->cir_local_id)
       LexExcept(cc,"Only typed word locals or fixed arrays in the JVM profile");
   }
@@ -189,6 +196,7 @@ I64 LoopOpcode(I64 n) {
   case 16: return IC_TO_F64;
   case 17: return IC_TO_I64;
   case 18: return IC_ADDR;
+  case 19: return IC_HOLYC_TYPECAST;
   }
   return -1;
 }
@@ -199,7 +207,7 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
   case 1: return node->arg1;
   case 2: return node->arg2;
   case 3: return node->local_id;
-  case 4: return node->raw==RT_I64 || node->raw==RT_PTR || node->raw==RT_F64;
+  case 4: return RT_I8<=node->raw<=RT_F64;
   case 5: return node->ic_class;
   case 6: return node->length;
   case 7:
@@ -211,15 +219,19 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
          cc->ir->node[node->arg1]->length!=JVM_GLOBAL_LITERAL &&
          cc->ir->node[node->arg1]->length!=CIR_ADDR_FIELD &&
          cc->ir->node[node->arg1]->length!=CIR_ADDR_SCALE) return 0;
-    if(node->ic_class && node->ic_class->ptr_stars_cnt==1) return 8;
-    if(node->ic_class==cmp.internal_types[RT_U8-RT_I0]) return 1;
-    if(node->ic_class==cmp.internal_types[RT_I64-RT_I0] ||
-       node->ic_class==cmp.internal_types[RT_F64-RT_I0]) return 8;
-    return 0;
+    if(!LoopDataType(node->ic_class)) return 0;
+    if(node->ic_class->ptr_stars_cnt) return 8;
+    return node->ic_class->size;
   case 8: return node->ic_class==cmp.internal_types[RT_F64-RT_I0];
   case 9: return node->ic_dim!=NULL;
   case 10: if(node->type==IC_LABEL) return node->ic_data(CCodeMisc*)->hi; return 0;
   case 11: if(node->type==IC_LABEL) return node->ic_data(CCodeMisc*)->lo; return 0;
+  case 12:
+    if(!node->ic_class || node->ic_dim || node->ic_class->ptr_stars_cnt) return RT_PTR;
+    return node->ic_class->raw_type;
+  case 13:
+    return !node->ic_dim && LoopDataType(node->ic_class) &&
+           (node->ic_class->ptr_stars_cnt || node->ic_class->raw_type!=RT_F64);
   }
   return 0;
 }

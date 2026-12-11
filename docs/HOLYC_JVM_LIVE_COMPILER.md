@@ -116,10 +116,30 @@ direct source indexing of both local arrays and array fields.
 Casts that reinterpret raw bits, modulo, advanced operators and full
 source semantics are not yet in this profile.
 
+### Narrow integers and Bool
+
+[NarrowTools.HC](../examples/holyc-jvm/live/NarrowTools.HC) and
+[NarrowCasts.HC](../examples/holyc-jvm/live/NarrowCasts.HC) cover signed and
+unsigned 8-, 16-, and 32-bit arguments, locals, pointers, and fixed arrays.
+Storage truncates to the declared width. Loads extend with the declared
+signedness, while arithmetic operates on the full word. Integer Java
+descriptors remain `long`. This matches the native reference, including its
+word-valued return carrier for narrow declarations. In Aiwnios's
+`KernelA.HH`, `Bool` is a `U64` alias, so it remains eight bytes and is
+not coerced to 0 or 1.
+
+Integer lvalue casts reinterpret storage, whereas integer temporary casts
+change the value's type metadata without narrowing its word. Narrower views
+of live virtual locals model little-endian storage; widening into adjacent
+native-frame data is not supported. The native oracle compares 49 results
+including unaligned loads, overflow, partial writes, signed/unsigned
+comparison and shift, and F64-to-unsigned conversion. F64 bit reinterpretation
+and arbitrary class-member aliases in scalar locals remain unsupported.
+
 ## Limits
 
 This is not the full `Cmp`/prompt entry point of a booted HCRT. The bounded
-profile doesn't yet cover general types, pointer-to-pointer, local arrays, by-value aggregates, array members,
+profile doesn't yet cover general types, pointer-to-pointer, by-value aggregates,
 data/FFI imports, undeclared forward calls, preprocessing,
 exceptions, switch, chained relational comparisons, or complete compiler
 semantics. The native C `air_lower_full` is not executed in the JVM;

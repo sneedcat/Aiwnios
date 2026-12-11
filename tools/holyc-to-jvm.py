@@ -27,6 +27,8 @@ def main():
     parser.add_argument("--data-import", action="append", default=[],
                         metavar="HOLYC=PACKAGE/OWNER.METHOD:()J",
                         help="map an external HolyC global to a Java address provider (repeatable, requires --module --unsafe)")
+    parser.add_argument("--managed-indirect", default="", metavar="METHOD[,METHOD...]",
+                        help="allow selected module methods to call registered JVM handles indirectly")
     args = parser.parse_args()
     output = args.output.absolute()
     methods = args.function.split(",") if args.module else [args.function]
@@ -46,6 +48,10 @@ def main():
             parser.error("expected a list of distinct HolyC identifiers (at most 128)")
     if len(initializers) > 128 or any(name not in methods for name in initializers):
         parser.error("--initialize expects at most 128 selected module method names")
+    managed = args.managed_indirect.split(",") if args.managed_indirect else []
+    if managed and (not args.module or len(managed) != len(set(managed))
+                    or any(name not in methods for name in managed)):
+        parser.error("--managed-indirect expects distinct selected module methods")
     mapped = set()
     if len(args.imports) + len(args.data_import) > 128:
         parser.error("expected at most 128 JVM import mappings")
@@ -75,14 +81,15 @@ def main():
                AIWN_CIR_VALUE_ARGS="1")
     for name in ("AIWN_BOOT_OVERRIDE", "AIWN_AIR_JVM_MODULE_METHODS", "AIWN_AIR_JVM_MODULE_GLOBALS",
                  "AIWN_AIR_JVM_MODULE_INITIALIZERS", "AIWN_AIR_JVM_MODULE_IMPORTS",
-                 "AIWN_AIR_JVM_MODULE_DATA_IMPORTS"):
+                 "AIWN_AIR_JVM_MODULE_DATA_IMPORTS", "AIWN_AIR_JVM_MANAGED_INDIRECT"):
         env.pop(name, None)
     if args.module:
         env.update(AIWN_AIR_JVM_MODULE_METHODS=",".join(methods),
                    AIWN_AIR_JVM_MODULE_GLOBALS=",".join(globals_),
                    AIWN_AIR_JVM_MODULE_INITIALIZERS=",".join(initializers),
                    AIWN_AIR_JVM_MODULE_IMPORTS=",".join(args.imports),
-                   AIWN_AIR_JVM_MODULE_DATA_IMPORTS=",".join(args.data_import))
+                   AIWN_AIR_JVM_MODULE_DATA_IMPORTS=",".join(args.data_import),
+                   AIWN_AIR_JVM_MANAGED_INDIRECT=",".join(managed))
     with tempfile.TemporaryDirectory(prefix="holyc-jvm-") as name:
         work = Path(name)
         for file in ("Src", "Doc", "God", "HCRT2.BIN", "HCRT2.DBG.Z"):

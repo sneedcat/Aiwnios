@@ -212,3 +212,16 @@ python3 tests/backend/test_holyc_jvm_module.py /path/to/aiwnios /path/to/boot
 python3 tests/backend/test_holyc_jvm_data_imports.py /path/to/aiwnios /path/to/boot
 python3 tests/backend/test_holyc_jvm_literals.py /path/to/aiwnios /path/to/boot
 ```
+
+For a fixed function-pointer call in a module, select its caller explicitly
+with `--managed-indirect CALLER[,CALLER...]`. Direct calls still require
+ordinary local or import bindings. The marked dynamic calls accept only
+registered Java method handles of the exact call signature; they do not
+dispatch to a raw native address. Integer, float, and double value carriers
+are supported; variadic calls and indirect void signatures are not covered
+by this interface. The application must keep its registration live.
+
+Run `tests/backend/jvm/indirect_guest.py --module` with the native compiler,
+boot directory and `--jdk /path/to/jdk-27` for the verifier test. It checks
+published bytecode for exclusively managed dispatch, rejects the same module
+without opt-in, and verifies 8,192 calls across eight task scopes.

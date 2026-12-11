@@ -10,6 +10,8 @@ typedef struct {
   AirFunction f;
   AirJvmBinding *calls, *globals, *addresses, *blobs;
   size_t ncalls, nglobals, naddresses, nblobs;
+  unsigned *managed_calls;
+  size_t nmanaged_calls;
 } AirJvmCapture;
 
 typedef struct {
@@ -30,6 +32,7 @@ typedef struct {
   const HcCHash *import_symbols[JVM_MODULE_LIMIT];
   AirJvmImport imports[JVM_MODULE_LIMIT];
   unsigned char data_import[JVM_MODULE_LIMIT];
+  unsigned char managed_indirect[JVM_MODULE_LIMIT];
   size_t nimports;
   AirJvmBlob *blobs;
   size_t nblobs, blobcap;
@@ -91,6 +94,22 @@ static const char *air_jvm_resolve_initializers(AirJvmModuleCapture *m, const ch
   return why;
 }
 
+static const char *air_jvm_resolve_managed(AirJvmModuleCapture *m, const char *csv) {
+  if (!csv || !*csv) return NULL;
+  char *list = strdup(csv);
+  if (!list) return "cannot allocate JVM managed-call method list";
+  const char *names[JVM_MODULE_LIMIT];
+  int ok = 1;
+  size_t n = air_jvm_split(list, names, 1, &ok);
+  for (size_t i = 0; ok && i < n; ++i) {
+    int index = air_jvm_named(names[i], m->methods, m->nmethods);
+    if (index < 0) ok = 0;
+    else m->managed_indirect[index] = 1;
+  }
+  free(list);
+  return ok ? NULL : "managed indirect calls require distinct selected JVM methods";
+}
+
 static const char *air_jvm_read_imports(AirJvmModuleCapture *m, const char *csv, int data) {
   if (!csv || !*csv) return NULL;
   char **list = data ? &m->data_import_list : &m->import_list;
@@ -130,6 +149,7 @@ static void air_jvm_module_drop(void) {
   AirJvmModuleCapture *m = &air_jvm_module;
   for (size_t i = 0; i < m->nmethods; ++i) {
     AirJvmCapture *c = &m->body[i];
+    free(c->managed_calls);
     free(c->f.v); free(c->f.block); free(c->f.vars);
     free(c->f.switches); free(c->f.switch_cases);
     free(c->f.calls); free(c->f.call_args); free(c->f.param_f64);
@@ -314,7 +334,7 @@ static void air_jvm_uses(const AirFunction *f, unsigned *uses) {
     if (air_exit_has_value(f->block[i].exit)) ++uses[f->block[i].result];
 }
 
-static int air_jvm_module_bind(AirJvmCapture *c, const DataItem *data, unsigned ndata) {
+static int air_jvm_module_bind(AirJvmCapture *c, const DataItem *data, unsigned ndata, int allow_managed) {
   AirJvmModuleCapture *m = &air_jvm_module;
   AirFunction *f = &c->f;
   AirJvmRef *refs = calloc(ndata ? ndata : 1, sizeof *refs);
@@ -366,6 +386,13 @@ static int air_jvm_module_bind(AirJvmCapture *c, const DataItem *data, unsigned 
             !air_jvm_record_import(m, target - (unsigned)m->nmethods, refs[idx].import_symbol))
           goto failed;
         c->calls[c->ncalls++] = (AirJvmBinding){i, target};
+      } else if (allow_managed && !call->is_short &&
+                 f->v[v->a].op != AIR_SHORT_ADDR && f->v[v->a].op != AIR_DATA_ADDR) {
+        if (!c->managed_calls) {
+          c->managed_calls = calloc(f->nv, sizeof *c->managed_calls);
+          if (!c->managed_calls) goto failed;
+        }
+        c->managed_calls[c->nmanaged_calls++] = i;
       }
     } else if (v->op == AIR_SHORT_ADDR || v->op == AIR_DATA_ADDR) {
       // Short calls include a dead address node; the actual edge is in
@@ -417,7 +444,7 @@ static void air_jvm_module_capture(const AirJvmRequest *req, CCmpCtrl *cc,
   m->error = air_jvm_check_holyc(req, fun, info, f);
   if (!m->error && c->symbol) m->error = "duplicate HolyC method body";
   if (!m->error && !air_jvm_clone_function(&c->f, f)) m->error = "cannot capture AIR body";
-  if (!m->error && !air_jvm_module_bind(c, data, ndata)) m->error = "cannot bind HolyC AIR symbols";
+  if (!m->error && !air_jvm_module_bind(c, data, ndata, m->managed_indirect[idx])) m->error = "cannot bind HolyC AIR symbols";
   if (m->error)
     fprintf(stderr, "air-jvm: %s rejected: %s\n", m->methods[idx], m->error);
   else
@@ -463,6 +490,7 @@ static int64_t air_jvm_module_scope(void *table, int64_t op) {
     if (!ok || !m->nmethods || !m->global_list) m->error = "invalid JVM module symbol lists";
     else {
       m->error = air_jvm_resolve_initializers(m, req->module_initializers);
+      if (!m->error) m->error = air_jvm_resolve_managed(m, req->managed_indirect);
       if (!m->error) m->error = air_jvm_read_imports(m, req->module_imports, 0);
       if (!m->error && req->module_data_imports && *req->module_data_imports) {
         if (!req->unsafe_memory) m->error = "JVM data import requires --unsafe";
@@ -490,6 +518,7 @@ static int64_t air_jvm_module_scope(void *table, int64_t op) {
                                    .globals = c->globals, .nglobals = c->nglobals,
                                    .addresses = c->addresses, .naddresses = c->naddresses,
                                    .blobs = c->blobs, .nblobs = c->nblobs,
+                                   .managed_calls = c->managed_calls, .nmanaged_calls = c->nmanaged_calls,
                                    .returns_void = air_jvm_holyc_raw(c->symbol->return_class) == RT_U0};
       }
     }

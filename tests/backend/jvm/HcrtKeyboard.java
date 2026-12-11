@@ -15,6 +15,7 @@ public final class HcrtKeyboard implements AutoCloseable {
     private static final String DEFAULT_KEYS = "aAz-09", SIGNATURE = "JJ:J";
     private static final ThreadLocal<HcrtKeyboard> ACTIVE = new ThreadLocal<>();
     private final Arena arena = Arena.ofConfined();
+    private final GuestDisplay display;
     private final Class<?> guest;
     private final Map<String,Long> addresses;
     private final long task, cnts, cpu;
@@ -24,12 +25,13 @@ public final class HcrtKeyboard implements AutoCloseable {
     private long registered;
     private boolean ready, interruptPending;
 
-    public HcrtKeyboard(long task, long cnts, Map<String,Long> addresses) throws Exception {
+    public HcrtKeyboard(long task, long cnts, Map<String,Long> addresses,GuestDisplay display) throws Exception {
         if (ACTIVE.get() != null || TaskContext.load(0, 0xf0) != task)
             throw new IllegalStateException("Keyboard runtime needs the live Adam task");
         guest = Class.forName("HcrtCompiledKeyboard");
         this.task = task;
         this.cnts = cnts;
+        this.display = display;
         this.addresses = addresses;
         cpu = TaskContext.load(1, 0xf8);
         try {
@@ -113,12 +115,14 @@ public final class HcrtKeyboard implements AutoCloseable {
         if (k.registered != 0 || token != k.target.handle())
             throw new IllegalStateException("Expected one live generated KBCb registration");
         k.registered = token;
+        GuestDisplay.setKeyboardCallback(token);
         return 0;
     }
 
     private void emit(long character, long scancode) {
         if (!ready || registered == 0) throw new IllegalStateException("Guest keyboard FIFO is not initialized");
-        NativeCalls.invokeManaged(registered, new long[]{character,scancode}, SIGNATURE);
+        if (!display.postKey(character,scancode) || display.drainInput(1)!=1)
+            throw new IllegalStateException("Keyboard event was not delivered to the guest");
     }
 
     private long call(String name) throws Exception { return (long)guest.getMethod(name).invoke(null); }
@@ -187,6 +191,7 @@ public final class HcrtKeyboard implements AutoCloseable {
     @Override public void close() {
         if (ACTIVE.get()!=this) throw new IllegalStateException("Wrong keyboard scope");
         try {
+            GuestDisplay.setKeyboardCallback(0);
             target.close();
             arena.close();
         } finally { ACTIVE.remove(); }

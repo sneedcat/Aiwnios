@@ -178,6 +178,8 @@ public final class HcrtTaskRuntime implements AutoCloseable {
         } finally { active.remove(); }
     }
 
+    public GuestDisplay createDisplay() { return new GuestDisplay(data,4096); }
+
     public DataHeap.Scope enterAdamHeap() { return data.enter(adamData); }
 
     public GuestStrings stringScope() { return strings; }

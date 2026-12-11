@@ -32,6 +32,7 @@ public final class HcrtGraphics implements AutoCloseable {
     private final MemorySegment oldMouse,clickOrigin,music,autoComplete,menuEntry,printable;
     private GuestWindow desktop;
     private HcrtDolDoc.EditorSession editor;
+    private HcrtDolDoc.ShellSession shell;
     private final List<NativeCalls.Registration> registrations=new ArrayList<>();
     private final long cpuBytes, taskBytes;
     private final long adam=HcrtCompilerStartup.adamField();
@@ -132,12 +133,16 @@ public final class HcrtGraphics implements AutoCloseable {
                     if (!opening && Boolean.getBoolean("hcrt.doldocWelcomeProof"))
                         HcrtDolDoc.verifyWelcome(task,compiler,environment);
                     boolean editing=opening || Boolean.getBoolean("hcrt.graphicsDoc");
+                    boolean shell=Boolean.getBoolean("hcrt.graphicsShell");
                     try (var window = Boolean.getBoolean("hcrt.graphicsWindow")
-                            ? GuestWindow.open(environment.display(),opening?"Aiwnios Start.DD":editing?"Aiwnios HolyC DolDoc":"Aiwnios native HolyC frame") : null;
-                         var editor = editing?new HcrtDolDoc.EditorSession(task,compiler,environment,opening):null) {
+                            ? GuestWindow.open(environment.display(),shell?"Aiwnios HolyC shell":opening?"Aiwnios Start.DD":editing?"Aiwnios HolyC DolDoc":"Aiwnios native HolyC frame") : null;
+                         var editor = editing?new HcrtDolDoc.EditorSession(task,compiler,environment,opening):null;
+                         var terminal = shell && window!=null
+                             ? new HcrtDolDoc.ShellSession(task,()->!window.closeRequested()) : null) {
                         g.editor=editor;
+                        g.shell=terminal;
                         try { g.verifyScheduled(task,environment,adamIo,keyboard,mouse,window,first); }
-                        finally {g.editor=null;}
+                        finally {g.editor=null;g.shell=null;}
                     }
                 } finally { menu.invoke(null,menuStatus==2?3L:0L,0L); }
             } finally { ACTIVE.remove(); }
@@ -202,7 +207,7 @@ public final class HcrtGraphics implements AutoCloseable {
 
         private static final class Verification {
             final long adam;
-            long child;
+            long child,shell;
             int frames;
             long inputJobs, inputKinds;
             boolean finished;
@@ -218,7 +223,10 @@ public final class HcrtGraphics implements AutoCloseable {
                     ENTRY.insertParameterTypes(0,Verification.class)).bindTo(this),0,check);
                 var manager=MethodHandles.insertArguments(lookup.findVirtual(ScheduledFrame.class,"render",
                     ENTRY.insertParameterTypes(0,Verification.class)).bindTo(this),0,check);
-                HcrtDynamicSpawn.runManaged(task,root,manager);
+                var shell=graphics.shell==null ? null : MethodHandles.insertArguments(
+                    lookup.findVirtual(ScheduledFrame.class,"shell",
+                    ENTRY.insertParameterTypes(0,Verification.class)).bindTo(this),0,check);
+                HcrtDynamicSpawn.runManaged(task,root,manager,shell);
                 if (check.frames<1 || (window==null && check.frames!=1) || !expected.equals(check.hash) ||
                     TaskContext.load(0,FS)!=check.adam || graphics.manager.get(LONG,0)!=check.adam)
                     throw new AssertionError("Scheduled WinMgr did not present and restore the expected guest view: "+check.hash);
@@ -245,6 +253,16 @@ public final class HcrtGraphics implements AutoCloseable {
                         ACTIVE.set(graphics);
                         try {
                             if (graphics.editor!=null) graphics.editor.attach();
+                            if (graphics.shell!=null) {
+                                long name=DataHeap.calloc(16,check.adam);
+                                if(name==0) throw new OutOfMemoryError("HolyC shell task name");
+                                try {
+                                    task.data().allocation(name).setString(0,"HolyC Shell");
+                                    check.shell=HcrtDynamicSpawn.spawn(HcrtDynamicSpawn.shellTarget(),0,name,-1,
+                                        check.adam,0,task.runnableFlag());
+                                    if(check.shell==0) throw new IllegalStateException("Could not spawn guest shell");
+                                } finally {DataHeap.free(name);}
+                            }
                             long words=DataHeap.calloc(2*Long.BYTES,check.adam);
                             if (words==0) throw new OutOfMemoryError("Guest message arguments");
                             try {
@@ -264,6 +282,28 @@ public final class HcrtGraphics implements AutoCloseable {
                     }
                 }
             } finally { DataHeap.free(taskName); }
+        }
+
+        private void shell(Verification check,long ignored) throws Throwable {
+            if(TaskContext.load(0,FS)!=check.shell || ACTIVE.get()!=null)
+                throw new IllegalStateException("Shell did not run as its own guest task");
+            var io=environment.io().newTask(task.data(),'T');
+            var terminal=graphics.shell;
+            try(var platform=environment.enter(io); var core=kernel.enterWorker();
+                var keys=keyboard.enterWorker(check.shell); var pointer=mouse.enterWorker();
+                var doc=terminal.enter(); var strings=GuestStrings.enter(task.data())) {
+                ACTIVE.set(graphics);
+                terminal.registerStrings(strings);
+                try {
+                    terminal.attach();
+                    try {
+                        var prompt=Class.forName("aiwnios.runtime.PromptHost");
+                        prompt.getMethod("runSession",GuestEnvironment.class,GuestTerminal.class)
+                            .invoke(null,environment,terminal);
+                        terminal.reportProof();
+                    } finally {terminal.detach();}
+                } finally {ACTIVE.remove();}
+            }
         }
 
         private static void observeJobs(Verification check,long packed) {
@@ -452,12 +492,13 @@ public final class HcrtGraphics implements AutoCloseable {
     }
     public static void drawDocument(long task) throws Exception {
         var g=active();
-        if (g.editor==null) throw new UnsupportedOperationException("DolDoc graphics not loaded");
-        g.editor.paint(task);
+        if (g.editor==null && g.shell==null) throw new UnsupportedOperationException("DolDoc graphics not loaded");
+        if(g.editor!=null) g.editor.paint(task);
+        if(g.shell!=null) g.shell.paint(task);
     }
     public static long sampleEnabled() {
-        var editor=active().editor;
-        return editor==null || !editor.attached()?1:0;
+        var g=active();
+        return (g.editor==null || !g.editor.attached()) && (g.shell==null || !g.shell.attached())?1:0;
     }
     public static void focusInput(long code,long first,long second) throws Exception {
         var editor=active().editor;

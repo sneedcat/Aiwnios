@@ -29,6 +29,7 @@ public final class HcrtDolDoc implements AutoCloseable {
     private long tokenCtrl;
     private AutoCloseable lexicalState;
     private final java.util.ArrayList<Long> tokenAllocations=new java.util.ArrayList<>();
+    private ShellSession shell;
 
     private HcrtDolDoc(HcrtTaskRuntime task) throws Exception {
         diskAddress=task.blkdevSegment().address();
@@ -309,6 +310,97 @@ public final class HcrtDolDoc implements AutoCloseable {
         scope().guest.getMethod("JvmDocAssertNoBins",long.class).invoke(null,doc);
     }
 
+    /** Terminal input/echo/result all flow through the same guest DolDoc. */
+    static final class ShellSession implements GuestTerminal,AutoCloseable {
+        private final HcrtDolDoc host;
+        private final java.util.function.BooleanSupplier open;
+        private final MemorySegment newline;
+        private long document;
+
+        ShellSession(HcrtTaskRuntime task,java.util.function.BooleanSupplier open) throws Exception {
+            this.open=open;
+            host=new HcrtDolDoc(task);
+            host.shell=this;
+            newline=host.arena.allocateFrom("\n");
+        }
+
+        AutoCloseable enter() {
+            HcrtDolDoc previous=ACTIVE.get();
+            ACTIVE.set(host);
+            return () -> {
+                if(ACTIVE.get()!=host) throw new IllegalStateException("Mismatched shell DolDoc scope");
+                if(previous==null) ACTIVE.remove();
+                else ACTIVE.set(previous);
+            };
+        }
+
+        @Override public void registerStrings(GuestStrings strings) {strings.registerModule(host.guest);}
+
+        void attach() throws Exception {
+            host.initialize();
+            document=(long)host.guest.getMethod("JvmDocShellAttach").invoke(null);
+            if(document==0) throw new IllegalStateException("Shell requires a guest task with no document");
+        }
+
+        void detach() throws Exception {
+            if(document!=0) {
+                try { host.guest.getMethod("JvmDocShellDetach",long.class).invoke(null,document); }
+                finally { document=0; }
+            }
+        }
+
+        boolean attached() {return document!=0;}
+
+        void paint(long task) throws Exception {
+            if(document==0) return;
+            try(var scope=enter()) {
+                host.guest.getMethod("JvmDocPaint",long.class,long.class).invoke(null,task,document);
+            }
+        }
+
+        @Override public long read(long message,long fallback,long flags) throws Exception {
+            if(message!=0 || fallback!=0)
+                throw new IllegalArgumentException("Expected the original CmdLinePmt input request");
+            return (long)host.guest.getMethod("JvmDocShellRead",long.class,long.class).invoke(null,document,flags);
+        }
+
+        @Override public void write(long string) throws Exception {
+            host.guest.getMethod("JvmDocShellPutS",long.class,long.class).invoke(null,document,string);
+        }
+
+        @Override public long unlock(long doc) throws Exception {
+            if(doc!=document) throw new IllegalArgumentException("Unowned prompt document");
+            return (long)host.guest.getMethod("DocUnlock",long.class).invoke(null,doc);
+        }
+
+        void reportProof() throws Exception {
+            if(!Boolean.getBoolean("hcrt.graphicsShellVerify")) return;
+            var line=host.guest.getMethod("JvmDocShellLine",long.class,long.class);
+            var contents=new StringBuilder();
+            for(long i=0;i<32;i++) {
+                long address=(long)line.invoke(null,document,i);
+                if(address==0) break;
+                try {contents.append(new String(host.cString(address),StandardCharsets.UTF_8)).append('\n');}
+                finally {free(address);}
+            }
+            System.out.println("boot-guest-shell-doc "+java.util.Base64.getEncoder()
+                .encodeToString(contents.toString().getBytes(StandardCharsets.UTF_8)));
+        }
+
+        @Override public void close() {host.close();}
+    }
+
+    public static long shellOpen() {
+        var shell=scope().shell;
+        return shell!=null && shell.open.getAsBoolean()?1:0;
+    }
+
+    public static long shellNewline() {
+        var shell=scope().shell;
+        if(shell==null) throw new IllegalStateException("No bound shell newline buffer");
+        return shell.newline.address();
+    }
+
     private byte[] cString(long address) {
         byte[] source=ModuleBlobs.readCString(guest,address);
         if (source!=null) return source;
@@ -347,6 +439,7 @@ public final class HcrtDolDoc implements AutoCloseable {
         var state=scope();
         var target=state.heap.allocationTail(dst).asSlice(0,size);
         var source=state.heap.allocationTail(src);
+        if(source==null && state.shell!=null && src==state.shell.newline.address()) source=state.shell.newline;
         if (source!=null) MemorySegment.copy(source,0,target,0,size);
         else {
             var bytes=ModuleBlobs.readBytes(state.guest,src,Math.toIntExact(size));

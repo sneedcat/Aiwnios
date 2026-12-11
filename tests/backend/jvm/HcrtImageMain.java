@@ -17,18 +17,23 @@ public final class HcrtImageMain {
         boolean desktop = args.length == 1 && args[0].equals("--desktop");
         boolean terminalTest = args.length == 1 && args[0].equals("--terminal-test");
         boolean editor = args.length == 1 && args[0].equals("--guest-desktop-doldoc");
-        boolean welcome = args.length == 1 && args[0].equals("--guest-desktop-start");
-        boolean graphicsWindow = welcome || editor || args.length == 1 && args[0].equals("--guest-desktop");
+        boolean combined = args.length == 1 && args[0].equals("--guest-desktop-complete");
+        boolean welcome = combined || args.length == 1 && args[0].equals("--guest-desktop-start");
+        boolean shell = combined || args.length == 1 && args[0].equals("--guest-desktop-shell");
+        boolean graphicsWindow = welcome || shell || editor || args.length == 1 && args[0].equals("--guest-desktop");
         if (args.length != 0 && !prompt && !desktop && !terminalTest && !graphicsWindow)
-            throw new IllegalArgumentException("Expected --prompt, --desktop, --terminal-test, --guest-desktop, or --guest-desktop-doldoc");
+            throw new IllegalArgumentException("Expected --prompt, --desktop, --terminal-test, --guest-desktop, --guest-desktop-doldoc, --guest-desktop-start, --guest-desktop-shell, or --guest-desktop-complete");
         if (graphicsWindow && HcrtImageMain.class.getResource("/boot/graphics") == null)
             throw new IllegalArgumentException("This image has no compiled HolyC graphics");
+        if (shell && HcrtImageMain.class.getResource("/boot/guest-shell")==null)
+            throw new IllegalArgumentException("This image has no compiled HolyC desktop shell");
         if (welcome && HcrtImageMain.class.getResource("/boot/Start.DD")==null)
             throw new IllegalArgumentException("This image has no compiled Start.DD reader");
-        if (editor && HcrtImageMain.class.getResource("/boot/doldoc")==null)
+        if ((editor || welcome || shell) && HcrtImageMain.class.getResource("/boot/doldoc")==null)
             throw new IllegalArgumentException("This image has no compiled DolDoc");
         System.setProperty("hcrt.graphicsWindow",Boolean.toString(graphicsWindow));
         System.setProperty("hcrt.graphicsDoc",Boolean.toString(editor));
+        System.setProperty("hcrt.graphicsShell",Boolean.toString(shell));
         System.setProperty("hcrt.graphicsWelcome",Boolean.toString(welcome));
         System.setProperty("hcrt.doldocWelcomeProof",Boolean.toString(args.length==0 &&
                 HcrtImageMain.class.getResource("/boot/Start.DD")!=null));

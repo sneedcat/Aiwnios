@@ -11,6 +11,7 @@ HEAP = "aiwnios/runtime/DataHeap"
 DOCS = Path(__file__).with_name("DolDocChecks.HC")
 STYLE = Path(__file__).with_name("DolDocStyle.HC")
 WELCOME_HASH = Path(__file__).with_name("DolDocWelcomeHash.HC")
+SHELL = Path(__file__).with_name("DolDocShell.HC")
 
 
 def source_markup_tables(binary, root, env, globs):
@@ -178,6 +179,9 @@ def export(binary, root, out, env, markup=False):
         body("DocRecalcLib.HC",b"public U0 DocTop(",b"public U0 DocCenter("),
         body("DocRecalcLib.HC",b"I64 DocCharDist(",b"U0 DocDelToNum("),
         DOCS.read_bytes(),STYLE.read_bytes(),extra,
+        b"extern Bool JvmShellOpen(); extern U8 *JvmShellNewline();",
+        body("DocGet.HC",b"public U8 *DocScanLine(",b"U8 *DocGetStr2("),
+        SHELL.read_bytes(),
     ]))
     methods = [
         "QueIns","QueInsRev","QueRem","QueInit","LBEqu","DocLock","DocUnlock","IsEditableText",
@@ -187,6 +191,7 @@ def export(binary, root, out, env, markup=False):
         "JvmDocLayout","JvmDocExercise","JvmDocBitmaps","JvmDocDefaults","StrUtil","BreakLock",
         "DocPutKey","ChkDollarBufSize","EdCharIns","EdCharDel","DocCaptureUndo","JvmDocEntryNewChar",
         "JvmDocAttach","JvmDocDetach","JvmDocPaint","JvmDocMessage","TextLenAttr","TextLenAttrStr","JvmDocStyleGeometry",
+        "DocScanLine","JvmDocShellAttach","JvmDocShellDetach","JvmDocShellRead","JvmDocShellLine","JvmDocShellEnd","JvmDocShellPutS",
     ]
     imports={
         "CAlloc":f"{HEAP}.calloc:(JJ)J","MAlloc":f"{HEAP}.malloc:(JJ)J",
@@ -209,6 +214,10 @@ def export(binary, root, out, env, markup=False):
         "WinHorz":"HcrtCompiledGraphics.WinHorz:(JJJ)J","WinVert":"HcrtCompiledGraphics.WinVert:(JJJ)J",
         "DCAlias":"HcrtCompiledGraphics.DCAlias:(JJ)J","DCDel":"HcrtCompiledGraphics.DCDel:(J)V",
         "DCRst":"HcrtCompiledGraphics.DCRst:(J)V",
+        "ScanMsg":"HcrtCompiledGraphics.ScanMsg:(JJJJ)J",
+        "AbsI64":"java/lang/Math.abs:(J)J",
+        "JvmShellOpen":f"{HOST}.shellOpen:()J",
+        "JvmShellNewline":f"{HOST}.shellNewline:()J",
     }
     # Closed branches for markup, sprites, data binds, complete editor UI and forms.
     unbound = {

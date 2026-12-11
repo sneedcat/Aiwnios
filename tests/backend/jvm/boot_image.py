@@ -16,14 +16,15 @@ def emit(java, output, classes, args, startup_flags, checked):
     args[14] = "@tables"
     properties = dict(item[2:].split("=",1) for item in startup_flags if item.startswith("-D"))
     if ("hcrt.compilerRecords" not in properties or len(properties) != len(startup_flags) or
-            properties.keys() - {"hcrt.compilerRecords", "hcrt.keyboardRecord", "hcrt.mouseRecord", "hcrt.kmain", "hcrt.prompt", "hcrt.terminal", "hcrt.graphics", "hcrt.doldoc", "hcrt.doldocWelcomeProof"}):
+            properties.keys() - {"hcrt.compilerRecords", "hcrt.keyboardRecord", "hcrt.mouseRecord", "hcrt.kmain", "hcrt.prompt", "hcrt.terminal", "hcrt.graphics", "hcrt.doldoc", "hcrt.doldocWelcomeProof", "hcrt.guestShellBundled"}):
         raise ValueError("Missing or invalid compiled startup calls in standalone image")
     prompt = properties.get("hcrt.prompt") == "true"
     terminal = properties.get("hcrt.terminal") == "headless"
+    guest_shell = properties.get("hcrt.guestShellBundled") == "true"
     input_command = None
-    if prompt:
+    if prompt or guest_shell:
         from prompt_start import SMOKE_COMMAND, resources, verify_smoke
-        if not terminal: input_command = SMOKE_COMMAND
+        if prompt and not terminal: input_command = SMOKE_COMMAND
     with tempfile.TemporaryDirectory(prefix=".aiwn-jvm-image-", dir=output.parent) as work:
         d = Path(work)
         staged = d / "boot.jar"
@@ -39,6 +40,9 @@ def emit(java, output, classes, args, startup_flags, checked):
                 jar.writestr("boot/kmain", "true")
             if prompt:
                 jar.writestr("boot/prompt", "true")
+            if guest_shell:
+                jar.writestr("boot/guest-shell", "true")
+            if prompt or guest_shell:
                 for path in resources(classes):
                     jar.write(path, str(path.relative_to(classes)))
             if terminal:
@@ -49,7 +53,7 @@ def emit(java, output, classes, args, startup_flags, checked):
                 jar.writestr("boot/doldoc", "true")
             if properties.get("hcrt.doldocWelcomeProof") == "true":
                 jar.write(classes/"boot/Start.DD","boot/Start.DD")
-                if not prompt:
+                if not (prompt or guest_shell):
                     for path in sorted((classes/"lex-tables").glob("*.bin")):
                         jar.write(path,str(path.relative_to(classes)))
             jar.write(classes / "tables.txt", "boot/tables.txt")

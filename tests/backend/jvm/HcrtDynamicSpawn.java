@@ -73,6 +73,27 @@ public final class HcrtDynamicSpawn {
         host.run(desktop,handle,1);
     }
 
+    /** Keep a second managed entry on the same guest CPU and reap both children. */
+    static void runManaged(HcrtTaskRuntime runtime, MethodHandle desktop, MethodHandle manager,
+                           MethodHandle shell) throws Throwable {
+        if(shell==null) { runManaged(runtime,desktop,manager); return; }
+        if(!BODY.equals(desktop.type()) || !BODY.equals(manager.type()) || !BODY.equals(shell.type()))
+            throw new IllegalArgumentException("Invalid guest desktop entry");
+        var host=new HcrtDynamicSpawn(runtime);
+        long handle=NEXT_HANDLE.getAndIncrement();
+        host.entries.put(handle,manager);
+        host.shellTarget=NEXT_HANDLE.getAndIncrement();
+        host.entries.put(host.shellTarget,shell);
+        host.run(desktop,handle,2);
+    }
+
+    private long shellTarget;
+    static long shellTarget() {
+        var active=ACTIVE.get();
+        if(active==null || active.shellTarget==0) throw new IllegalStateException("No guest shell entry");
+        return active.shellTarget;
+    }
+
     /** Exact 64-bit HolyC Spawn import signature. */
     public static long spawn(long target, long argument, long name, long requestedCpu,
                              long parent, long stackSize, long flags) throws Throwable {

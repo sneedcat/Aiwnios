@@ -204,7 +204,7 @@ def bootstrap(binary, root, env):
     return log
 
 def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, task_init=False,
-        second_task=False, live=None, compiler_tables=False, compiler_init=False, bundle=None, keyboard=False, mouse=False, kmain=False, prompt=False, terminal=False, graphics=False, doldoc=False, welcome=False):
+        second_task=False, live=None, compiler_tables=False, compiler_init=False, bundle=None, keyboard=False, mouse=False, kmain=False, prompt=False, terminal=False, graphics=False, doldoc=False, welcome=False, guest_shell=False):
     binary = binary.resolve(strict=True)
     env = {k:v for k,v in os.environ.items() if not k.startswith("AIWN_")}
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", AIWN_BLOCK_BACKEND="1",
@@ -446,6 +446,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 ROOT/"runtime/jvm/aiwnios/runtime/GuestScheduler.java",
                                 ROOT/"runtime/jvm/aiwnios/runtime/GuestDisplay.java",
                                 ROOT/"runtime/jvm/aiwnios/runtime/GuestWindow.java",
+                                ROOT/"runtime/jvm/aiwnios/runtime/GuestTerminal.java",
                                 Path(__file__).parent/"HcrtTaskRuntime.java",
                                 Path(__file__).parent/"HcrtCompilerStartup.java",
                                 Path(__file__).parent/"HcrtKeyboard.java",
@@ -467,14 +468,17 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 Path(__file__).parent/"HcrtLiveCompiler.java"))
             subprocess.run([javac, "-d", out, *sources], check=True, timeout=45)
             input_command = None
-            if prompt:
+            if prompt or guest_shell:
                 from prompt_start import SMOKE_COMMAND, prepare, verify_smoke
                 prepare(binary, root, out, air, jdk)
-                input_command = SMOKE_COMMAND
-                boot_opts.append("-Dhcrt.prompt=true")
+                if prompt:
+                    input_command = SMOKE_COMMAND
+                    boot_opts.append("-Dhcrt.prompt=true")
+                if guest_shell:
+                    boot_opts.append("-Dhcrt.guestShellBundled=true")
             if welcome:
                 from doldoc_start import prepare_welcome_media
-                prepare_welcome_media(binary,root,out,jdk,prompt)
+                prepare_welcome_media(binary,root,out,jdk,prompt or guest_shell)
             if terminal:
                 boot_opts.append("-Dhcrt.terminal=headless")
                 input_command = None
@@ -587,9 +591,12 @@ if __name__ == "__main__":
     parser.add_argument("--graphics", action="store_true", help="run the original HolyC graphics frame path")
     parser.add_argument("--doldoc", action="store_true", help="edit and save plain DolDoc on a temporary guest drive")
     parser.add_argument("--welcome", action="store_true", help="decode and open original formatted Doc/Start.DD")
+    parser.add_argument("--guest-shell", action="store_true", help="bundle the original shell for the guest graphics desktop")
     args=parser.parse_args()
     if args.welcome and not args.doldoc:
         parser.error("--welcome requires --doldoc")
+    if args.guest_shell and (not args.doldoc or not args.bundle):
+        parser.error("--guest-shell requires --doldoc and --bundle")
     if args.doldoc and not args.graphics:
         parser.error("--doldoc requires --graphics")
     if args.graphics and (not args.kmain or args.prompt or args.terminal):
@@ -627,6 +634,6 @@ if __name__ == "__main__":
         else:
             heap_source = args.heap_source.resolve(strict=True) if args.heap_source else None
             run(args.run,args.jdk,args.managed,args.air_runtime.resolve(strict=True),
-                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler,args.compiler_tables,args.compiler_init,args.bundle,args.keyboard,args.mouse,args.kmain,args.prompt,args.terminal,args.graphics,args.doldoc,args.welcome)
+                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler,args.compiler_tables,args.compiler_init,args.bundle,args.keyboard,args.mouse,args.kmain,args.prompt,args.terminal,args.graphics,args.doldoc,args.welcome,args.guest_shell)
     except (OSError,ValueError,struct.error,subprocess.SubprocessError) as e:
         raise SystemExit(str(e))

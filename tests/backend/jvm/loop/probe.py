@@ -279,7 +279,7 @@ def build(work,binary,boot,jdk,prompt=False):
     if extension:
         p=HERE.parent/'prompt'
         run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,p/'PromptHost.java',p/'PromptOracle.java',
-            *(runtime/(n+'.java') for n in ('GuestEnvironment','GuestHostIO','GuestDisplay','GuestWindow')))
+            *(runtime/(n+'.java') for n in ('GuestEnvironment','GuestHostIO','GuestDisplay','GuestWindow','GuestTerminal')))
 
 
 def compare_exceptions(work,binary,boot,jdk):

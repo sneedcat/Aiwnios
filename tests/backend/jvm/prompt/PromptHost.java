@@ -39,6 +39,7 @@ public final class PromptHost {
 
     private static final class Session {
         final DataHeap heap;
+        final GuestTerminal terminal;
         final Class<?> guest,lexer;
         final ProgramLinker program;
         final ProgramLinker.Publication platform;
@@ -58,9 +59,11 @@ public final class PromptHost {
         ProgramLinker.Publication pending;
 
         Session(DataHeap heap,Class<?> guest,Class<?> lexer,ProgramLinker program,
-                ProgramLinker.Publication platform,long bitmap,long durableHeap,boolean continuous) throws ReflectiveOperationException {
+                ProgramLinker.Publication platform,long bitmap,long durableHeap,boolean continuous,
+                GuestTerminal terminal) throws ReflectiveOperationException {
             this.heap=heap; this.guest=guest; this.lexer=lexer; this.program=program; this.platform=platform; this.bitmap=bitmap;
             this.continuous=continuous;
+            this.terminal=terminal;
             this.durableHeap=durableHeap;
             prompt=method(guest,"CmdLinePmt",long.class,0);
             stop=method(guest,"PromptStop",void.class,1);
@@ -108,10 +111,10 @@ public final class PromptHost {
         return DataHeap.calloc(1,0);
     }
 
-    public static long getStr(long message,long dft,long flags) {
+    public static long getStr(long message,long dft,long flags) throws Throwable {
         var s=current();
         if(!s.continuous) return s.platform.invokeImport("input",message);
-        long line=GuestHostIO.readTerminalLine(message);
+        long line=s.terminal==null ? GuestHostIO.readTerminalLine(message) : s.terminal.read(message,dft,flags);
         if(line!=0) return line;
         s.eof=true;
         return DataHeap.calloc(1,0); // Keep the original CmdLinePmt's NUL string contract.
@@ -121,7 +124,7 @@ public final class PromptHost {
     public static long noDirectory(long task,long memTask) { return 0; }
 
     /** Format only the actual CmdLinePmt result/status messages. */
-    public static void print(long format,long[] args) {
+    public static void print(long format,long[] args) throws Throwable {
         Session s=current();
         String spec=text(s,format);
         String rendered=switch(spec) {
@@ -149,12 +152,13 @@ public final class PromptHost {
         if(args.length!=count) throw new IllegalStateException("Unexpected HolyC prompt varargs");
     }
 
-    private static void output(Session s,String rendered) {
+    private static void output(Session s,String rendered) throws Throwable {
         byte[] text=(rendered+'\0').getBytes(StandardCharsets.UTF_8);
         long copy=DataHeap.calloc(text.length,0);
         try {
             MemorySegment.copy(MemorySegment.ofArray(text),0,s.heap.allocation(copy),0,text.length);
-            s.platform.invokeImport("output",copy);
+            if(s.terminal==null) s.platform.invokeImport("output",copy);
+            else s.terminal.write(copy);
         } finally { DataHeap.free(copy); }
     }
 
@@ -430,7 +434,8 @@ public final class PromptHost {
         method(s.guest,"PromptCatchExcept",void.class,1).invokeExact(catchIt);
     }
 
-    public static long rejectDocUnlock(long doc) {
+    public static long rejectDocUnlock(long doc) throws Throwable {
+        if(current().terminal!=null) return current().terminal.unlock(doc);
         throw new UnsupportedOperationException("DolDoc terminal recovery is not bound");
     }
 
@@ -493,15 +498,20 @@ public final class PromptHost {
 
     /** Requires a live Fs allocation and entered Java platform I/O scope. */
     public static Result runPrompt(GuestEnvironment environment) throws Throwable {
-        return run(environment,false).last();
+        return run(environment,false,null).last();
     }
 
     /** Run the original HolyC UserTaskCont until terminal EOF. */
     public static SessionResult runSession(GuestEnvironment environment) throws Throwable {
-        return run(environment,true);
+        return run(environment,true,null);
     }
 
-    private static SessionResult run(GuestEnvironment environment,boolean continuous) throws Throwable {
+    /** The same UserTaskCont, with I/O connected to the active guest document. */
+    public static SessionResult runSession(GuestEnvironment environment, GuestTerminal terminal) throws Throwable {
+        return run(environment,true,java.util.Objects.requireNonNull(terminal));
+    }
+
+    private static SessionResult run(GuestEnvironment environment,boolean continuous,GuestTerminal terminal) throws Throwable {
         synchronized(LoopHost.class) {
             var data=DataHeap.currentOwner();
             Class<?> lexer=Class.forName("HolyCLex"), guest=Class.forName("HolyCLoop");
@@ -524,7 +534,8 @@ public final class PromptHost {
                     if(bits.length!=64) throw new IllegalStateException("Invalid prompt whitespace bitmap");
                     MemorySegment.copy(MemorySegment.ofArray(bits),0,data.allocation(bitmap),0,bits.length);
                 }
-                var session=new Session(data,guest,lexer,program,platform,bitmap,heap,continuous);
+                if(terminal!=null) terminal.registerStrings(strings);
+                var session=new Session(data,guest,lexer,program,platform,bitmap,heap,continuous,terminal);
                 if(ACTIVE.get()!=null) throw new IllegalStateException("Prompt context is already active");
                 ACTIVE.set(session);
                 try {

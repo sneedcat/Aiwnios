@@ -70,3 +70,33 @@ default, explicit heap and task routing, native header coordinates, cleanup
 and invalid-pointer handling. A self-hosted HolyC fixture also verifies the
 guest's `data_heap` offset and adjacent field canaries. The 3,126-byte fixture is a focused allocation
 test, not evidence that the actual HCRT initializer ran.
+
+
+## Empty task heap controls
+
+`HeapBootstrap` models the two x86-64 Linux `HeapCtrlInit(NULL, task, flag)`
+calls made by HolyC `TaskInit`. Construct it with the base of a live task
+allocation owned by the supplied `DataHeap`. Bind its instance method
+`heapCtrlInit(long, long, long): long` as a managed Java import with signature
+`JJJ:J`. The shim accepts only that task, a null first argument, and flags 0
+or 1. It does not write fields into the caller's task.
+
+The data descriptor is a newly registered `DataHeap` handle. The code
+descriptor is only a correctly tagged empty control structure, backed
+by non-executable Java-owned storage. It is not accepted by the data
+allocator and does not support JIT code or executable allocation. Both
+controls use the native 1,096-byte layout, empty self-linked queues, and
+one stable Java-owned sentinel. Closing `HeapBootstrap` closes the code
+descriptor; the data descriptor is valid until its `DataHeap` closes.
+Keep the task live while guest code can read its owner pointer.
+
+Compare the exact descriptor fields with the real C initializer and run the
+two managed calls through generated AIR bytecode:
+
+```sh
+python3 tests/backend/jvm/test_heap_bootstrap.py /path/to/airc /path/to/native-build \
+  --air-runtime /path/to/AIR --jdk /path/to/jdk-27
+```
+
+This tests the heap initializer import, not the complete HolyC
+`TaskInit` or full HCRT startup.

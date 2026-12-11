@@ -6,6 +6,7 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 
 ### JVM backend
 - [x] **Bounded JVM data-heap host prototype**: Preserve the ordinary 64-bit CMemUnused layout, MSize rounding and CAlloc zero-fill for explicitly registered heap handles. Compare self-hosted HolyC JVM output against the native allocator using [the focused oracle](JVM_DATA_HEAP.md). The [registered guest-task route](JVM_DATA_HEAP.md) also matches native allocator results for valid CTask arguments. Full HCRT boot and native CTask objects remain separate.
+- [x] **JVM task heap descriptors**: Match native x86-64 Linux `HeapCtrlInit(NULL, task, 0/1)` in generated JVM calls with [a native layout oracle](JVM_DATA_HEAP.md#empty-task-heap-controls). The code descriptor is non-executable; complete TaskInit and code allocation remain open.
 - [x] [JVM HCRT startup probe](HCRT_JVM_STARTUP_PROBE.md): verify 614 ordered x64 HCRT startup statements on the JVM, including the boot-task allocation, static-data relocations, shared table state, and SetGs/SetFs bindings. TaskInit and full boot remain open.
 - [x] [TaskInit dependency census and queue differential](HCRT_JVM_TASKINIT.md): validate its four original HolyC queue prerequisites on JVM and identify the first unbound heap import without stubbing TaskInit.
 

@@ -4987,6 +4987,14 @@ pub unsafe extern "C" fn CL_OptLevelFromName(name: *const c_char) -> i32 {
 /// `res_sz`, `dbg_info`, and `heap` must each be null or valid pointers to
 /// caller-owned storage matching the `OptPassFinal` C ABI.
 #[unsafe(no_mangle)]
+pub extern "C" fn CL_BackendOwnsOptimizations(_is_aot: i64) -> i64 {
+    unsafe extern "C" {
+        fn AiwnCirLegacyOpt() -> i64;
+    }
+    i64::from(unsafe { AiwnCirLegacyOpt() } == 0)
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn CL_Compile(
     cctrl: *mut CCmpCtrl,
     res_sz: *mut i64,

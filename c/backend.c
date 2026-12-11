@@ -67,6 +67,28 @@ uint8_t *MIR_wasm_bundle_finish(MIR_context_t ctx, uint64_t data_base,
 #else
 #define AIWN_BLOCK_WASM 0
 #endif
+/* Keep source semantics in CIR, but give the selected AIR backend ownership
+ * of performance optimization. Opting into the legacy pass order is useful
+ * for benchmarks and diagnosis; the default for non-AIR paths is unchanged. */
+int64_t CL_BackendOwnsOptimizations(int64_t is_aot) {
+  if (AiwnCirLegacyOpt())
+    return 0;
+#if AIWN_BLOCK_NATIVE
+  (void)is_aot;
+  return aiwn_env_snapshot().block_backend;
+#elif AIWN_BLOCK_WASM
+  if (is_aot)
+    return CL_AotBundleActive() &&
+           (aiwn_env_flag("AIWN_AIR_WASM_AOT_STRICT", 1) ||
+            aiwn_env_flag("AIWN_AIR_WASM_AOT", 1));
+#if defined(__EMSCRIPTEN__)
+  return AiwnWasmAirJitEnabled() > 0;
+#endif
+#endif
+  (void)is_aot;
+  return 0;
+}
+
 #if AIWN_BLOCK_NATIVE || AIWN_BLOCK_WASM
 #include "backend/block_lower.inc"
 #endif

@@ -1319,6 +1319,9 @@ static int64_t STK___HC_CodeMiscLabelNew(int64_t *stk) {
 static int64_t STK___HC_CmpCtrlNew(int64_t *stk) {
   return (int64_t)__HC_CmpCtrlNew();
 }
+static int64_t STK_CL_BackendOwnsOptimizations(int64_t *stk) {
+  return CL_BackendOwnsOptimizations(stk[0]);
+}
 static int64_t STK___HC_CodeCtrlPush(int64_t *stk) {
   return (int64_t)__HC_CodeCtrlPush((CCodeCtrl *)stk[0]);
 }
@@ -1832,6 +1835,7 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("__HC_CodeMiscStrNew", STK___HC_CodeMiscStrNew, 3);
     PrsAddSymbol("__HC_CodeMiscLabelNew", STK___HC_CodeMiscLabelNew, 2);
     PrsAddSymbol("__HC_CmpCtrlNew", STK___HC_CmpCtrlNew, 0);
+    PrsAddSymbol("CL_BackendOwnsOptimizations",STK_CL_BackendOwnsOptimizations,1);
     PrsAddSymbol("__HC_CodeCtrlPush", STK___HC_CodeCtrlPush, 1);
     PrsAddSymbol("__HC_CodeCtrlPop", STK___HC_CodeCtrlPop, 1);
     PrsAddSymbol("__HC_Compile", STK___HC_Compile, 4);

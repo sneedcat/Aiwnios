@@ -7,6 +7,8 @@ int64_t AiwnClDebugCached(void);
 int64_t AiwnDumpIRCached(void);
 const char *AiwnDumpIRFnCached(void);
 int64_t AiwnNoImportCached(void);
+int64_t CL_BackendOwnsOptimizations(int64_t is_aot);
+int64_t AiwnCirLegacyOpt(void);
 #define ERR         (-1ull)
 #define INVALID_PTR ((void *)ERR)
 typedef struct CHeapCtrl CHeapCtrl;

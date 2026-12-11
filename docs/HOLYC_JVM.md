@@ -192,6 +192,16 @@ bounds and lifetime. Use this only with trusted source and providers, and
 put AIR's `NativeMemory` and `TaskContext` helpers on the class path. No
 provider is chosen implicitly, and a mapping cannot replace a local global.
 
+With `--module --unsafe`, actual HolyC string literals use AIR-owned native
+storage tied to the generated class. AIR copies the bytes produced by the
+HolyC compiler, including embedded zeroes and any terminator. A pointer to a
+literal can be read by another HolyC method or passed to an explicit Java
+import. Literal addresses are stable for the loaded class. Keep the class
+alive for as long as host code keeps any of its raw addresses, and do not
+free the addresses yourself. Include AIR's `ModuleBlobs` and `StaticData`
+helpers alongside `NativeMemory` and `TaskContext`. This does not enable
+arbitrary native static data or inline assembly.
+
 Aiwnios retains each function's AIR and binds its actual compiler symbols
 to the selected declarations. AIR owns the module layout, call and field
 linkage, classfile generation, and verifier constraints. This is not a JVM
@@ -200,4 +210,5 @@ port of the whole Aiwnios compiler or HCRT.
 ```sh
 python3 tests/backend/test_holyc_jvm_module.py /path/to/aiwnios /path/to/boot
 python3 tests/backend/test_holyc_jvm_data_imports.py /path/to/aiwnios /path/to/boot
+python3 tests/backend/test_holyc_jvm_literals.py /path/to/aiwnios /path/to/boot
 ```

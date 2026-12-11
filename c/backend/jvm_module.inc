@@ -2,13 +2,14 @@
  * from the resolved bindings down, including the JVM class and method layout. */
 #include "backend/jvm_bridge.h"
 #include "air/block_ir.h"
+#include <limits.h>
 
 enum { JVM_MODULE_LIMIT = 128 };
 typedef struct {
   const HcCHashFun *symbol;
   AirFunction f;
-  AirJvmBinding *calls, *globals, *addresses;
-  size_t ncalls, nglobals, naddresses;
+  AirJvmBinding *calls, *globals, *addresses, *blobs;
+  size_t ncalls, nglobals, naddresses, nblobs;
 } AirJvmCapture;
 
 typedef struct {
@@ -30,6 +31,8 @@ typedef struct {
   AirJvmImport imports[JVM_MODULE_LIMIT];
   unsigned char data_import[JVM_MODULE_LIMIT];
   size_t nimports;
+  AirJvmBlob *blobs;
+  size_t nblobs, blobcap;
   AirJvmCapture body[JVM_MODULE_LIMIT];
   AirJvmGlobalCapture data[JVM_MODULE_LIMIT];
   const char *error;
@@ -130,8 +133,10 @@ static void air_jvm_module_drop(void) {
     free(c->f.v); free(c->f.block); free(c->f.vars);
     free(c->f.switches); free(c->f.switch_cases);
     free(c->f.calls); free(c->f.call_args); free(c->f.param_f64);
-    free(c->calls); free(c->globals); free(c->addresses);
+    free(c->calls); free(c->globals); free(c->addresses); free(c->blobs);
   }
+  for (size_t i = 0; i < m->nblobs; ++i) free((void *)m->blobs[i].bytes);
+  free(m->blobs);
   free(m->method_list);
   free(m->global_list);
   free(m->import_list);
@@ -145,6 +150,23 @@ static void *air_jvm_copy_array(const void *src, size_t n, size_t elem) {
   void *dest = malloc(n * elem);
   if (dest) memcpy(dest, src, n * elem);
   return dest;
+}
+
+static int air_jvm_capture_blob(AirJvmModuleCapture *m, const DataItem *d, unsigned *index) {
+  if (!d->len || d->align > UINT_MAX || m->nblobs == UINT_MAX) return 0;
+  if (m->nblobs == m->blobcap) {
+    if (m->blobcap > SIZE_MAX / 2 / sizeof *m->blobs) return 0;
+    size_t cap = m->blobcap ? m->blobcap * 2 : 8;
+    AirJvmBlob *blobs = realloc(m->blobs, cap * sizeof *blobs);
+    if (!blobs) return 0;
+    m->blobs = blobs;
+    m->blobcap = cap;
+  }
+  const uint8_t *bytes = air_jvm_copy_array(d->bytes, d->len, 1);
+  if (!bytes) return 0;
+  *index = (unsigned)m->nblobs;
+  m->blobs[m->nblobs++] = (AirJvmBlob){.bytes=bytes, .size=d->len, .alignment=(unsigned)d->align};
+  return 1;
 }
 
 static int air_jvm_clone_function(AirFunction *f, const AirFunction *source) {
@@ -230,12 +252,13 @@ static int air_jvm_import_signature(const HcCHashFun *fun, const char *descripto
 typedef struct {
   int method, global, address;
   int reloc_slot;
+  unsigned blob;
   int64_t addend;
   const HcCHash *import_symbol;
 } AirJvmRef;
 
 static AirJvmRef air_jvm_data_ref(const AirJvmModuleCapture *m, const DataItem *d) {
-  AirJvmRef ref = {.method=-1, .global=-1, .address=-1};
+  AirJvmRef ref = {.method=-1, .global=-1, .address=-1, .blob=UINT_MAX};
   if (!d->misc || (d->kind != DK_SHORT && d->kind != DK_RELOC)) return ref;
   const HcCHash *h = (const HcCHash *)(uintptr_t)CL_MiscHi(d->misc);
   if (!h || !h->str || !air_jvm_bucket_has(m->table, h))
@@ -349,6 +372,18 @@ static int air_jvm_module_bind(AirJvmCapture *c, const DataItem *data, unsigned 
       // the call record. Unused native relocation slots are likewise dead.
       if (!uses[i]) {
         v->op = AIR_NOP;
+      } else if (v->op == AIR_DATA_ADDR && (unsigned)v->aux < ndata &&
+                 data[v->aux].kind == DK_BYTES && data[v->aux].misc &&
+                 data[v->aux].misc->type == CMT_STRING) {
+        // This is the frontend's exact literal, not a native statics/asm
+        // buffer. Share only repeated references to the same data item.
+        if (!c->blobs) {
+          c->blobs = calloc(f->nv, sizeof *c->blobs);
+          if (!c->blobs) goto failed;
+        }
+        unsigned *blob = &refs[v->aux].blob;
+        if (*blob == UINT_MAX && !air_jvm_capture_blob(m, &data[v->aux], blob)) goto failed;
+        c->blobs[c->nblobs++] = (AirJvmBinding){i, *blob};
       } else if (v->op == AIR_SHORT_ADDR && !v->imm &&
                  (unsigned)v->aux < ndata && refs[v->aux].global >= 0) {
         c->globals[c->nglobals++] = (AirJvmBinding){i, (unsigned)refs[v->aux].global};
@@ -454,6 +489,7 @@ static int64_t air_jvm_module_scope(void *table, int64_t op) {
                                    .calls = c->calls, .ncalls = c->ncalls,
                                    .globals = c->globals, .nglobals = c->nglobals,
                                    .addresses = c->addresses, .naddresses = c->naddresses,
+                                   .blobs = c->blobs, .nblobs = c->nblobs,
                                    .returns_void = air_jvm_holyc_raw(c->symbol->return_class) == RT_U0};
       }
     }
@@ -486,10 +522,10 @@ static int64_t air_jvm_module_scope(void *table, int64_t op) {
       }
     }
     if (!why) symbol = NULL;
-    if (!why && !air_compile_jvm_module_linked(req->class_name, methods, m->nmethods,
-                                              globals, m->nglobals, m->initializers, m->ninitializers,
-                                              m->imports, m->nimports, req->unsafe_memory,
-                                              &code, &diagnostic))
+    if (!why && !air_compile_jvm_module_with_data(req->class_name, methods, m->nmethods,
+                                                 globals, m->nglobals, m->initializers, m->ninitializers,
+                                                 m->imports, m->nimports, m->blobs, m->nblobs,
+                                                 req->unsafe_memory, &code, &diagnostic))
       why = diagnostic.message ? diagnostic.message : "module classfile generation failed";
     if (!why) why = air_jvm_write(req->output, &code);
     if (why) {

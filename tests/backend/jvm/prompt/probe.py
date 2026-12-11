@@ -140,6 +140,25 @@ def discarded_calls(binary,native,env,argv,options):
                      b'session 4 0 5\ndefinitions 5')
 
 
+def short_circuit(binary,native,env,argv,options):
+    cases=[
+        ('I64 Hits;',None),
+        ('I64 Touch(I64 n){Hits=Hits*10+n;return n;}',None),
+        ('0&&Touch(1);',0), ('1||Touch(2);',1), ('Hits;',0),
+        ('-2&&Touch(3);',1), ('Hits;',3), ('0||Touch(5);',1), ('Hits;',35),
+        ('Touch(6)&&(0||Touch(7));',1), ('Hits;',3567),
+        ('I64 Pick3(I64 a,I64 b,I64 c){return a+b+c;}',None),
+        ('Pick3(SqrI64(5),1&&(0||Touch(8)),3);',29), ('Hits;',35678),
+        ('I64 TestF(F64 n){return n&&Touch(9);}',None),
+        ('TestF(-0.0);',0), ('TestF(0.5);',1), ('Hits;',356789),
+        ('I64 Safe(I64 n){return n&&(10/n);}',None), ('Safe(0);',0), ('Safe(2);',1),
+        ('I64 Saved[2];',None), ('Saved[1]=7&&(0||Touch(9));',1), ('Saved[1];',1),
+        ('0^^-2;',1), ('3^^4;',0),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-logical-short-circuit',cases,
+                     b'session 20 0 0\ndefinitions 6')
+
+
 def primitive_views(binary,native,env,argv,options):
     cases=[
         ('I64 Values[4];',None), ('Values[1]=0x8000000212345678;',-9223372027959421320),
@@ -411,6 +430,7 @@ def run(binary,boot,jdk,air,out):
     platform_functions(binary,native,env,argv,options)
     primitive_views(binary,native,env,argv,options)
     discarded_calls(binary,native,env,argv,options)
+    short_circuit(binary,native,env,argv,options)
     includes(binary,native,env,argv,options)
     large_includes(binary,native,env,argv,options)
 

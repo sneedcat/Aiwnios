@@ -218,6 +218,9 @@ I64 LoopOpcode(I64 n) {
   case 17: return IC_TO_I64;
   case 18: return IC_ADDR;
   case 19: return IC_HOLYC_TYPECAST;
+  case 20: return IC_AND_AND;
+  case 21: return IC_OR_OR;
+  case 22: return IC_XOR_XOR;
   }
   return -1;
 }

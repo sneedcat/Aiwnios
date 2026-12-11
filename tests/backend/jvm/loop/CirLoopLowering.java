@@ -29,7 +29,10 @@ final class CirLoopLowering {
         return (raw>=2 && raw<=8 && (raw&1)==0) || raw==PTR;
     }
     private static int localRaw(long id) { return (int)(-id&15); }
-    private record Operand(int value,int var,int symbol,int memory,Type type,int raw,int baseRaw) {
+    private record Operand(int value,int var,int symbol,int memory,Type type,int raw,int baseRaw,int spill) {
+        Operand(int value,int var,int symbol,int memory,Type type,int raw,int baseRaw) {
+            this(value,var,symbol,memory,type,raw,baseRaw,-1);
+        }
         Operand(int value,int var,int symbol) {this(value,var,symbol,0,I64,WORD,WORD);}
         Operand(int value,Type type,int raw) {this(value,-1,-1,0,type,raw,raw);}
         Operand(int value,int var,int symbol,int memory,Type type,int raw) {
@@ -54,17 +57,20 @@ final class CirLoopLowering {
         out.add(new AirWordClass.Value(op,a,b,imm));
         return i;
     }
+    private static int bits(ArrayList<AirWordClass.Value> out,Operand v) {
+        return v.spill()<0 ? v.value() : add(out,VGET,0,0,v.spill());
+    }
     private static int load(ArrayList<AirWordClass.Value> out,Operand v) {
         if(v.symbol()>=0) throw new UnsupportedOperationException("Function value outside a direct call");
-        if(v.memory()!=0) return add(out,v.type()==F64?FLOAD:LOAD,v.value(),0,
+        if(v.memory()!=0) return add(out,v.type()==F64?FLOAD:LOAD,bits(out,v),0,
             v.memory() | (v.type()==I64 && v.memory()<8 && !unsigned(v.raw()) ? 16 : 0));
-        if(v.var()<0) return v.value();
+        if(v.var()<0) return bits(out,v);
         int word=add(out,VGET,0,0,v.var());
         return v.raw()==v.baseRaw() ? word : narrow(out,word,v.raw());
     }
     private static void store(ArrayList<AirWordClass.Value> out,Operand target,int value) {
         if(target.memory()!=0) {
-            add(out,target.type()==F64?FSTORE:STORE,target.value(),value,target.memory());
+            add(out,target.type()==F64?FSTORE:STORE,bits(out,target),value,target.memory());
         } else {
             if(width(target.raw())<width(target.baseRaw())) {
                 // A shrinking HolyC lvalue view modifies only its low bytes.
@@ -76,6 +82,28 @@ final class CirLoopLowering {
             add(out,VSET,narrow(out,value,target.baseRaw()),0,target.var());
         }
     }
+
+    private static int truth(ArrayList<AirWordClass.Value> out,Operand operand) {
+        int value=load(out,operand);
+        return operand.type()==F64 ? add(out,FNE,value,add(out,FIMM,0,0,0),0)
+                                   : add(out,NE,value,add(out,IMM,0,0,0),0);
+    }
+    private static ArrayDeque<Operand> spillStack(ArrayList<AirWordClass.Value> out,
+                                                   ArrayDeque<Operand> expr,ArrayList<Type> slots) {
+        var retained=new ArrayDeque<Operand>();
+        for(var item:expr) {
+            if(item.value()>=0 && item.spill()<0) {
+                int slot=slots.size();
+                slots.add(item.memory()!=0?I64:item.type());
+                add(out,VSET,item.value(),0,slot);
+                retained.addLast(new Operand(-1,item.var(),item.symbol(),item.memory(),item.type(),
+                                             item.raw(),item.baseRaw(),slot));
+            } else retained.addLast(item);
+        }
+        return retained;
+    }
+    private record Logical(long end,long label,AirWordClass.Exit branch) {}
+    private record ShortResult(int slot,long label) {}
 
     private static int convert(ArrayList<AirWordClass.Value> out, int v, Type from, int sourceRaw, Type to, int destRaw) {
         if(from==to) return v;
@@ -125,7 +153,9 @@ final class CirLoopLowering {
              branch=(long)control.invokeExact(2L), ret=(long)control.invokeExact(3L),
              base=(long)control.invokeExact(4L), set=(long)control.invokeExact(5L),
              deref=(long)control.invokeExact(6L), call=(long)control.invokeExact(7L),
-             addressOf=(long)control.invokeExact(18L), cast=(long)control.invokeExact(19L);
+             addressOf=(long)control.invokeExact(18L), cast=(long)control.invokeExact(19L),
+             logicalAnd=(long)control.invokeExact(20L), logicalOr=(long)control.invokeExact(21L),
+             logicalXor=(long)control.invokeExact(22L);
         var compound=new HashMap<Long,AirWordClass.Op>();
         compound.put((long)control.invokeExact(8L),ADD);
         compound.put((long)control.invokeExact(9L),SUB);
@@ -139,13 +169,32 @@ final class CirLoopLowering {
         // The linear CIR still references the real roots. A statement call
         // has effects but, unlike an expression, no consumer of its result.
         var used=new java.util.HashSet<Long>();
+        var beginnings=new HashMap<Long,Long>();
+        var shortStarts=new HashMap<Long,Logical>();
+        var shortResults=new HashMap<Long,ShortResult>();
+        long nextLogicalLabel=-1;
         for(long i=1;i<=count;i++) {
             used.add((long)detail.invokeExact(cc,i,1L));
             used.add((long)detail.invokeExact(cc,i,2L));
-            long arity=(long)detail.invokeExact(cc,i,31L);
+            long arity=(long)detail.invokeExact(cc,i,31L), start=i, rhs=i;
             if(arity<0 || arity>17) throw new UnsupportedOperationException("Unsupported CIR operand count");
-            for(long j=0;j<arity;j++) used.add((long)detail.invokeExact(cc,i,32+j));
+            for(long j=0;j<arity;j++) {
+                long operand=(long)detail.invokeExact(cc,i,32+j);
+                used.add(operand);
+                long operandStart=beginnings.getOrDefault(operand,i);
+                start=Math.min(start,operandStart);
+                if(j==0) rhs=operandStart; // CIR walks subtrees newest first.
+            }
+            long opcode=(long)node.invokeExact(cc,i,0L);
+            if(opcode==logicalAnd || opcode==logicalOr) {
+                if(arity!=2 || start>=rhs || rhs>=i ||
+                   shortStarts.put(rhs,new Logical(i,nextLogicalLabel--,
+                       opcode==logicalAnd?AirWordClass.Exit.JZ:AirWordClass.Exit.JNZ))!=null)
+                    throw new UnsupportedOperationException("Invalid short-circuit CIR operand range");
+            }
+            beginnings.put((long)detail.invokeExact(cc,i,0L),start);
         }
+        var slots=new ArrayList<>(types);
         var labels=new HashMap<Long,Integer>();
         var handlers=new HashMap<Long,Long>();
         var excluded=new BitSet();
@@ -163,7 +212,35 @@ final class CirLoopLowering {
             long op=(long)node.invokeExact(cc,i,0L);
             long bits=(long)node.invokeExact(cc,i,1L);
             int raw=(int)(long)detail.invokeExact(cc,i,12L);
-            if(op==label) {
+            var shortStart=shortStarts.get(i);
+            if(shortStart!=null) {
+                if(expr.isEmpty()) throw new UnsupportedOperationException("Missing short-circuit left operand");
+                int test=truth(values,expr.pop());
+                int phi=slots.size();
+                slots.add(I64);
+                add(values,VSET,test,0,phi);
+                shortResults.put(shortStart.end,new ShortResult(phi,shortStart.label));
+                expr=spillStack(values,expr,slots);
+                pending.add(new Pending(values,shortStart.branch,test,shortStart.label));
+                values=new ArrayList<>();
+            }
+            if(op==logicalAnd || op==logicalOr) {
+                var result=shortResults.remove(i);
+                if(result==null || expr.isEmpty())
+                    throw new UnsupportedOperationException("Missing short-circuit right operand");
+                // RHS is executed only along the fallthrough of the test.
+                add(values,VSET,truth(values,expr.pop()),0,result.slot);
+                pending.add(new Pending(values,AirWordClass.Exit.JUMP,0,result.label));
+                if(labels.put(result.label,pending.size())!=null)
+                    throw new IllegalArgumentException("Duplicate synthetic short-circuit label");
+                values=new ArrayList<>();
+                expr.push(new Operand(-1,-1,-1,0,I64,WORD,WORD,result.slot));
+            } else if(op==logicalXor) {
+                var right=expr.pop();
+                var left=expr.pop();
+                int a=truth(values,left), b=truth(values,right);
+                expr.push(new Operand(add(values,XOR,a,b,0),I64,WORD));
+            } else if(op==label) {
                 if(!values.isEmpty()) pending.add(new Pending(values,AirWordClass.Exit.JUMP,0,bits));
                 if(labels.put(bits,pending.size())!=null) throw new IllegalArgumentException("duplicate CIR label");
                 values=new ArrayList<>();
@@ -210,7 +287,7 @@ final class CirLoopLowering {
             } else if(op==addressOf) {
                 var operand=expr.pop();
                 if(operand.memory()!=0) {
-                    expr.push(new Operand(operand.value(),-1,-1));
+                    expr.push(new Operand(operand.value(),-1,-1,0,I64,PTR,PTR,operand.spill()));
                 } else if(operand.value()>=0 && values.get(operand.value()).op()==FRAME_ADDR) {
                     expr.push(operand);
                 } else throw new UnsupportedOperationException("Unsupported address of a virtual local");
@@ -231,7 +308,7 @@ final class CirLoopLowering {
                    java.nio.ByteOrder.nativeOrder()!=java.nio.ByteOrder.LITTLE_ENDIAN)
                     throw new UnsupportedOperationException("Narrow virtual-local casts require little-endian host layout");
                 int memory=operand.memory()==0 ? 0 : width(raw);
-                expr.push(new Operand(operand.value(),operand.var(),-1,memory,I64,raw,operand.baseRaw()));
+                expr.push(new Operand(operand.value(),operand.var(),-1,memory,I64,raw,operand.baseRaw(),operand.spill()));
             } else if(op==set || compound.containsKey(op)) {
                 if(expr.size()!=2)
                     throw new UnsupportedOperationException("Only a complete assignment statement is bound");
@@ -336,7 +413,7 @@ final class CirLoopLowering {
                 expr.push(new Operand(add(values,air,a,b,bits),resultType,raw));
             }
         }
-        if(!values.isEmpty() || returnStart>=0) throw new UnsupportedOperationException("unterminated CIR block");
+        if(!values.isEmpty() || returnStart>=0 || !shortResults.isEmpty()) throw new UnsupportedOperationException("unterminated CIR block");
         var blocks=new ArrayList<AirWordClass.Block>();
         for(int i=0;i<pending.size();i++) {
             Pending p=pending.get(i);
@@ -360,9 +437,9 @@ final class CirLoopLowering {
                 start=excluded.nextClearBit(stop);
             }
         }
-        verifyInitialized(blocks,variables.size(),ranges);
-        return new AirWordClass.Function(name,argc,variables.size(),blocks,calls,
-                                         returnType,types.subList(0,argc),types,ranges);
+        verifyInitialized(blocks,slots.size(),ranges);
+        return new AirWordClass.Function(name,argc,slots.size(),blocks,calls,
+                                         returnType,types.subList(0,argc),slots,ranges);
     }
 
     private static boolean relational(AirWordClass.Op op) {

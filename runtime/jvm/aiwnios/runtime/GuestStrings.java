@@ -1,8 +1,13 @@
 package aiwnios.runtime;
 
+import air.runtime.ModuleBlobs;
+
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Objects;
 import java.util.TreeMap;
 
 /**
@@ -14,6 +19,7 @@ public final class GuestStrings implements AutoCloseable {
     private final GuestStrings previous;
     private final DataHeap heap;
     private final NavigableMap<Long, Source> sources = new TreeMap<>(Long::compareUnsigned);
+    private final Map<Class<?>, ModuleSource> modules = new LinkedHashMap<>();
 
     private GuestStrings(DataHeap heap) {
         this.heap = heap;
@@ -55,6 +61,30 @@ public final class GuestStrings implements AutoCloseable {
         return source;
     }
 
+    /** Allow embedded blobs owned by this exact Class, not all JVM modules. */
+    public ModuleSource registerModule(Class<?> owner) {
+        checkActive();
+        Objects.requireNonNull(owner, "owner");
+        var source = new ModuleSource(this);
+        if (modules.putIfAbsent(owner, source) != null)
+            throw new IllegalArgumentException("Module already registered");
+        return source;
+    }
+
+    public static final class ModuleSource implements AutoCloseable {
+        private final GuestStrings scope;
+
+        private ModuleSource(GuestStrings scope) {
+            this.scope = scope;
+        }
+
+        /** Revoke the class registration and its strong reference in this scope. */
+        @Override public void close() {
+            scope.checkActive();
+            scope.modules.values().remove(this);
+        }
+    }
+
     public static final class Source implements AutoCloseable {
         private final GuestStrings owner;
         private final long address;
@@ -94,6 +124,7 @@ public final class GuestStrings implements AutoCloseable {
     @Override public void close() {
         checkActive();
         sources.clear();
+        modules.clear();
         if (previous == null) CURRENT.remove();
         else CURRENT.set(previous);
     }
@@ -115,6 +146,10 @@ public final class GuestStrings implements AutoCloseable {
                     throw new IllegalArgumentException("Aiwnios string source has expired");
                 return segment.asSlice(offset);
             }
+        }
+        for (Class<?> owner : modules.keySet()) {
+            byte[] copy = ModuleBlobs.readCString(owner, pointer);
+            if (copy != null) return MemorySegment.ofArray(copy);
         }
         throw new IllegalArgumentException("Unregistered Aiwnios string source");
     }

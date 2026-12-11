@@ -22,6 +22,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("aiwnios", type=Path, help="native AIR-capable x86-64 Linux binary")
     parser.add_argument("boot_dir", type=Path, help="matching self-hosted HCRT and boot files")
+    parser.add_argument("--air-runtime", type=Path, default=ROOT / "vendor/air",
+                        help="AIR tree containing the checked ModuleBlobs runtime")
+    parser.add_argument("--blob-emitter", type=Path, help="also test blobs emitted by AIR emit_jvm_blobs")
     parser.add_argument("--jdk", type=Path, help="JDK home (22+), otherwise use PATH")
     args = parser.parse_args()
     native = args.aiwnios.resolve(strict=True)
@@ -48,9 +51,14 @@ def main():
         run(sys.executable, ROOT / "tools/holyc-to-jvm.py", "--unsafe", "--module",
             "--import", "StrNew=aiwnios/runtime/GuestStrings.strNew:(JJ)J",
             native, boot, HERE / "StrNew.HC", "CopyGuestCString", work / "StrCopy.class", env=env)
+        if args.blob_emitter:
+            run(args.blob_emitter.resolve(strict=True), cwd=work)
+        runtime = args.air_runtime.resolve(strict=True) / "runtime/java/air/runtime"
         host = ROOT / "runtime/jvm/aiwnios/runtime"
         run(javac, "--release", "22", "-cp", work, "-d", work,
-            host / "DataHeap.java", host / "GuestStrings.java", HERE / "GuestStringsOracle.java")
+            host / "DataHeap.java", host / "GuestStrings.java",
+            runtime / "ModuleBlobs.java", runtime / "StaticData.java", runtime / "NativeMemory.java",
+            HERE / "GuestStringsOracle.java")
         deny = ["--illegal-native-access=deny"]
         if subprocess.run([java, *deny, "-version"], capture_output=True, timeout=10).returncode:
             deny = []

@@ -3,6 +3,7 @@ package aiwnios.runtime;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.nio.file.Files;
@@ -30,6 +31,34 @@ class GuestStringsOracle {
         for (long i = 0; i < str.byteSize(); ++i)
             bytes.add(Byte.toUnsignedInt(str.get(ValueLayout.JAVA_BYTE, i)));
         return bytes;
+    }
+
+    private static final class IsolatedModule extends ClassLoader {
+        Class<?> loadBlobClass(byte[] image) {
+            return defineClass("ModuleData", image, 0, image.length);
+        }
+    }
+
+    private static boolean checkModule(GuestStrings strings, DataHeap heap, long task,
+                                       Path path, MethodHandle generated) throws Throwable {
+        if (!Files.isRegularFile(path)) return false;
+        byte[] image = Files.readAllBytes(path);
+        Class<?> a = new IsolatedModule().loadBlobClass(image);
+        Class<?> b = new IsolatedModule().loadBlobClass(image);
+        long head = (long) a.getMethod("base").invoke(null);
+        long otherHead = (long) b.getMethod("base").invoke(null);
+        if (head == otherHead) throw new AssertionError("Module instances share storage");
+        invalid(() -> GuestStrings.strNew(head, task), IllegalArgumentException.class);
+        try (var source = strings.registerModule(a)) {
+            long copy = (long) generated.invokeExact(head + 1, task);
+            if (!show(heap.allocation(copy)).equals(List.of(128, 0)))
+                throw new AssertionError("AIR-owned interior CString was not copied");
+            DataHeap.free(copy);
+            invalid(() -> GuestStrings.strNew(otherHead, task), IllegalArgumentException.class);
+            invalid(() -> GuestStrings.strNew(head + 3, task), IllegalArgumentException.class);
+        }
+        invalid(() -> GuestStrings.strNew(head, task), IllegalArgumentException.class);
+        return true;
     }
 
     public static void main(String[] args) throws Throwable {
@@ -104,6 +133,9 @@ class GuestStringsOracle {
                 invalid(() -> GuestStrings.strNew(buf + 1, task), IllegalArgumentException.class);
                 DataHeap.free(buf);
                 invalid(() -> GuestStrings.strNew(buf, task), IllegalArgumentException.class);
+
+                if (checkModule(strings, heap, task, Path.of(args[0]).resolveSibling("ModuleData.class"), copy))
+                    System.out.println("AIR module CString copied; sibling class and expired registrations rejected");
 
                 GuestStrings.Source expired;
                 long gone;

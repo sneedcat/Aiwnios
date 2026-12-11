@@ -128,3 +128,14 @@ Compare the managed import with the actual HolyC `StrNew` using:
 python3 tests/backend/jvm/test_guest_strings.py /path/to/aiwnios /path/to/boot \
   --jdk /path/to/jdk-27
 ```
+
+
+A generated class with embedded AIR literals can supply strings after
+`scope.registerModule(TheGeneratedClass.class)` explicitly adds that
+class as a source. The scope retains the exact class identity while
+registered. The AIR `ModuleBlobs` runtime checks the blob extent before
+reading any bytes, and never accepts a pointer from another class's
+storage merely because it has the same binary name. Close the registration
+to revoke it. To test both region kinds, add
+`--air-runtime /path/to/companion/AIR --blob-emitter /path/to/air_emit_jvm_blobs`
+to the command.

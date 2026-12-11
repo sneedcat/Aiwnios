@@ -713,6 +713,11 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 #define FLAT_PREV(i) CL_IrNode(ir, CL_IrPrevExec(ir, (uint32_t)(i)))
   int n = ir->n_order;
   uint64_t value_args = CL_PrepareValueArgs(cc, info);
+  static _Thread_local int struct_addr_mode;
+  if (!struct_addr_mode) {
+    const char *opt = getenv("AIWN_CIR_STRUCT_ADDR");
+    struct_addr_mode = opt && !strcmp(opt, "1") && !AiwnCirLegacyOpt() ? 1 : -1;
+  }
   al->is_aot = info->is_aot != 0;
   al->strings_on_heap = info->strings_on_heap != 0;
   al->f.is_aot = al->is_aot;
@@ -1555,7 +1560,22 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
                  : ty == IC_MOD ? (uns ? AIR_UMOD : AIR_SMOD)
                  : ty == IC_AND ? AIR_AND : ty == IC_OR ? AIR_OR : ty == IC_XOR ? AIR_XOR
                  : ty == IC_LSH ? AIR_SHL : (raw_unsigned(lr) ? AIR_SHR : AIR_SAR);
-        unsigned res = air_emit(al, op, AIR_I64, lb, rb, 0, 0, 0);
+        int hint = 0;
+        if (struct_addr_mode > 0 && !(nd->flags & ICF_LOCK_EXPR)) {
+          if (ty == IC_ADD && nd->length == CIR_ADDR_FIELD)
+            hint = AIR_ADD_FIELD_HINT;
+          if (ty == IC_MUL && nd->length == CIR_ADDR_SCALE) {
+            unsigned k = al->f.v[rb].op == AIR_IMM ? rb : lb;
+            if (al->f.v[k].op == AIR_IMM && (al->f.v[k].imm == 2 ||
+                al->f.v[k].imm == 4 || al->f.v[k].imm == 8)) {
+              unsigned scale = al->f.v[k].imm == 2 ? 1 : al->f.v[k].imm == 4 ? 2 : 3;
+              lb = k == rb ? lb : rb;
+              rb = air_imm(al, scale, AIR_I64);
+              op = AIR_SHL;
+            }
+          }
+        }
+        unsigned res = air_emit(al, op, AIR_I64, lb, rb, 0, hint, 0);
         stack[sp++] = av_r(res, nd->raw, 0, (uint32_t)r);
       }
       break;

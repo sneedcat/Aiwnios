@@ -242,6 +242,7 @@ static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
         } else {
           new = CirNew(cctrl->code_ctrl);
           new->op = IC_MUL;
+          new->length = CIR_ADDR_SCALE;
           CirInsBefore(cctrl->code_ctrl, new, b);
           lit = CirNew(cctrl->code_ctrl);
           lit->op = IC_I64;
@@ -260,6 +261,7 @@ static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
       if (CIR_ClassStars(cctrl->code_ctrl, a) || CIR_Dim(a)) {
         new = CirNew(cctrl->code_ctrl);
         new->op = IC_MUL;
+        new->length = CIR_ADDR_SCALE;
         CirInsBefore(cctrl->code_ctrl, new, b);
         lit = CirNew(cctrl->code_ctrl);
         lit->op = IC_I64;
@@ -270,6 +272,7 @@ static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
                  rpn->op != IC_ADD_EQ) {
         new = CirNew(cctrl->code_ctrl);
         new->op = IC_MUL;
+        new->length = CIR_ADDR_SCALE;
         CirInsBefore(cctrl->code_ctrl, new, a);
         lit = CirNew(cctrl->code_ctrl);
         lit->op = IC_I64;
@@ -289,6 +292,7 @@ static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
       if (dim->next) {
         new = CirNew(cctrl->code_ctrl);
         new->op = IC_MUL;
+        new->length = CIR_ADDR_SCALE;
         new->raw = RT_I64i;
         CIR_SetClass(new, HashFind("I64i", Fs->hash_table, HTT_CLASS, 1));
         CirInsAfter(cctrl->code_ctrl, new, rpn);
@@ -308,6 +312,7 @@ static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
         CirInsAfter(cctrl->code_ctrl, new2, rpn);
         new = CirNew(cctrl->code_ctrl);
         new->op = IC_MUL;
+        new->length = CIR_ADDR_SCALE;
         CirInsAfter(cctrl->code_ctrl, new, new2);
         lit = CirNew(cctrl->code_ctrl);
         lit->op = IC_I64;
@@ -383,6 +388,7 @@ static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
       CirInsBefore(cctrl->code_ctrl, new, a);
       new2 = CirNew(cctrl->code_ctrl);
       new2->op = IC_ADD;
+      new2->length = CIR_ADDR_FIELD;
       new2->raw = RT_PTR;
       CirInsAfter(cctrl->code_ctrl, new2, rpn);
       new3 = CirNew(cctrl->code_ctrl);
@@ -406,6 +412,7 @@ static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
       CirInsAfter(cctrl->code_ctrl, new2, rpn);
       CirInsBefore(cctrl->code_ctrl, new, rpn);
       rpn->op = IC_ADD;
+      rpn->length = CIR_ADDR_FIELD;
       rpn->raw = RT_PTR;
     }
   }

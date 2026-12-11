@@ -70,6 +70,8 @@ struct CIRNode {
   void *misc2, *misc3, *misc4;
 };
 
+enum { CIR_ADDR_SCALE = 0x415301, CIR_ADDR_FIELD = 0x415302 };
+
 typedef struct CIRChunk {
   CIRNode node[CIR_CHUNK_SZ];
 } CIRChunk;

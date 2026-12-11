@@ -671,6 +671,7 @@ mul:
 	    rpn3=RpnAlloc(cc);
 	    if(cc->lock_cnt) rpn3->ic_flags|=ICF_LOCK;
 	    rpn3->type=IC_MUL;
+	    rpn3->length=CIR_ADDR_SCALE;
 	    rpn3->ic_class=cmp.internal_types[RT_I64-RT_I0];
 	    rpn3->arg2=rpn2->idx;
 	    CirSetArg1Cls(cc,rpn3,cmp.internal_types[RT_I64-RT_I0]);
@@ -762,6 +763,7 @@ mul2:
 	  rpn3=RpnAlloc(cc);
 	  if(cc->lock_cnt) rpn3->ic_flags|=ICF_LOCK;
 	  rpn3->type=IC_MUL;
+	  rpn3->length=CIR_ADDR_SCALE;
 	  rpn3->ic_class=cmp.internal_types[RT_I64-RT_I0];
 	  rpn3->arg2=rpn2->idx;
 	  CirSetArg1Cls(cc,rpn3,cmp.internal_types[RT_I64-RT_I0]);
@@ -1124,7 +1126,8 @@ U0 PrsMembers(CCmpCtrl *cc) {
           //Prevent from expading ptr airth.
           cc->ir->node[cc->coc.coc_ir_head->next]->ic_class=cmp.internal_types[RT_I64-RT_I0];
           RPNAddNew(cc,IC_IMM_I64,off,,TRUE);
-          RPNAddNew(cc,IC_ADD,,,TRUE);
+          added=RPNAddNew(cc,IC_ADD,,,TRUE);
+          added->length=CIR_ADDR_FIELD;
         }
         RPNAddNew(cc,IC_DEREF,off,cmp.internal_types[RT_I64-RT_I0],TRUE);
       }
@@ -1155,7 +1158,8 @@ U0 PrsMembers(CCmpCtrl *cc) {
     //Prevent from expading ptr airth.
     cc->ir->node[cc->coc.coc_ir_head->next]->ic_class=cmp.internal_types[RT_I64-RT_I0];
     RPNAddNew(cc,IC_IMM_I64,off,,TRUE);
-    RPNAddNew(cc,IC_ADD,off,,TRUE);
+    added=RPNAddNew(cc,IC_ADD,off,,TRUE);
+    added->length=CIR_ADDR_FIELD;
   }
   if(mlst->flags&MLF_FUN) {
     //TempleOS stores Function class in ->fun_ptr for some reason(when MLF_FUN is set) 

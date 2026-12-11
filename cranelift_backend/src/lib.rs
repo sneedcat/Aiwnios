@@ -507,6 +507,9 @@ struct ScActive {
 
 // Env flags are read tens of thousands of times per bootstrap; `std::env::var`
 // takes a lock and scans the environment every call.  Cache at first use.
+const CIR_ADDR_SCALE: i32 = 0x415301;
+const CIR_ADDR_FIELD: i32 = 0x415302;
+static STRUCT_ADDRESS: OnceLock<bool> = OnceLock::new();
 static CL_DEBUG_CACHE: OnceLock<bool> = OnceLock::new();
 static CL_DUMP_CACHE: OnceLock<bool> = OnceLock::new();
 static CL_DUMP_FAIL_CACHE: OnceLock<bool> = OnceLock::new();
@@ -2048,6 +2051,11 @@ unsafe fn compile_impl(
     dbg_info: *mut *mut c_char,
     heap: *mut CHeapCtrl,
 ) -> Result<*mut c_void, String> {
+    let struct_address = *STRUCT_ADDRESS.get_or_init(|| {
+        std::env::var("AIWN_CIR_STRUCT_ADDR").as_deref() == Ok("1")
+            && !std::env::var("AIWN_CIR_LEGACY_OPT").is_ok_and(|v| !v.is_empty() && v != "0")
+    });
+
     let mut info = FuncInfo {
         frame_size: 0,
         param_count: 0,
@@ -3401,6 +3409,20 @@ unsafe fn compile_impl(
                         be.f64_to_bits(&mut b, r)
                     } else {
                         match ty {
+                            IC_ADD if struct_address
+                                && nd.length == CIR_ADDR_FIELD
+                                && flat.get(right.origin as usize).is_some_and(|v| v.op == IC_I64) =>
+                            {
+                                b.ins().iadd_imm_s(lb, flat[right.origin as usize].integer as i64)
+                            }
+                            IC_MUL if struct_address
+                                && nd.length == CIR_ADDR_SCALE
+                                && flat.get(right.origin as usize).is_some_and(|v|
+                                    v.op == IC_I64 && matches!(v.integer, 2 | 4 | 8)) =>
+                            {
+                                let stride = flat[right.origin as usize].integer;
+                                b.ins().ishl_imm_s(lb, i64::from(stride.trailing_zeros()))
+                            }
                             IC_ADD => b.ins().iadd(lb, rb),
                             IC_SUB => b.ins().isub(lb, rb),
                             IC_MUL => b.ins().imul(lb, rb),

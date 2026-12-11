@@ -1679,6 +1679,8 @@ extern class CIRArray; //Flat, index-based IR (see AIWNIOS_PrsExp.HC); defined
 // misc2/misc3/misc4 so the backend consumes HolyC nodes unchanged.
 // arg1_class/arg2_class moved to side arrays in CIRArray (there are only
 // three misc slots but four HolyC type pointers).
+#define CIR_ADDR_SCALE 0x415301
+#define CIR_ADDR_FIELD 0x415302
 class CIRNode {
   I32 idx;             //index in the chunk arena
   I32 order_pos;       //position in ir->order (-1 until emitted)

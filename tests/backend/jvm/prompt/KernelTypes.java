@@ -147,8 +147,8 @@ final class KernelTypes {
                 // In the native table a callback field also carries a function
                 // prototype. Preserve its pointer/layout; callable linking has
                 // to import that prototype separately rather than guess it.
-                long target=field.raw()==9 ? ids.getOrDefault(field.type(),0L)
-                    : (long)scalar.invokeExact(field.raw());
+                long target=ids.getOrDefault(field.type(),0L);
+                if(target==0 && field.raw()!=9) target=(long)scalar.invokeExact(field.raw());
                 if(target==0) {
                     if(field.raw()==9 && PRIMITIVES.contains(field.type())) {
                         target=(long)scalar.invokeExact(7L); // native register-view alias, layout only

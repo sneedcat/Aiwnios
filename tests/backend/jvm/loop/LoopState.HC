@@ -308,7 +308,7 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
         // For a field at byte zero, PrsMembers omits the ADD entirely.
         if(arg->type!=IC_ADDR || !arg->arg1) return 0;
         arg=cc->ir->node[arg->arg1];
-        if(arg->type!=HC_C_BASE_PTR || !LoopRecordBytes(arg->ic_class)) return 0;
+        if(arg->type!=HC_C_BASE_PTR || (!arg->local_id && !LoopRecordBytes(arg->ic_class))) return 0;
       }
     }
     if(!LoopDataType(node->ic_class)) return 0;
@@ -327,6 +327,7 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
   case 14: if(node->type==IC_STR_CONST) return node->ic_data(CCodeMisc*)->str; return 0;
   case 15: if(node->type==IC_STR_CONST) return node->ic_data(CCodeMisc*)->st_len; return 0;
   case 16: if(node->type==HC_C_BASE_PTR) return LoopRecordBytes(node->ic_class); return 0;
+  case 17: return node->length==CIR_ADDR_FIELD;
   }
   return 0;
 }

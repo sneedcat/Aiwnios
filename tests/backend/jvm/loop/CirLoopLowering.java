@@ -214,7 +214,7 @@ final class CirLoopLowering {
         var beginnings=new HashMap<Long,Long>();
         var shortStarts=new HashMap<Long,Logical>();
         var shortResults=new HashMap<Long,ShortResult>();
-        // If a scalar's address is a direct call argument, all uses must
+        // If a scalar has an addressable field or a direct call takes its address, all uses must
         // share one checked guest frame cell, also on paths before the call.
         // Do not turn virtual locals into escaping return values.
         // The original parser gives records a frame offset, not a scalar
@@ -224,7 +224,7 @@ final class CirLoopLowering {
         var recordAddresses=new java.util.HashSet<Long>();
         var localNodes=new HashMap<Long,Integer>();
         var addresses=new HashMap<Long,Integer>();
-        var callOperands=new java.util.HashSet<Long>();
+        var safeUses=new java.util.HashSet<Long>();
         var cells=new HashMap<Integer,Integer>();
         long nextLogicalLabel=-1;
         for(long i=1;i<=count;i++) {
@@ -251,7 +251,15 @@ final class CirLoopLowering {
             for(long j=0;j<arity;j++) {
                 long operand=(long)detail.invokeExact(cc,i,32+j);
                 used.add(operand);
-                if(opcode==call) callOperands.add(operand);
+                if(opcode==call || opcode==deref) safeUses.add(operand);
+                else if(addresses.containsKey(operand) && ops.get(opcode)==ADD &&
+                        (long)detail.invokeExact(cc,i,17L)!=0) {
+                    // Scalar-backed classes have both a register view and
+                    // packed fields. A genuine CIR_ADDR_FIELD must see
+                    // the very same cell and its result cannot escape.
+                    safeUses.add(operand);
+                    recordAddresses.add(id);
+                }
                 if(recordBases.contains(operand)) {
                     if(opcode!=addressOf)
                         throw new UnsupportedOperationException("Local records require a field or address");
@@ -277,8 +285,8 @@ final class CirLoopLowering {
         }
         int aggregateBytes=frameBytes;
         for(var entry:addresses.entrySet()) {
-            if(!callOperands.contains(entry.getKey()))
-                throw new UnsupportedOperationException("Address of a virtual local must be a direct call argument");
+            if(!safeUses.contains(entry.getKey()))
+                throw new UnsupportedOperationException("Address of a virtual local must be consumed by a call or field access");
             cells.computeIfAbsent(entry.getValue(),ignored->cells.size()*Long.BYTES);
         }
         frameBytes+=cells.size()*Long.BYTES;

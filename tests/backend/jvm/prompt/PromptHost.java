@@ -725,7 +725,8 @@ public final class PromptHost {
         long raw=(long)s.typeInfo.invokeExact(address,1L);
         long depth=(long)s.typeInfo.invokeExact(address,2L);
         long name=(long)s.typeInfo.invokeExact(address,0L);
-        if(raw==(long)s.typeInfo.invokeExact(0L,20L)) {
+        if(raw==(long)s.typeInfo.invokeExact(0L,20L) ||
+           (name!=0 && s.externalRecordNames.contains(text(s,name)))) {
             if(name==0) throw new SourceFailure("Unnamed record types are not persistent in the prompt");
             return new Parameter(raw,text(s,name),depth);
         }

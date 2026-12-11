@@ -304,6 +304,25 @@ def record_locals(binary,native,env,argv,options):
                      b'session 7 3 7051\ndefinitions 8')
 
 
+def scalar_records(binary,native,env,argv,options):
+    cases=[
+        ('CColorROPU32 color;',None), ('color=0x12345678;',0x12345678),
+        ('color.c0.color;',0x78), ('color.c0.rop;',0x56),
+        ('color.c1.color;',0x34), ('color.c1.rop;',0x12),
+        ('color.c1.rop=231;',231), ('color;',0xe7345678),
+        ('CDC dc;',None), ('dc.color=0x12345678;',0x12345678),
+        ('dc.color.c1.rop;',0x12),
+        ('I64 ColorLocal(){CColorROPU32 c;c=0x11223344;return c.c0.rop;}',None),
+        ('ColorLocal;',51),
+        ('I64 ColorWrite(){CColorROPU32 c;c=0x12345678;c.c0.color=9;c.c1.rop=3;return c;}',None),
+        ('ColorWrite;',0x03345609),
+        ('I64 LeakColor(){CColorROPU32 c;return &c.c1.rop;}','error'),
+        ('ColorLocal;',51),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-scalar-records',cases,
+                     b'session 12 1 51\ndefinitions 4')
+
+
 def addressable_locals(binary,native,env,argv,options):
     cases=[
         ('I64 Bump(I64 *p){*p=*p+3;return *p;}',None),
@@ -722,6 +741,7 @@ def run(binary,boot,jdk,air,out):
     comparisons(binary,native,env,argv,options)
     layout_queries(binary,native,env,argv,options)
     record_locals(binary,native,env,argv,options)
+    scalar_records(binary,native,env,argv,options)
     addressable_locals(binary,native,env,argv,options)
     assignment_expressions(binary,native,env,argv,options)
     compound_division(binary,native,env,argv,options)

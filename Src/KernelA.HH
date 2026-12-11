@@ -1782,6 +1782,7 @@ class CPrsStk
 #define CMT_ASM_LABEL		9
 #define CMT_GOTO_LABEL		10
 
+#define CMF_SWITCH_RANGES 0x200 // C contract: jmp_table owns a range table
 #define CMF_POP_CMP		0x100 //CMF_DEFINED is C contract 0x1
 #define CMF_DEFINED		0x01 //C contract
 #define CMF_I8_JMP_TABLE	0x04
@@ -2207,6 +2208,7 @@ class CAOTCtrl
   // the bin list from the head for EVERY byte (O(n^2) over the code blob).
   CAOTBinBlk *last_bin;
   I64	last_bin_idx;
+  I64	section_kind;
 };
 
 //Tokens

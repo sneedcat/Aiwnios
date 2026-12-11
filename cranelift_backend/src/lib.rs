@@ -232,6 +232,8 @@ unsafe extern "C" {
     fn CL_MiscStrLen(m: *mut CCodeMisc) -> i64;
     fn CL_MiscStr(m: *mut CCodeMisc) -> *mut c_char;
     fn CL_MiscDft(m: *mut CCodeMisc) -> *mut CCodeMisc;
+    fn CL_MiscRangeCount(m: *mut CCodeMisc) -> i64;
+    fn CL_MiscRangeAt(m: *mut CCodeMisc, i: i64, lo: *mut i64, hi: *mut i64) -> *mut CCodeMisc;
     fn CL_MiscJmpCount(m: *mut CCodeMisc) -> i64;
     fn CL_MiscJmpAt(m: *mut CCodeMisc, i: i64) -> *mut CCodeMisc;
     fn CL_MiscStealStr(m: *mut CCodeMisc);
@@ -3952,7 +3954,66 @@ unsafe fn compile_impl(
                 } else {
                     be.label_block(&mut b, dft)
                 };
-                if (8..=4096).contains(&cnt) {
+                let nranges = CL_MiscRangeCount(m);
+                if nranges >= 0 {
+                    let mut cases = Vec::with_capacity(nranges as usize);
+                    for i in 0..nranges {
+                        let (mut lo, mut hi) = (0, 0);
+                        let target = CL_MiscRangeAt(m, i, &mut lo, &mut hi);
+                        if target.is_null() {
+                            return Err("unresolved switch range".into());
+                        }
+                        cases.push((lo, hi, be.label_block(&mut b, target)));
+                    }
+                    // Dense, reasonably occupied switches still get a table.
+                    // Otherwise the cost is proportional to the source case count.
+                    let dense = cases.first().zip(cases.last()).and_then(|(first, last)| {
+                        let span = i128::from(last.1) - i128::from(first.0) + 1;
+                        if cases.len() < 5 || !(8..=4096).contains(&span) {
+                            return None;
+                        }
+                        let occupied: i128 = cases.iter().map(|&(lo, hi, _)|
+                            i128::from(hi) - i128::from(lo) + 1).sum();
+                        (2 * occupied >= span).then_some((first.0, span as usize))
+                    });
+                    if let Some((lo, span)) = dense {
+                        let idx = b.ins().iadd_imm_s(bits, lo.wrapping_neg());
+                        let inside = b.create_block();
+                        let miss = b.ins().icmp_imm_s(
+                            IntCC::UnsignedGreaterThanOrEqual, idx, span as i64,
+                        );
+                        b.ins().brif(miss, dftblk, &[], inside, &[]);
+                        b.switch_to_block(inside);
+                        let mut blocks = vec![dftblk; span];
+                        for (first, last, target) in cases {
+                            let from = first.wrapping_sub(lo) as usize;
+                            let to = last.wrapping_sub(lo) as usize;
+                            blocks[from..=to].fill(target);
+                        }
+                        // Each BlockCall owns its value-list handle. Reusing
+                        // a BlockCall here aliases operands that passes mutate.
+                        let targets: Vec<_> = blocks.into_iter()
+                            .map(|block| b.func.dfg.block_call(block, &[]))
+                            .collect();
+                        let def = b.func.dfg.block_call(dftblk, &[]);
+                        let table = b.create_jump_table(JumpTableData::new(def, &targets));
+                        let idx = b.ins().ireduce(types::I32, idx);
+                        b.ins().br_table(idx, table);
+                    } else {
+                        for (lo, hi, target) in cases {
+                            let c = if lo == hi {
+                                b.ins().icmp_imm_s(IntCC::Equal, bits, lo)
+                            } else {
+                                let delta = b.ins().iadd_imm_s(bits, lo.wrapping_neg());
+                                b.ins().icmp_imm_s(IntCC::UnsignedLessThanOrEqual, delta, hi.wrapping_sub(lo))
+                            };
+                            let nxt = b.create_block();
+                            b.ins().brif(c, target, &[], nxt, &[]);
+                            b.switch_to_block(nxt);
+                        }
+                        b.ins().jump(dftblk, &[]);
+                    }
+                } else if (8..=4096).contains(&cnt) {
                     // The frontend has already materialized the contiguous
                     // range [lo, hi], including default entries for holes.
                     // Subtract in i64 and guard the full-width unsigned
@@ -5110,6 +5171,10 @@ mod tests {
         pub unsafe extern "C" fn CL_MiscStr(_m: *mut CCodeMisc) -> *mut c_char { ptr::null_mut() }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_MiscDft(_m: *mut CCodeMisc) -> *mut CCodeMisc { ptr::null_mut() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_MiscRangeCount(_m: *mut CCodeMisc) -> i64 { -1 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_MiscRangeAt(_m: *mut CCodeMisc, _i: i64, _lo: *mut i64, _hi: *mut i64) -> *mut CCodeMisc { ptr::null_mut() }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_MiscJmpCount(_m: *mut CCodeMisc) -> i64 { 0 }
         #[unsafe(no_mangle)]

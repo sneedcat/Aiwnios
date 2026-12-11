@@ -128,13 +128,26 @@ char *CL_MiscStr(CCodeMisc *m) {
 CCodeMisc *CL_MiscDft(CCodeMisc *m) {
   return m->dft_lab;
 }
+/* Negative count denotes a legacy dense table (e.g. assembler clients).
+ * New parsers store sorted intervals, including a zero-count default-only switch. */
+int64_t CL_MiscRangeCount(CCodeMisc *m) {
+  if (!m || !(m->flags & CMF_SWITCH_RANGES) || !m->jmp_tab) return -1;
+  return ((const CSwitchRangeTable *)(const void *)m->jmp_tab)->count;
+}
+CCodeMisc *CL_MiscRangeAt(CCodeMisc *m, int64_t i, int64_t *lo, int64_t *hi) {
+  if (i < 0 || i >= CL_MiscRangeCount(m)) return NULL;
+  const CSwitchRangeTable *t = (const void *)m->jmp_tab;
+  *lo = t->ranges[i].lo;
+  *hi = t->ranges[i].hi;
+  return (CCodeMisc *)(uintptr_t)t->ranges[i].label;
+}
 int64_t CL_MiscJmpCount(CCodeMisc *m) {
-  if (!m || !m->jmp_tab)
+  if (!m || !m->jmp_tab || (m->flags & CMF_SWITCH_RANGES))
     return 0;
   return m->hi - m->lo + 1;
 }
 CCodeMisc *CL_MiscJmpAt(CCodeMisc *m, int64_t i) {
-  if (!m || !m->jmp_tab)
+  if (!m || !m->jmp_tab || (m->flags & CMF_SWITCH_RANGES))
     return NULL;
   return m->jmp_tab[i];
 }

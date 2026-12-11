@@ -87,6 +87,10 @@ extern char *CL_MiscStr(struct CCodeMisc *m);
 
 extern struct CCodeMisc *CL_MiscDft(struct CCodeMisc *m);
 
+extern int64_t CL_MiscRangeCount(struct CCodeMisc *m);
+
+extern struct CCodeMisc *CL_MiscRangeAt(struct CCodeMisc *m, int64_t i, int64_t *lo, int64_t *hi);
+
 extern int64_t CL_MiscJmpCount(struct CCodeMisc *m);
 
 extern struct CCodeMisc *CL_MiscJmpAt(struct CCodeMisc *m, int64_t i);

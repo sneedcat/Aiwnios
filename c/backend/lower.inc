@@ -1608,6 +1608,28 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         emit1(b, MIR_JMPI, iop(-1)); // trap: jump through NULL (-1 is not a pc)
         ap(b, resume);
       }
+      int64_t ranges = CL_MiscRangeCount(m);
+      if (ranges >= 0) {
+        for (int64_t i = 0; i < ranges; i++) {
+          int64_t first, last;
+          CCodeMisc *tm = CL_MiscRangeAt(m, i, &first, &last);
+          int li = find_label(b, tm);
+          if (li < 0) FAIL("unresolved switch range");
+          MIR_reg_t inside = new_i64(b);
+          if (first == last) {
+            bini(b, MIR_EQ, inside, bits, first);
+          } else {
+            MIR_reg_t index = new_i64(b);
+            bini(b, MIR_SUB, index, bits, first);
+            bini(b, MIR_ULE, inside, index, (int64_t)((uint64_t)last - (uint64_t)first));
+          }
+          MIR_op_t br[3] = {lop(b, b->labels[li].label), rop(inside), iop(0)};
+          emit_arr(b, MIR_BNE, 3, br);
+          ap(b, nl(b, "sw_range"));
+        }
+        emit1(b, MIR_JMP, lop(b, dft));
+        break;
+      }
       if (ty == IC_BOUNDED_SWITCH) {
         int64_t hi = CL_MiscHi(m);
         MIR_reg_t below = new_i64(b), above = new_i64(b), oor = new_i64(b);

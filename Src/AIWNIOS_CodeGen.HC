@@ -21,6 +21,7 @@ import U0 CL_AotAsmRelocAt(I64 i,U8 **site,U8 **name,I64 *offset,I64 *type);
 // it with the enclosing function's stable name so the backend can register
 // the body as an inline candidate in the AOT namespace (never a code address).
 import U0 CL_AotSetFunName(U8 *ccmp,U8 *fun_name);
+import I64 CL_AirInlineScope(U8 *table,I64 op);
 import U8 *__HC_CodeMiscStrNew(U8 *,U8*,I64);
 import U8 *__HC_CodeMiscJmpTableNew(U8*,U8**,I64,I64);
 import U0 __HC_CmpCtrlSetRip(U8*,I64);
@@ -40,6 +41,7 @@ extern U8 *__HC_Compile(U8*,I64 *sz=NULL,U8 **dbg_info=NULL,CHeapCtrl *c);
 extern I64 CL_AotAsmRelocCount();
 extern U0 CL_AotAsmRelocAt(I64 i,U8 **site,U8 **name,I64 *offset,I64 *type);
 extern U0 CL_AotSetFunName(U8 *ccmp,U8 *fun_name);
+extern I64 CL_AirInlineScope(U8 *table,I64 op);
 extern U8 *__HC_CodeMiscLabelNew(U8 *,U8 **patch_addr=NULL);
 extern U8 *__HC_CodeMiscStrNew(U8 *,U8*,I64);
 extern U8 *__HC_CodeMiscJmpTableNew(U8*,U8**,I64,I64);
@@ -222,6 +224,8 @@ U0 AiwniosMakeShortJmps(CCmpCtrl *cc,U8 *cc2) {
         // walk keys off its ->addr to find the label whose slots need patching.
         misc->addr=lbl;
         lbl->type=CMT_SHORT_ADDR;
+        // Preserve the addend, including where the inliner checks x64 calls.
+        lbl->lo=misc->offset;
         if(!lbl->str)
           lbl->str=StrNew(misc->h->str);
         cur->type=HC_C_SHORT_ADDR;

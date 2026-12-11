@@ -88,6 +88,7 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
 	    throw('Compiler');
 	  if(to) {RPNAddNew(cc,IC_ASSIGN,,tmpc,FALSE);
 	  RPNAddNew(cc,IC_RET,0,tmpc,FALSE);
+	  AOTSwitchSection(cc,1);
 	  while(cc->aotc->rip&3)
 	    AOTStoreCodeU8(cc,0);
 
@@ -255,6 +256,7 @@ U0 PrsStaticInit(CCmpCtrl *cc,CMemberLst *tmpm,I64 pass)
   if (cc->flags&CCF_AOT_COMPILE && pass==2) {
     if (cc->coc.coc_ir_head->next!=cc->coc.coc_ir_head->idx) {
       RPNAddNew(cc,IC_RET,,AssignRawTypeToNode(cc,cc->ir->node[cc->coc.coc_ir_head->next]),FALSE);
+      AOTSwitchSection(cc,1);
 //ARM likes 4byte align for instrcutions
       while(cc->aotc->rip%4)
         AOTStoreCodeU8(cc,0);
@@ -610,6 +612,7 @@ pvl_restart3:
 	  else
 	    tmpm->static_data=MAlloc(k /*,Fs->code_heap*/);
 	  if (cc->flags&CCF_AOT_COMPILE)	{ //TODO gutted by nroot
+	    AOTSwitchSection(cc,2);
 	    tmpm->static_data_rip=cc->aotc->rip;
 	    k>>=3;
 	    while (k--)

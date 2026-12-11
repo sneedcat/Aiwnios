@@ -146,6 +146,16 @@ typedef struct CCodeMiscRef {
   // Used for bytecode
   int8_t is_rel;
 } CCodeMiscRef;
+/* Shared with the self-hosted parser: one record per source interval. */
+typedef struct {
+  int64_t lo, hi;
+  uint64_t label;
+} CSwitchRange;
+typedef struct {
+  int64_t count;
+  CSwitchRange ranges[];
+} CSwitchRangeTable;
+
 typedef struct CCodeMisc {
   CQue base;
 #define CMT_LABEL       1
@@ -157,6 +167,7 @@ typedef struct CCodeMisc {
 #define CMT_STATIC_DATA                                                        \
   7 // integer is the offset(in the statics data) str/str_len is the data
 #define CMT_SHORT_ADDR 8
+#define CMF_SWITCH_RANGES 0x200 // jmp_tab owns a CSwitchRangeTable
 #define CMF_DEFINED    1 // Used with Labels to tell if already defined
 #define CMF_JMP_TABLE_TAINTED                                                  \
   2 // Used with jump tables to tell if we tained the floating point registers

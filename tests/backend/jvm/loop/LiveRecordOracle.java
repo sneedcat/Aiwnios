@@ -8,7 +8,7 @@ import java.nio.file.Path;
 public final class LiveRecordOracle {
     public static void main(String[] args) throws Throwable {
         var module=LoopHost.compile(Files.readAllBytes(Path.of(args[0])));
-        try(var heap=new DataHeap(65536); var scope=heap.enter(heap.registerHeap())) {
+        try(var heap=new DataHeap(256L*1024); var scope=heap.enter(heap.registerHeap())) {
             long rows=DataHeap.calloc(27,0);
             long union=DataHeap.calloc(8,0);
             LiveDataMemory.store(union,0x0102030405060708L,8);
@@ -29,8 +29,18 @@ public final class LiveRecordOracle {
             // No silent lowering of an unknown field, including in otherwise valid code.
             rejects("class A {I64 n;}; I64 F(A *p){return p->missing;}");
             rejects("class A {I64 a[0];}; I64 F(A *p){return 1;}");
-            rejects("class A {I64 a[9000];}; I64 F(A *p){return 1;}");
-            rejects("class A {I64 a[2][2];}; I64 F(A *p){return 1;}");
+            // The multidimensional parser supports these two formerly
+            // rejected shapes. Check actual row strides and the last element.
+            var large=LoopHost.compile("class A {I64 a[9000];}; I64 F(A *p){return p->a[8999];}".getBytes());
+            long data=DataHeap.calloc(9000*8,0);
+            LiveDataMemory.store(data+8999*8,93,8);
+            if(large.invoke("F",data)!=93) throw new AssertionError("Wrong large field extent");
+            var grid=LoopHost.compile("class A {I64 a[2][2];}; I64 F(A *p){return p->a[1][0];}".getBytes());
+            LiveDataMemory.store(data+16,-37,8);
+            if(grid.invoke("F",data)!=-37) throw new AssertionError("Wrong multidimensional field stride");
+            rejects("class A {I64 a[65537];}; I64 F(A *p){return 1;}");
+            rejects("class A {I64 a[65536][257];}; I64 F(A *p){return 1;}");
+            rejects("class A {I64 a[1][1][1][1][1][1][1][1][1];}; I64 F(A *p){return 1;}");
         }
     }
 

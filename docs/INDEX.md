@@ -26,6 +26,7 @@ Central hub for human developers and AI coding agents working on Aiwnios.
 - **[WASM_ARCHITECTURE.md](WASM_ARCHITECTURE.md)** : Deep dive into NATIVE wasm64 (runtime JIT inside WebAssembly, worker `table64` late-linking, JSPI task stacks, `exnref` exceptions, timer-driven break polling, and fast FFI).
 - **[HOLYC_JVM.md](HOLYC_JVM.md)** — Export HolyC functions, modules and native-interop fixtures to JVM classes.
 - **[HCRT_JVM_STARTUP_PROBE.md](HCRT_JVM_STARTUP_PROBE.md)** — Reproduce the verified startup prefix; not full HCRT boot.
+- **[JVM_DATA_HEAP.md](JVM_DATA_HEAP.md)** — Bounded JVM data allocator and native differential oracle.
 - **[TASKS.md](TASKS.md)** — Structured engineering roadmap, completed milestones, active work, and backlog with verification criteria.
 
 ## Repository Layout

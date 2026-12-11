@@ -67,11 +67,11 @@ def inventory(file):
             skip(4 + value*8)
         else:
             raise ValueError(f"unknown x64 HCRT record {kind}")
-    if len(mains) < len(PREFIX)+2:
+    if len(mains) < len(PREFIX)+4:
         raise ValueError("not a full HCRT startup image")
     boundaries = sorted(set(mains) | {v for v, _ in exports} | {end_code})
     first = []
-    for entry in mains[:len(PREFIX)+2]:
+    for entry in mains[:len(PREFIX)+4]:
         end = boundaries[bisect_right(boundaries, entry)]
         first.append((entry, sorted((n, o, k) for site,n,o,k in relocs if entry <= site < end)))
     return counts, len(exports), len({n for _,n,_,_ in relocs}), len(relocs), first
@@ -81,11 +81,14 @@ def validate(data):
     for (entry, refs), (name, off) in zip(first, PREFIX):
         if refs != [(name, off, 11)]:
             raise ValueError(f"startup layout changed at {entry:#x}: {refs!r}")
-    # Stop on the first statement which needs a host call. Do not skip it.
+    # Never skip a record when extending the ordered prefix.
     if first[11][1] != [("SetGs",0,11), ("cpu_structs",0,11)]:
         raise ValueError(f"unexpected twelfth initializer: {first[11]}")
     if first[12][1] != [("__CAlloc",0,11), ("aiwnios_boot_task",0,11)]:
         raise ValueError(f"unexpected thirteenth initializer: {first[12]}")
+    if first[13][1] != [("local_time_offset",0,11)]:
+        raise ValueError(f"unexpected fourteenth initializer: {first[13]}")
+
 
 def describe(data):
     counts, exported, names, nrelocs, first = data
@@ -102,7 +105,7 @@ def bootstrap(binary, root, env):
         raise ValueError("native cross-compilation failed:\n"+log[-2500:])
     return log
 
-def run(binary, jdks, managed, air):
+def run(binary, jdks, managed, air, heap_source, capture_only):
     binary = binary.resolve(strict=True)
     env = {k:v for k,v in os.environ.items() if not k.startswith("AIWN_")}
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", AIWN_BLOCK_BACKEND="1",
@@ -119,7 +122,8 @@ def run(binary, jdks, managed, air):
         describe(initial)
         out = root/"classes"
         out.mkdir()
-        entries = initial[-1][:len(PREFIX) + int(managed)]
+        n_extra = 3 if heap_source or capture_only else int(managed)
+        entries = initial[-1][:len(PREFIX) + n_extra]
         (out/"request.txt").write_text("".join(f"{entry:x}\n" for entry,_ in entries))
         env["AIWN_HCRT_JVM_PROBE_DIR"] = str(out)
         log = bootstrap(binary, root, env)
@@ -130,14 +134,23 @@ def run(binary, jdks, managed, air):
         expected = [f"{entry:x} {name} {off}" for (entry, _), (name, off) in zip(entries, PREFIX)]
         args = [row.replace(" ", ":") for row in expected]
         args = ["HcrtInit"+row for row in args]
-        if managed:
-            entry, _ = entries[-1]
+        if n_extra >= 1:
+            entry, _ = entries[len(PREFIX)]
             expected.append(f"{entry:x} SetGs 0 cpu_structs 0")
             args.append(f"HcrtInit{entry:x}")
+        if n_extra == 3:
+            alloc_entry, _ = entries[-2]
+            time_entry, _ = entries[-1]
+            expected.extend((f"{alloc_entry:x} aiwnios_boot_task 0 __CAlloc 0",
+                             f"{time_entry:x} local_time_offset 0"))
+            args.extend((f"HcrtInit{alloc_entry:x}", f"HcrtInit{time_entry:x}"))
         got = re.findall(r"^hcrt-jvm: emitted ([^\r\n]+)$", log, re.M)
         if sorted(got) != sorted(expected) or "duplicate or unwritable" in log:
             raise ValueError(f"missing, ambiguous or different capture; "
                              f"build with -DAIWN_JVM_HCRT_PROBE=ON; got {got!r}")
+        if capture_only:
+            print("Captured AIR bytecode for all 14 records. No JVM execution requested.")
+            return
         if not jdks:
             javac = shutil.which("javac")
             if not javac: raise ValueError("javac missing from PATH")
@@ -147,15 +160,20 @@ def run(binary, jdks, managed, air):
             sources = [air/"runtime/java/air/runtime/NativeMemory.java",
                        Path(__file__).parent/"HcrtStartupPrefix.java"]
             main = "HcrtStartupPrefix"
-            if managed:
+            if n_extra >= 1:
                 sources += [air/"runtime/java/air/runtime/TaskContext.java",
                             air/"runtime/java22/air/runtime/NativeCalls.java",
                             Path(__file__).parent/"HcrtManagedStartup.java"]
                 main = "HcrtManagedStartup"
+            if heap_source:
+                main = "HcrtHeapStartup"
+                sources += [heap_source, Path(__file__).parent/"HcrtHeapStartup.java"]
             subprocess.run([javac, "-d", out, *sources], check=True, timeout=45)
             # Do not enable native access or load any native Aiwnios library.
             subprocess.run([java,"-Xverify:all","-cp",out,main,*args], check=True, timeout=45)
-        if managed:
+        if heap_source:
+            print("Stopped before record 15 (first mon_start_days1 element); no native fallback.")
+        elif managed:
             print("Stopped before record 13: aiwnios_boot_task=__CAlloc(sizeof CTask); no native fallback.")
         else:
             print("Stopped before record 12: SetGs(&cpu_structs[0]); no native fallback.")
@@ -166,7 +184,13 @@ if __name__ == "__main__":
     g.add_argument("--inventory", type=Path, help="read the native patch table only")
     g.add_argument("--run", type=Path, help="native Aiwnios binary built with AIWN_JVM_HCRT_PROBE=ON")
     parser.add_argument("--jdk", action="append", type=Path, help="JDK home (repeatable)")
-    parser.add_argument("--managed", action="store_true", help="also run real SetGs (JDK 22+)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--managed", action="store_true", help="also run real SetGs (JDK 22+)")
+    heap_default = ROOT/"runtime/jvm/aiwnios/runtime/DataHeap.java"
+    mode.add_argument("--heap", action="store_const", const=heap_default, dest="heap_source",
+                      help="run SetGs, __CAlloc and local_time_offset using the in-tree heap (JDK 22+)")
+    mode.add_argument("--heap-source", type=Path, help="run --heap using the specified DataHeap.java")
+    mode.add_argument("--capture-heap", action="store_true", help="compile records 1 through 14 without launching Java")
     parser.add_argument("--air-runtime", type=Path, default=ROOT/"vendor/air",
                         help="AIR source tree providing the Java runtime")
     args=parser.parse_args()
@@ -175,6 +199,8 @@ if __name__ == "__main__":
             data=inventory(args.inventory)
             describe(data)
         else:
-            run(args.run,args.jdk,args.managed,args.air_runtime.resolve(strict=True))
+            heap_source = args.heap_source.resolve(strict=True) if args.heap_source else None
+            run(args.run,args.jdk,args.managed,args.air_runtime.resolve(strict=True),
+                heap_source,args.capture_heap)
     except (OSError,ValueError,struct.error,subprocess.SubprocessError) as e:
         raise SystemExit(str(e))

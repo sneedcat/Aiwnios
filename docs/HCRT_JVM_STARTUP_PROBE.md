@@ -1,7 +1,8 @@
 # Probe real HCRT startup statements on the JVM
 
-This developer test runs the first **11 ordered IET_MAIN records** from the x64
-HCRT. It is not a JVM boot of Aiwnios. Native Aiwnios performs the two
+This developer test runs the first **11, 12, or 14 ordered IET_MAIN records**
+from the x64 HCRT, depending on which host services are requested. It is not
+a JVM boot of Aiwnios. Native Aiwnios performs the two
 self-hosted HolyC compilations; a separate JVM runs the resulting startup
 bytecode without a native Aiwnios library, embedded code pointers, or fallback.
 
@@ -49,8 +50,9 @@ On local x64 `02426f7` with typed locals/value arguments and the default
 inliner off, the patch table contained 21,769 initializer records, 1,812
 named export records (not all functions) and 26,328 relocation sites across
 271 distinct symbol names. The Java test checks an ordered functional
-prefix, not a percent-complete estimate. It does not initialize FS/GS, run
-the scheduler, execute KMain, or enter the HolyC prompt.
+prefix, not a percent-complete estimate. Even the managed probe does not
+initialize a complete FS/task state, run the scheduler, execute KMain, or
+enter the HolyC prompt.
 
 ## Optional: the first real host import (JDK 22+)
 
@@ -71,10 +73,35 @@ call a native Aiwnios function. The original HolyC declaration is U0;
 this older scalar AIR represents the indirect call as J:J, so the explicitly
 registered Java adapter returns zero. The top-level IET_MAIN return is ignored.
 
-The verified extended run stops **before** statement 13. A real allocator must
-return a zeroed 3,126-byte task payload with the expected CMemUnused metadata
-and its default-heap ownership. Native MAlloc uses the current Fs heap when
-the heap argument is null; later MSize/Free and HolyC record access use
-metadata adjacent to the payload. Unsafe.allocateMemory alone does not meet
-this contract. The initial host task/heap established in C Boot is distinct
-from the HolyC task being allocated here.
+## Optional: allocate the real boot task (JDK 22+)
+
+With the Aiwnios Java `DataHeap` host, test through **14** ordered startup
+records:
+
+```sh
+python3 tests/backend/jvm/probe.py --run /path/to/aiwnios --heap \
+    --jdk /path/to/jdk-27
+# Build the classes and check the symbol/addend mapping without running them:
+python3 tests/backend/jvm/probe.py --run /path/to/aiwnios --capture-heap
+```
+
+If the DataHeap development change is in a separate worktree, use
+`--heap-source /path/to/DataHeap.java` instead of `--heap`.
+
+The JVM runs record 13's original AIR call to `__CAlloc(3126,0)` against
+the allowlisted Java host allocator. The bytecode, not the harness, stores
+the returned pointer into `aiwnios_boot_task`. The test checks all 3126 zero
+bytes, default-heap ownership in the adjacent `CMemUnused` header, exact
+`MSize` and allocation accounting, and unchanged canaries. It verifies
+that record 14 independently clears the initially poisoned
+`local_time_offset` while the allocated boot task is still live. The harness
+then releases the task and checks the heap count returns to zero.
+
+Native MAlloc uses the current Fs heap when the heap argument is null.
+The test explicitly installs the corresponding default data heap for the
+separate Java bootstrap host; it has not yet ported native task creation
+or code heaps. The allocation contract is independently checked against
+the native allocator by the DataHeap test. The next unexecuted statement is
+the first 16-bit write to `mon_start_days1`, before its following array
+members. The probe currently guards only its proven statement forms and
+8-byte writes. None of these modes links a native Aiwnios function into Java.

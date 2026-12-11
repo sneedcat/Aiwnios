@@ -29,7 +29,7 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
   if (idx == count) return;
 
   // Closed patterns for the isolated startup test. No arbitrary calls,
-  // host-provided memory addresses or changing ordinary Aiwnios compilation.
+  // native Aiwnios process addresses or changing ordinary compilation.
   const AirFunction *f = &al->f;
   if (f->argc || f->nb != 1 || f->nvars || f->nasms || f->npins ||
       f->block[0].exit != AIR_RET || f->block[0].start ||
@@ -46,6 +46,20 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
         v[6].op != AIR_MUL || v[6].a != 4 || v[6].b != 5 ||
         v[7].op != AIR_ADD || v[7].a != 3 || v[7].b != 6 ||
         v[8].op != AIR_CALL || v[8].a != 1 || v[8].aux != 0) return;
+    indexes[1] = 2;
+    argc = 2;
+  } else if (f->nv == 8) {
+    // aiwnios_boot_task=__CAlloc(sizeof CTask), with the default heap (0).
+    // Only the two relocation cells may change. In particular do not replace
+    // the real size, the AIR_CALL, or the store of its result.
+    if (f->ncalls != 1 || f->ncall_args != 2 || f->calls[0].is_short ||
+        f->calls[0].is_vararg || f->calls[0].ret_f64 || f->calls[0].nargs != 2 ||
+        f->calls[0].arg_start != 0 || f->call_args[0].val != 4 ||
+        f->call_args[1].val != 5 || f->call_args[0].is_f64 || f->call_args[1].is_f64 ||
+        v[3].op != AIR_LOAD || v[3].a != 2 || v[3].aux != 24 ||
+        v[4].op != AIR_IMM || v[4].imm != 3126 || v[5].op != AIR_IMM || v[5].imm ||
+        v[6].op != AIR_CALL || v[6].a != 3 || v[6].aux != 0 ||
+        v[7].op != AIR_STORE || v[7].a != 1 || v[7].b != 6 || v[7].aux != 8) return;
     indexes[1] = 2;
     argc = 2;
   } else {
@@ -74,8 +88,11 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
     // original load, address expressions, calls and stores remain intact.
     vals[id] = (AirValue){.op=AIR_ARG, .type=AIR_I64, .imm=i, .line=v[id].line};
   }
-  if (argc == 2 && (strcmp(names[0], "SetGs") || strcmp(names[1], "cpu_structs") ||
-                    adds[0] || adds[1])) return;
+  if (argc == 2) {
+    const char *want0 = f->nv == 8 ? "aiwnios_boot_task" : "SetGs";
+    const char *want1 = f->nv == 8 ? "__CAlloc" : "cpu_structs";
+    if (strcmp(names[0], want0) || strcmp(names[1], want1) || adds[0] || adds[1]) return;
+  }
   uint8_t param[2] = {0};
   AirFunction linked = *f;
   linked.v = vals; linked.vcap = linked.nv;

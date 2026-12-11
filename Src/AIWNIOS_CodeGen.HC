@@ -4,7 +4,7 @@
 //  your backend again when you port to another arch
 //
 #ifdef IMPORT_AIWNIOS_SYMS
-import I64 CL_AirOwnsOptimizations(I64 is_aot);
+import I64 CL_BackendOwnsOptimizations(I64 is_aot);
 import U0 __HC_SetAOTRelocBeforeRIP(U8 *,I64); //See aiwn.h(TAKES number of bytes before current RIP the symbol is located at)
 import U8 *__HC_CmpCtrlDel(U8 *);
 import U0 __HC_ICSetLine(U8*,I64);
@@ -38,7 +38,7 @@ extern U8 *__HC_CodeMiscLabelNew(U8*,U8**);
 extern U8 *__HC_CmpCtrlNew();
 extern U8 *__HC_CodeCtrlPush(U8*);
 extern U0 __HC_CodeCtrlPop(U8*);
-extern I64 CL_AirOwnsOptimizations(I64 is_aot);
+extern I64 CL_BackendOwnsOptimizations(I64 is_aot);
 extern U8 *__HC_Compile(U8*,I64 *sz=NULL,U8 **dbg_info=NULL,CHeapCtrl *c);
 extern I64 CL_AotAsmRelocCount();
 extern U0 CL_AotAsmRelocAt(I64 i,U8 **site,U8 **name,I64 *offset,I64 *type);
@@ -421,7 +421,7 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info=NULL,Bool byte_
   U8 name[STR_LEN],name2[STR_LEN];
   U8 *name_ptr=name,*name2_ptr=name2;
   Bool force_segment=FALSE;
-  Bool air_owns_opt=CL_AirOwnsOptimizations(!!(cc->flags&CCF_AOT_COMPILE));
+  Bool backend_owns_opt=CL_BackendOwnsOptimizations(!!(cc->flags&CCF_AOT_COMPILE));
   I64 statics_sz=0;
   stat_nam=cc->aiwn_stat_nam;
   //Code contexts share one CIRArray per CCmpCtrl: restrict order[] to the
@@ -435,8 +435,8 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info=NULL,Bool byte_
       AiwnAsmBlobAdd(cur->ic_dim(CAiwniosAOTBlob *));
   }
   // Preserve the legacy literal rewrite only for backends that need it.
-  // AIR lowers typed integer-to-float conversion itself.
-  if(!air_owns_opt)
+  // AIR and Cranelift lower typed integer-to-float conversion themselves.
+  if(!backend_owns_opt)
   for(oi=arr->n_order-1;oi>=1;oi--) {
     cur=arr->node[arr->order[oi]];
     if(cur->ic_class&&cur->type!=IC_HOLYC_TYPECAST) {

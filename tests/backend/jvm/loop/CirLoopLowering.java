@@ -31,7 +31,11 @@ final class CirLoopLowering {
         return (raw>=2 && raw<=8 && (raw&1)==0) || raw==PTR;
     }
     private static int localRaw(long id) { return (int)(-id&15); }
-    private record Operand(int value,int var,int symbol,int memory,Type type,int raw,int baseRaw,int spill,long token) {
+    private record Operand(int value,int var,int symbol,int memory,Type type,int raw,int baseRaw,int spill,long token,
+                           Operand chainRight) {
+        Operand(int value,int var,int symbol,int memory,Type type,int raw,int baseRaw,int spill,long token) {
+            this(value,var,symbol,memory,type,raw,baseRaw,spill,token,null);
+        }
         Operand(int value,int var,int symbol,int memory,Type type,int raw,int baseRaw,int spill) {
             this(value,var,symbol,memory,type,raw,baseRaw,spill,0);
         }
@@ -104,8 +108,15 @@ final class CirLoopLowering {
                 int slot=slots.size();
                 slots.add(item.memory()!=0?I64:item.type());
                 add(out,VSET,item.value(),0,slot);
+                Operand middle=item.chainRight();
+                if(middle!=null) {
+                    int saved=slots.size();
+                    slots.add(middle.type());
+                    add(out,VSET,load(out,middle),0,saved);
+                    middle=new Operand(-1,-1,-1,0,middle.type(),middle.raw(),middle.raw(),saved);
+                }
                 retained.addLast(new Operand(-1,item.var(),item.symbol(),item.memory(),item.type(),
-                                             item.raw(),item.baseRaw(),slot));
+                                             item.raw(),item.baseRaw(),slot,item.token(),middle));
             } else retained.addLast(item);
         }
         return retained;
@@ -416,7 +427,8 @@ final class CirLoopLowering {
             } else {
                 AirWordClass.Op air=ops.get(op);
                 if(air==null) throw new UnsupportedOperationException("Unsupported word CIR opcode: "+op);
-                int a=0,b=0;
+                int a=0,b=0,previous=-1;
+                Operand middle=null;
                 Type resultType=I64;
                 switch(air) {
                 case IMM -> {
@@ -446,9 +458,16 @@ final class CirLoopLowering {
                 }
                 default -> {
                     var r=expr.pop(); var l=expr.pop();
+                    boolean relation=CirWordLowering.relational(air);
+                    if(relation && l.chainRight()!=null) {
+                        previous=load(values,l);
+                        l=l.chainRight();
+                    }
                     a=load(values,l); b=load(values,r);
-                    if(CirWordLowering.relational(air) && relational(values.get(a).op()))
-                        throw new UnsupportedOperationException("Chained HolyC comparisons need CIR chain lowering");
+                    // HolyC a<b<c compares adjacent pairs and combines the
+                    // results eagerly. Capture b once, before conversion, so
+                    // a call or load is never repeated or rounded too early.
+                    if(relation) middle=new Operand(b,r.type(),r.raw());
                     if(l.type()==F64 || r.type()==F64) {
                         air=floatOp(air);
                         a=convert(values,a,l.type(),l.raw(),F64,0);
@@ -457,7 +476,9 @@ final class CirLoopLowering {
                     } else air=integerOp(air,l.raw(),r.raw());
                 }
                 }
-                expr.push(new Operand(add(values,air,a,b,bits),resultType,raw));
+                int value=add(values,air,a,b,bits);
+                if(previous>=0) value=add(values,AND,previous,value,0);
+                expr.push(new Operand(value,-1,-1,0,resultType,raw,raw,-1,0,middle));
             }
         }
         if(!values.isEmpty() || returnStart>=0 || !shortResults.isEmpty()) throw new UnsupportedOperationException("unterminated CIR block");
@@ -489,9 +510,6 @@ final class CirLoopLowering {
                                          returnType,types.subList(0,argc),slots,ranges);
     }
 
-    private static boolean relational(AirWordClass.Op op) {
-        return CirWordLowering.relational(op) || op==FLT || op==FLE || op==FGT || op==FGE || op==ULT || op==ULE || op==UGT || op==UGE;
-    }
     /** A local must have been set along every reachable path before its read.
      * AIR variables start at zero but an uninitialized HolyC local doesn't. */
     private static void verifyInitialized(List<AirWordClass.Block> blocks,int variables,

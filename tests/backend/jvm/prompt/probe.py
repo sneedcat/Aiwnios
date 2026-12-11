@@ -236,6 +236,23 @@ def compound_division(binary,native,env,argv,options):
                      b'session 7 0 -3\ndefinitions 5')
 
 
+def comparisons(binary,native,env,argv,options):
+    cases=[
+        ('I64 Hits=0;',None), ('I64 Touch(I64 n){Hits=Hits*10+n;return n;}',None),
+        ('Touch(3)<Touch(2)<Touch(1);',0), ('Hits;',321),
+        ('Touch(1)<Touch(2)<Touch(3);',1), ('Hits;',321123),
+        ('Touch(1)<Touch(2)<Touch(3)<Touch(4);',1), ('Hits;',3211231234),
+        ('-3.0<0.25<0.5;',1), ('-3.0<0.25<0.1;',0),
+        ('0<2<2.1;',1), ('2<3.0<2;',0),
+        ('(3<2)<1;',0), ('(4<3)<2;',0), ('4<3<2;',0), ('0<(0<1);',1),
+        ('0<1<(0||3);',0), ('0<1<=(0||3);',1),
+        ('I64 InRange(F64 r){return -1.5<=r<1.5;}',None),
+        ('InRange(-1.5);',1), ('InRange(1.5);',0),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-comparison-chains',cases,
+                     b'session 18 0 0\ndefinitions 3')
+
+
 def short_circuit(binary,native,env,argv,options):
     cases=[
         ('I64 Hits;',None),
@@ -613,6 +630,7 @@ def run(binary,boot,jdk,air,out):
     primitive_views(binary,native,env,argv,options)
     discarded_calls(binary,native,env,argv,options)
     short_circuit(binary,native,env,argv,options)
+    comparisons(binary,native,env,argv,options)
     compound_division(binary,native,env,argv,options)
     literal_storage(binary,native,env,argv,options)
     registry_commands(binary,native,env,argv,options)

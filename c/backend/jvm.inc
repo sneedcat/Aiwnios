@@ -7,7 +7,7 @@
 typedef struct {
   const char *function, *class_name, *output;
   const char *module_methods, *module_globals, *module_initializers, *module_imports;
-  const char *module_data_imports, *managed_indirect;
+  const char *module_data_imports, *module_code_addresses, *managed_indirect;
   int unsafe_memory;
 } AirJvmRequest;
 
@@ -36,6 +36,7 @@ static const AirJvmRequest *air_jvm_config(void) {
     req.module_initializers = getenv("AIWN_AIR_JVM_MODULE_INITIALIZERS");
     req.module_imports = getenv("AIWN_AIR_JVM_MODULE_IMPORTS");
     req.module_data_imports = getenv("AIWN_AIR_JVM_MODULE_DATA_IMPORTS");
+    req.module_code_addresses = getenv("AIWN_AIR_JVM_MODULE_CODE_ADDRESSES");
     req.managed_indirect = getenv("AIWN_AIR_JVM_MANAGED_INDIRECT");
     req.unsafe_memory = aiwn_env_flag("AIWN_AIR_JVM_UNSAFE", 1);
   }

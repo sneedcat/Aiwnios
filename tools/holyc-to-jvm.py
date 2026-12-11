@@ -27,6 +27,9 @@ def main():
     parser.add_argument("--data-import", action="append", default=[],
                         metavar="HOLYC=PACKAGE/OWNER.METHOD:()J",
                         help="map an external HolyC global to a Java address provider (repeatable, requires --module --unsafe)")
+    parser.add_argument("--code-address", action="append", default=[],
+                        metavar="HOLYC=PACKAGE/OWNER.METHOD:()J",
+                        help="bind a selected guest function's address to a managed handle provider; direct calls stay linked")
     parser.add_argument("--managed-indirect", default="", metavar="METHOD[,METHOD...]",
                         help="allow selected module methods to call registered JVM handles indirectly")
     args = parser.parse_args()
@@ -40,6 +43,8 @@ def main():
         parser.error("--initialize requires --module")
     if args.imports and not args.module:
         parser.error("--import requires --module")
+    if args.code_address and not (args.module and args.unsafe):
+        parser.error("--code-address requires --module and --unsafe")
     if args.data_import and not (args.module and args.unsafe):
         parser.error("--data-import requires --module and --unsafe")
     for names in (methods, globals_):
@@ -53,9 +58,9 @@ def main():
                     or any(name not in methods for name in managed)):
         parser.error("--managed-indirect expects distinct selected module methods")
     mapped = set()
-    if len(args.imports) + len(args.data_import) > 128:
+    if len(args.imports) + len(args.data_import) + len(args.code_address) > 128:
         parser.error("expected at most 128 JVM import mappings")
-    for entries, data in ((args.imports, False), (args.data_import, True)):
+    for entries, data in ((args.imports, 0), (args.data_import, 1), (args.code_address, 2)):
         for entry in entries:
             name, _, target = entry.partition("=")
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or not target or "," in target:
@@ -65,9 +70,11 @@ def main():
                     parser.error("trusted frame-borrow masks require --module --unsafe and a nonzero hex mask")
             if name in mapped:
                 parser.error(f"duplicate JVM import mapping: {name}")
-            if name in methods:
+            if data == 2 and (name not in methods or not target.endswith(":()J")):
+                parser.error("--code-address needs a selected method and a ()J provider")
+            if data != 2 and name in methods:
                 parser.error(f"JVM import cannot replace a selected HolyC method: {name}")
-            if data and name in globals_:
+            if data == 1 and name in globals_:
                 parser.error(f"JVM data import cannot replace a selected HolyC global: {name}")
             mapped.add(name)
     if output.suffix != ".class" or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", output.stem):
@@ -84,7 +91,7 @@ def main():
                AIWN_CIR_VALUE_ARGS="1")
     for name in ("AIWN_BOOT_OVERRIDE", "AIWN_AIR_JVM_MODULE_METHODS", "AIWN_AIR_JVM_MODULE_GLOBALS",
                  "AIWN_AIR_JVM_MODULE_INITIALIZERS", "AIWN_AIR_JVM_MODULE_IMPORTS",
-                 "AIWN_AIR_JVM_MODULE_DATA_IMPORTS", "AIWN_AIR_JVM_MANAGED_INDIRECT"):
+                 "AIWN_AIR_JVM_MODULE_DATA_IMPORTS", "AIWN_AIR_JVM_MODULE_CODE_ADDRESSES", "AIWN_AIR_JVM_MANAGED_INDIRECT"):
         env.pop(name, None)
     if args.module:
         env.update(AIWN_AIR_JVM_MODULE_METHODS=",".join(methods),
@@ -92,6 +99,7 @@ def main():
                    AIWN_AIR_JVM_MODULE_INITIALIZERS=",".join(initializers),
                    AIWN_AIR_JVM_MODULE_IMPORTS=",".join(args.imports),
                    AIWN_AIR_JVM_MODULE_DATA_IMPORTS=",".join(args.data_import),
+                   AIWN_AIR_JVM_MODULE_CODE_ADDRESSES=",".join(args.code_address),
                    AIWN_AIR_JVM_MANAGED_INDIRECT=",".join(managed))
     with tempfile.TemporaryDirectory(prefix="holyc-jvm-") as name:
         work = Path(name)

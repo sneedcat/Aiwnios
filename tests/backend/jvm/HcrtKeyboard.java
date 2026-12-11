@@ -128,15 +128,21 @@ public final class HcrtKeyboard implements AutoCloseable {
     private long call(String name) throws Exception { return (long)guest.getMethod(name).invoke(null); }
     private long check(long key) throws Exception { return (long)guest.getMethod("KeyboardCheck",long.class).invoke(null,key); }
 
+    public static void init() throws Exception {
+        var keyboard = current();
+        if (keyboard.ready || keyboard.registered == 0) throw new IllegalStateException("Keyboard not ready to initialize");
+        keyboard.guest.getMethod("KbdInit").invoke(null);
+        if (keyboard.check(3) != 1 || keyboard.check(5) != 1)
+            throw new AssertionError("KbdInit did not build both guest FIFOs");
+        keyboard.ready = true;
+    }
+
     /**
      * Bring up the original guest KbdInit explicitly for this fixture. It is
      * normally in KMain, and is not included in the ordered startup count.
      */
     public void exercise() throws Exception {
-        if (ready || registered == 0) throw new IllegalStateException("Keyboard callback not installed");
-        guest.getMethod("KbdInit").invoke(null);
-        if (check(3) != 1 || check(5) != 1) throw new AssertionError("KbdInit did not build both guest FIFOs");
-        ready = true;
+        if (!ready) init();
         String input = System.getProperty("hcrt.keyboard.stdin","false").equals("true") ? readLine() : DEFAULT_KEYS;
         var scancode = guest.getMethod("Char2ScanCode", long.class,long.class);
         var translate = guest.getMethod("ScanCode2Char",long.class);

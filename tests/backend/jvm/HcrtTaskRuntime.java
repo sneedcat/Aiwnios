@@ -71,15 +71,22 @@ public final class HcrtTaskRuntime implements AutoCloseable {
     }
 
     public static long text() { return current().text.address(); }
+    public static MemorySegment blkdevSegment() { return current().blkdev; }
+
     public static long blkdev() { return current().blkdev.address(); }
     public static long counts() { return current().counts; }
 
-    /** At this startup boundary there is no drive yet; ':' resolves to zero. */
+    /** TaskInit queries the current boot drive's border color. */
     public static long driveTextAttr(long letter) throws Exception {
         var s = current();
-        if (letter != ':' || s.blkdev.get(ValueLayout.JAVA_BYTE, s.layout(5)) != 0)
-            throw new IllegalStateException("Unexpected drive query before HCRT drive setup");
-        return 15;
+        if (letter != ':') throw new IllegalArgumentException("Expected the boot drive");
+        int drive=Byte.toUnsignedInt(s.blkdev.get(ValueLayout.JAVA_BYTE, s.layout(5)));
+        if (drive == 0) return 15; // Native DrvTextAttrGet: BLACK on WHITE before drive setup.
+        if (drive >= 'C' && drive <= 'L' || drive >= 'T' && drive <= 'Z') {
+            // Src/DskDrv.HC: BDT_VIRT uses GREEN and the letter selects BLACK/BLUE/RED.
+            return 0x20 | switch (drive % 3) { case 0 -> 0; case 1 -> 1; default -> 4; };
+        }
+        throw new IllegalStateException("Only virtual boot drives are implemented");
     }
 
     public static long heapCtrlInit(long control, long task, long kind) {
@@ -186,7 +193,7 @@ public final class HcrtTaskRuntime implements AutoCloseable {
 
     Class<?> guest() { return guest; }
     long bootTask() { return task; }
-    DataHeap data() { return data; }
+    public DataHeap data() { return data; }
 
     public void verify() throws Exception {
         if (current() != this || calls != 1 || binding == null)

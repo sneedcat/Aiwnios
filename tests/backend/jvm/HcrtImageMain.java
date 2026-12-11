@@ -29,6 +29,8 @@ public final class HcrtImageMain {
                     new String(in.readAllBytes(), StandardCharsets.UTF_8).strip());
             else System.clearProperty("hcrt.mouseRecord");
         }
+        System.setProperty("hcrt.kmain", Boolean.toString(
+                HcrtImageMain.class.getResource("/boot/kmain") != null));
         Path manifest = Files.createTempFile("aiwnios-jvm-image-", ".txt");
         try {
             Files.write(manifest, read("tables.txt"));

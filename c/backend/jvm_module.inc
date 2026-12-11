@@ -23,7 +23,7 @@ typedef struct {
 
 typedef struct {
   HcCHashTable *table;
-  char *method_list, *global_list, *import_list, *data_import_list;
+  char *method_list, *global_list, *import_list, *data_import_list, *code_address_list;
   const char *methods[JVM_MODULE_LIMIT], *globals[JVM_MODULE_LIMIT];
   size_t nmethods, nglobals;
   unsigned initializers[JVM_MODULE_LIMIT];
@@ -112,7 +112,7 @@ static const char *air_jvm_resolve_managed(AirJvmModuleCapture *m, const char *c
 
 static const char *air_jvm_read_imports(AirJvmModuleCapture *m, const char *csv, int data) {
   if (!csv || !*csv) return NULL;
-  char **list = data ? &m->data_import_list : &m->import_list;
+  char **list = data == 2 ? &m->code_address_list : data ? &m->data_import_list : &m->import_list;
   *list = strdup(csv);
   if (!*list) return "cannot allocate JVM module import list";
   const char *entries[JVM_MODULE_LIMIT];
@@ -133,9 +133,12 @@ static const char *air_jvm_read_imports(AirJvmModuleCapture *m, const char *csv,
     *method++ = 0;
     if (air_jvm_named(name, m->import_names, m->nimports) >= 0)
       return "duplicate JVM import mapping";
-    if (air_jvm_named(name, m->methods, m->nmethods) >= 0)
+    int selected = air_jvm_named(name, m->methods, m->nmethods);
+    if (data == 2 && selected < 0)
+      return "JVM code-address provider needs a selected HolyC method";
+    if (data != 2 && selected >= 0)
       return "JVM import cannot replace a selected HolyC method";
-    if (data && air_jvm_named(name, m->globals, m->nglobals) >= 0)
+    if (data == 1 && air_jvm_named(name, m->globals, m->nglobals) >= 0)
       return "JVM data import cannot replace a selected HolyC global";
     uint64_t borrow = 0;
     char *suffix = strchr(desc, '@');
@@ -174,6 +177,7 @@ static void air_jvm_module_drop(void) {
   free(m->global_list);
   free(m->import_list);
   free(m->data_import_list);
+  free(m->code_address_list);
   *m = (AirJvmModuleCapture){0};
 }
 
@@ -307,14 +311,17 @@ static AirJvmRef air_jvm_data_ref(const AirJvmModuleCapture *m, const DataItem *
     if (ref.addend) return ref;
     if (!(h->type & HC_HTF_IMPORT))
       ref.method = air_jvm_named(name, m->methods, m->nmethods);
-    if (ref.method < 0 && imported >= 0 && !m->data_import[imported] && air_jvm_import_decl(h)) {
+    if (ref.method >= 0 && imported >= 0 && m->data_import[imported] == 2) {
+      ref.address = imported;
+      ref.import_symbol = h;
+    } else if (ref.method < 0 && imported >= 0 && !m->data_import[imported] && air_jvm_import_decl(h)) {
       ref.method = (int)m->nmethods + imported;
       ref.import_symbol = h;
     }
   } else if (h->type & HC_HTT_GLBL_VAR) {
     if (!ref.addend && !(h->type & HC_HTF_IMPORT))
       ref.global = air_jvm_named(name, m->globals, m->nglobals);
-    if (ref.global < 0 && imported >= 0 && m->data_import[imported] && air_jvm_data_import_decl(h)) {
+    if (ref.global < 0 && imported >= 0 && m->data_import[imported] == 1 && air_jvm_data_import_decl(h)) {
       ref.address = imported;
       ref.import_symbol = h;
     }
@@ -356,8 +363,8 @@ static int air_jvm_module_bind(AirJvmCapture *c, const DataItem *data, unsigned 
   unsigned *uses = calloc(f->nv ? f->nv : 1, sizeof *uses);
   c->calls = calloc(f->nv ? f->nv : 1, sizeof *c->calls);
   c->globals = calloc(f->nv ? f->nv : 1, sizeof *c->globals);
-  if (m->data_import_list) c->addresses = calloc(f->nv ? f->nv : 1, sizeof *c->addresses);
-  if (!refs || !uses || !c->calls || !c->globals || (m->data_import_list && !c->addresses))
+  if (m->data_import_list || m->code_address_list) c->addresses = calloc(f->nv ? f->nv : 1, sizeof *c->addresses);
+  if (!refs || !uses || !c->calls || !c->globals || ((m->data_import_list || m->code_address_list) && !c->addresses))
     goto failed;
   for (unsigned i = 0; i < ndata; ++i) refs[i] = air_jvm_data_ref(m, &data[i]);
   air_jvm_uses(f, uses);
@@ -545,6 +552,10 @@ static int64_t air_jvm_module_scope(void *table, int64_t op) {
         if (!req->unsafe_memory) m->error = "JVM data import requires --unsafe";
         else m->error = air_jvm_read_imports(m, req->module_data_imports, 1);
       }
+      if (!m->error && req->module_code_addresses && *req->module_code_addresses) {
+        if (!req->unsafe_memory) m->error = "JVM code-address provider requires --unsafe";
+        else m->error = air_jvm_read_imports(m, req->module_code_addresses, 2);
+      }
     }
     return 1;
   }
@@ -585,10 +596,15 @@ static int64_t air_jvm_module_scope(void *table, int64_t op) {
     }
     for (size_t i = 0; !why && i < m->nimports; ++i) {
       symbol = m->import_names[i];
-      uint32_t kind = m->data_import[i] ? HC_HTT_GLBL_VAR : HC_HTT_FUN;
+      uint32_t kind = m->data_import[i] == 1 ? HC_HTT_GLBL_VAR : HC_HTT_FUN;
       const HcCHash *h = air_jvm_lookup_local(m->table, symbol, kind);
       int rebound = m->import_symbols[i] && h != m->import_symbols[i];
-      if (m->data_import[i]) {
+      if (m->data_import[i] == 2) {
+        int method = air_jvm_named(symbol, m->methods, m->nmethods);
+        if (rebound || method < 0 || !m->body[method].symbol ||
+            h != &m->body[method].symbol->base.base.base)
+          why = "JVM code-address provider requires an unrebound selected HolyC body";
+      } else if (m->data_import[i] == 1) {
         if (rebound || !air_jvm_data_import_decl(h))
           why = "JVM data mapping requires an unrebound HolyC extern or import global";
       } else {

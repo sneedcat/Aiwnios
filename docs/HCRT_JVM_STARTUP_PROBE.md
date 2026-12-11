@@ -381,3 +381,27 @@ original native HolyC handler. All 32 translated values and 136 checked
 guest state values match JVM. The JVM handler uses a Java full fence and
 spin hint instead of native inline assembly. The real `MsInit2` and `MsInit` run for the isolated input
 fixture; neither is counted as part of the ordered prefix.
+
+### Running the original KMain
+
+Add `--kmain` to the ordered probe to run the original HolyC `KMain` body as
+AIR-emitted JVM bytecode after the 3,943 proven records. It uses the same Adam
+task and boot globals, plus a Java `GuestEnvironment`. The current directory
+is mounted as read-only virtual drive `T:`; no physical drives or unrelated
+host paths are opened. The native oracle compares 18 results including the
+keyboard hooks, both fonts, task and screen dimensions, virtual drive state,
+the first and last power-table entries, and published system definitions.
+
+```sh
+python3 tests/backend/jvm/probe.py --run /path/to/offline/aiwnios \
+    --jdk /path/to/jdk \
+    --heap --tables --strings --task-init --compiler-tables --compiler-init \
+    --keyboard --mouse --kmain --bundle /path/to/AiwniosKMain.jar
+java --illegal-native-access=deny -Xverify:all -jar /path/to/AiwniosKMain.jar
+```
+
+The offline tool still uses native Aiwnios to emit classfiles and check parity.
+The resulting archive requires only Java. The ordered-prefix count does not
+include `KMain` or later x64-specific startup records. This is a kernel
+bring-up proof, not a complete interactive system: the original terminal task,
+guest message routing, and the optional registry operation are not active yet.

@@ -1,3 +1,5 @@
+import aiwnios.runtime.GuestEnvironment;
+import aiwnios.runtime.HcrtKernel;
 import aiwnios.runtime.HcrtTaskRuntime;
 import aiwnios.runtime.HcrtKeyboard;
 import aiwnios.runtime.HcrtMouse;
@@ -72,17 +74,28 @@ class HcrtStaticStartup {
                         if (startup != null) startup.verify(compiler.split(","));
                         afterCompiler.run();
                         String keyRecord = System.getProperty("hcrt.keyboardRecord");
-                        try (var display = keyRecord == null ? null : runtime.createDisplay();
-                             var displayScope = display == null ? null : display.enter();
-                             var keyboard = keyRecord == null ? null : new HcrtKeyboard(task,counts,globals.addresses(),display)) {
-                            if (keyboard != null) keyboard.install(keyRecord);
-                            afterKeyboard.run();
-                            String mouseRecord = System.getProperty("hcrt.mouseRecord");
-                            try (var mouse = mouseRecord == null ? null : new HcrtMouse(globals.address("ms_mtx"),display)) {
-                                if (mouse != null) mouse.install(mouseRecord);
-                                afterMouse.run();
-                                if (keyboard != null) keyboard.exercise();
-                                if (mouse != null) mouse.exercise();
+                        boolean kmain = Boolean.getBoolean("hcrt.kmain");
+                        try (var environment = kmain ? new GuestEnvironment(runtime.data(),System.in,System.out,4096) : null;
+                             var legacyDisplay = keyRecord == null || kmain ? null : runtime.createDisplay();
+                             var displayScope = legacyDisplay == null ? null : legacyDisplay.enter()) {
+                            var display = environment == null ? legacyDisplay : environment.display();
+                            if (environment != null) environment.io().mount('T',Path.of("."),false);
+                            try (var environmentScope = environment == null ? null : environment.enter(environment.io().newTask(runtime.data(),'T'));
+                                 var keyboard = keyRecord == null ? null : new HcrtKeyboard(task,counts,globals.addresses(),display)) {
+                                if (keyboard != null) keyboard.install(keyRecord);
+                                afterKeyboard.run();
+                                String mouseRecord = System.getProperty("hcrt.mouseRecord");
+                                try (var mouse = mouseRecord == null ? null : new HcrtMouse(globals.address("ms_mtx"),display)) {
+                                    if (mouse != null) mouse.install(mouseRecord);
+                                    afterMouse.run();
+                                    HcrtKernel.AfterKernel verifyInput = () -> {
+                                        if (keyboard != null) keyboard.exercise();
+                                        if (mouse != null) mouse.exercise();
+                                    };
+                                    if (environment != null)
+                                        HcrtKernel.run(runtime,startup,environment,globals.addresses(),verifyInput);
+                                    else verifyInput.run();
+                                }
                             }
                         }
                         if (secondTask) {

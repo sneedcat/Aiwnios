@@ -16,6 +16,7 @@ public final class HcrtCompilerStartup implements AutoCloseable {
     private static final ThreadLocal<HcrtCompilerStartup> ACTIVE = new ThreadLocal<>();
     private static final StackWalker WALKER = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
     private record Site(Class<?> owner, String method, String descriptor, int bytecodeOffset) {}
+    private Class<?> kernelGuest;
     private final Map<Site, Long> addresses = new HashMap<>();
     private final Map<Long, Site> symbols = new HashMap<>();
     private final Class<?> guest;
@@ -104,10 +105,22 @@ public final class HcrtCompilerStartup implements AutoCloseable {
         if (source != null) MemorySegment.copy(source, 0, target, 0, n);
         else {
             byte[] copy = ModuleBlobs.readBytes(c.guest, src, n);
+            if (copy == null && c.kernelGuest != null) copy = ModuleBlobs.readBytes(c.kernelGuest,src,n);
             if (copy == null) throw new IllegalArgumentException("Unregistered MemCpy source");
             MemorySegment.copy(copy, 0, target, ValueLayout.JAVA_BYTE, 0, n);
         }
         return dst;
+    }
+
+    public void setKernelGuest(Class<?> owner) {
+        if ((owner == null) == (kernelGuest == null) || current() != this)
+            throw new IllegalStateException("Kernel string owner mismatch");
+        kernelGuest = owner;
+    }
+
+    /** KMain's original SysDefinesLoad calls the same linked HolyC routine on Adam. */
+    public static long defineList(long name,long data) throws Exception {
+        return (long)current().guest.getMethod("DefineLstLoad",long.class,long.class).invoke(null,name,data);
     }
 
     /** Entry point of the original compiled startup thunk. */

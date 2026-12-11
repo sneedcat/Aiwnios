@@ -18,7 +18,7 @@ public final class HcrtMouse implements AutoCloseable {
     private final GuestDisplay display;
     private final NativeCalls.Registration target;
     private long registered;
-    private boolean ready;
+    private boolean init2,ready;
 
     public HcrtMouse(long mutex,GuestDisplay display) throws Exception {
         if (ACTIVE.get() != null || mutex == 0) throw new IllegalStateException("Expected live mouse globals");
@@ -120,17 +120,30 @@ public final class HcrtMouse implements AutoCloseable {
         {2,20,25,1,0,0,0,1}, {2,20,25,3,0,0,0,0}
     };
 
+    public static void init2() throws Exception {
+        var mouse = current();
+        if (mouse.registered == 0 || mouse.init2) throw new IllegalStateException("Invalid MsInit2 order");
+        mouse.guest.getMethod("MsInit2").invoke(null);
+        mouse.init2 = true;
+    }
+
+    public static void init() throws Exception {
+        var mouse = current();
+        if (!mouse.init2 || mouse.ready) throw new IllegalStateException("Invalid MsInit order");
+        mouse.guest.getMethod("MsInit").invoke(null);
+        mouse.ready = true;
+    }
+
     /** Test direct input after actual mouse initialization, not counted as KMain. */
     public void exercise() throws Exception {
-        if (ready || registered == 0) throw new IllegalStateException("Mouse callback not installed");
+        if (registered == 0) throw new IllegalStateException("Mouse callback not installed");
         var read = guest.getMethod("MouseRead",long.class);
         var resize = guest.getMethod("MouseText",long.class,long.class);
         long prevCols = (long)read.invoke(null,17L), prevRows = (long)read.invoke(null,18L);
         try {
             resize.invoke(null,80L,60L);
-            guest.getMethod("MsInit2").invoke(null);
-            guest.getMethod("MsInit").invoke(null);
-            ready = true;
+            if (!init2) init2();
+            if (!ready) init();
             var adapter = new GuestDisplay.MouseTransport();
             var view = new GuestDisplay.Viewport(8,16,1280,960);
             for (long[] event : SDL_EVENTS) {

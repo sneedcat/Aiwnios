@@ -1,0 +1,13 @@
+U8 *old="pre-existing data that is longer than the edited file\npre-existing tail\n";
+FileWrite("T:/DolDocSaved.txt",old,StrLen(old));
+U8 *a=StrNew("alpha $$$$ literal\nbeta\tsecond\n"),*b=StrNew("(EDIT)");
+CDoc *doc=DocNew("T:/DolDocSaved.txt");
+doc->flags|=DOCF_PLAIN_TEXT|DOCF_NO_CURSOR;
+DocPutS(doc,a);
+doc->cur_entry=doc->head.next;
+doc->cur_col=2;
+DocPutS(doc,b);
+"Native DolDoc write %d\n",DocWrite(doc);
+DocDel(doc);
+Free(a); Free(b);
+ExitAiwnios(0);

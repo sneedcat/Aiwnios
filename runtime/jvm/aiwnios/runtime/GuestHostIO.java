@@ -133,6 +133,18 @@ public final class GuestHostIO implements AutoCloseable {
             throw new IllegalArgumentException("Drive already mounted");
     }
 
+    /** Reversible drive overlay for a private guest fixture or transient session. */
+    public synchronized AutoCloseable mountTemporary(char name,Path root,boolean writable) throws IOException {
+        final char drive=letter(name);
+        mount(drive,root,writable);
+        final var mounted=drives.get(drive);
+        return () -> {
+            synchronized (this) {
+                if (!drives.remove(drive,mounted)) throw new IllegalStateException("Temporary drive scope mismatch");
+            }
+        };
+    }
+
     public synchronized void registerCode(Class<?> owner) {
         checkOpen();
         Objects.requireNonNull(owner);
@@ -445,6 +457,18 @@ public final class GuestHostIO implements AutoCloseable {
         Path p=t.host.local(t,pathString(t,ptr),true);
         var source=buffer(t,data,size);
         try(var file=FileChannel.open(p,StandardOpenOption.CREATE,StandardOpenOption.WRITE,NO_LINK)) {
+            return size!=0 && writeAll(file,source.forRead()) ? 1 : 0;
+        } catch(IOException failure) { throw new UncheckedIOException(failure); }
+    }
+
+    /** HolyC FileWrite replaces the whole virtual file rather than retaining its old tail. */
+    public static long replaceFile(long ptr,long data,long size) {
+        if(ptr==0) return 0;
+        Task t=active();
+        Path p=t.host.local(t,pathString(t,ptr),true);
+        var source=buffer(t,data,size);
+        try(var file=FileChannel.open(p,StandardOpenOption.CREATE,StandardOpenOption.WRITE,
+                                      StandardOpenOption.TRUNCATE_EXISTING,NO_LINK)) {
             return size!=0 && writeAll(file,source.forRead()) ? 1 : 0;
         } catch(IOException failure) { throw new UncheckedIOException(failure); }
     }

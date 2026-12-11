@@ -119,6 +119,7 @@ public final class HcrtGraphics implements AutoCloseable {
                 long jobs=(long)g.guest.getMethod("GraphicsJobsCheck").invoke(null);
                 if (jobs!=5) throw new AssertionError("Guest job queue did not deliver messages");
                 System.out.printf("boot-graphics-jobs %d%n",jobs);
+                if (Boolean.getBoolean("hcrt.doldoc")) HcrtDolDoc.verify(task,compiler,environment);
                 if (g.inspect(11)!=1) throw new AssertionError("Graphics ran without original InitCPUs state");
                 var menu=g.guest.getMethod("GraphicsMenuFixture",long.class,long.class);
                 long menuStatus=(long)menu.invoke(null,1L,0L);

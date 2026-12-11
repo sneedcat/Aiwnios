@@ -48,6 +48,8 @@ public final class HcrtImageMain {
                 HcrtImageMain.class.getResource("/boot/kmain") != null));
         System.setProperty("hcrt.graphics",Boolean.toString(
                 HcrtImageMain.class.getResource("/boot/graphics") != null));
+        System.setProperty("hcrt.doldoc",Boolean.toString(args.length==0 &&
+                HcrtImageMain.class.getResource("/boot/doldoc")!=null));
         Path manifest = Files.createTempFile("aiwnios-jvm-image-", ".txt");
         try {
             Files.write(manifest, read("tables.txt"));

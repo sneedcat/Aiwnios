@@ -514,3 +514,19 @@ The probe additionally posts a paired message using the normal guest
 that the queue returns to its empty sentinel and that the caller's break
 lock is unchanged. Call jobs and dynamic compilation from the permanent
 graphical job loop are not exercised by this message checkpoint.
+
+### Plain DolDoc edit and save checkpoint
+
+Add `--doldoc` to the graphics probe. The generated HolyC
+creates a document, inserts into the middle of an existing text tag,
+recalculates its layout, and uses the original DocSave/DocWrite to
+replace a longer text file on a fresh temporary Java-mounted drive.
+The native oracle writes the same document. The test compares complete
+file bytes including tabs, newlines and literal dollar signs. The
+standalone JAR reruns this headless checkpoint with native access denied.
+
+The restricted calculation still executes the original text, tab and
+newline logic. Rich entries or non-normal layout requests fail closed;
+the full original DocRecalc exceeds the JVM method-size limit. This
+checkpoint does not attach a DolDoc to the visible window, preserve an
+editor cursor in the file, or route live menu and key events into it.

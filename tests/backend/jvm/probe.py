@@ -204,7 +204,7 @@ def bootstrap(binary, root, env):
     return log
 
 def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, task_init=False,
-        second_task=False, live=None, compiler_tables=False, compiler_init=False, bundle=None, keyboard=False, mouse=False, kmain=False, prompt=False, terminal=False, graphics=False):
+        second_task=False, live=None, compiler_tables=False, compiler_init=False, bundle=None, keyboard=False, mouse=False, kmain=False, prompt=False, terminal=False, graphics=False, doldoc=False):
     binary = binary.resolve(strict=True)
     env = {k:v for k,v in os.environ.items() if not k.startswith("AIWN_")}
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", AIWN_BLOCK_BACKEND="1",
@@ -380,6 +380,11 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                 prepare(binary,root,out,module_env)
                 native_frames = reference(binary,root,module_env)
                 boot_opts.append("-Dhcrt.graphics=true")
+            if doldoc:
+                from doldoc_start import export, reference as doc_reference
+                export(binary,root,out,module_env)
+                native_doc=doc_reference(binary,root,module_env)
+                boot_opts.append("-Dhcrt.doldoc=true")
             manifest.write_text("".join(rows))
             if compiler_tables and not compiler_init:
                 boundary = re.findall(rf"^hcrt-jvm: unresolved-startup-call {next_entry:x} (\w+)$", log, re.M)
@@ -445,7 +450,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 ROOT/"runtime/jvm/aiwnios/runtime/GuestEnvironment.java",
                                 ROOT/"runtime/jvm/aiwnios/runtime/HcrtDisk.java",
                                 Path(__file__).parent/"HcrtKernel.java",
-                                Path(__file__).parent/"HcrtGraphics.java",
+                                Path(__file__).parent/"HcrtGraphics.java",Path(__file__).parent/"HcrtDolDoc.java",
                                 Path(__file__).parent/"HcrtTerminal.java",
                                 Path(__file__).parent/"HcrtSecondScheduler.java",
                                 Path(__file__).parent/"HcrtDynamicSpawn.java",
@@ -499,6 +504,8 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                     rendered = re.findall(r"^boot-graphics(?:-frame|-jobs|-menu)? [^\r\n]+$",started.stdout,re.M)
                     if rendered != native_frames:
                         raise ValueError(f"Native/JVM graphics mismatch:\n{native_frames!r} != {rendered!r}")
+                if doldoc and re.findall(r"^boot-doldoc-write [^\r\n]+$",started.stdout,re.M)!=[native_doc]:
+                    raise ValueError("Native/JVM plain DolDoc write mismatch")
                 if terminal and re.findall(r"^boot-terminal [^\r\n]+$", started.stdout, re.M) != ["boot-terminal 20 2 1 85"]:
                     raise ValueError("The live focused terminal did not receive its physical keyboard command")
                 if prompt and not terminal:
@@ -568,7 +575,10 @@ if __name__ == "__main__":
     parser.add_argument("--prompt", action="store_true", help="run the live HolyC terminal session after --kmain")
     parser.add_argument("--terminal", action="store_true", help="run a focused terminal task launched via the original guest key callback")
     parser.add_argument("--graphics", action="store_true", help="run the original HolyC graphics frame path")
+    parser.add_argument("--doldoc", action="store_true", help="edit and save plain DolDoc on a temporary guest drive")
     args=parser.parse_args()
+    if args.doldoc and not args.graphics:
+        parser.error("--doldoc requires --graphics")
     if args.graphics and (not args.kmain or args.prompt or args.terminal):
         parser.error("--graphics requires --kmain, without --prompt or --terminal")
     if args.terminal and not args.prompt:
@@ -604,6 +614,6 @@ if __name__ == "__main__":
         else:
             heap_source = args.heap_source.resolve(strict=True) if args.heap_source else None
             run(args.run,args.jdk,args.managed,args.air_runtime.resolve(strict=True),
-                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler,args.compiler_tables,args.compiler_init,args.bundle,args.keyboard,args.mouse,args.kmain,args.prompt,args.terminal,args.graphics)
+                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler,args.compiler_tables,args.compiler_init,args.bundle,args.keyboard,args.mouse,args.kmain,args.prompt,args.terminal,args.graphics,args.doldoc)
     except (OSError,ValueError,struct.error,subprocess.SubprocessError) as e:
         raise SystemExit(str(e))

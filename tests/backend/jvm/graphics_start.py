@@ -343,6 +343,7 @@ def reference(binary, root, env):
             b"    JvmGraphicsInput(code,words[0],words[1]);\n",b"") +
         Path(__file__).with_name("CircleRaster.HC").read_bytes() +
         Path(__file__).with_name("GameRandomCheck.HC").read_bytes() +
+        Path(__file__).with_name("GameMathCheck.HC").read_bytes() +
         Path(__file__).with_name("GameSettingsCheck.HC").read_bytes() + b'''
 InitCPUs;
 GrInit1;
@@ -368,6 +369,7 @@ FileWrite("GraphicsCircle.bin",circle_frame->body,64*64);
 DCDel(circle_frame);
 "boot-graphics-settings %d\\n",GameSettingsCheck;
 "boot-graphics-random %d %d %d\\n",GameRandomCheck(1),GameRandomCheck(-37),GameRandomCheck(0x123456789abcdef0);
+"boot-graphics-math %016X %016X %016X %016X\\n",GameMathCheck(0),GameMathCheck(1),GameMathCheck(2),GameMathCheck(3);
 for(i=0;i<9;i++) "boot-graphics %d %d\\n", i, GraphicsInspect(i);
 KBCb('f',Char2ScanCode('f')|SCF_ALT|SCF_CTRL);
 CheckForKBData;
@@ -406,9 +408,11 @@ ExitAiwnios(0);
     random = re.findall(r"^boot-graphics-random -?\d+ -?\d+ -?\d+$",run.stdout,re.M)
     if len(random)!=1 or len(set(random[0].split()[1:]))!=3:
         raise ValueError(f"Native task RNG did not produce three seeded results: {random!r}")
+    math = re.findall(r"^boot-graphics-math (?:[0-9A-F]{16} ){3}[0-9A-F]{16}$",run.stdout,re.M)
+    if len(math)!=1: raise ValueError("Native HolyC math returned no binary64 checks")
     settings = re.findall(r"^boot-graphics-settings \d+$",run.stdout,re.M)
     if settings!=["boot-graphics-settings 31"]:
         raise ValueError(f"Native nested HolyC settings did not restore all fields: {settings!r}")
     return [f"boot-graphics-frame {i} {hashlib.sha256(frame).hexdigest()}"
-            for i,frame in enumerate(frames)] + values + jobs + random + [f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}"] + settings + [
+            for i,frame in enumerate(frames)] + values + jobs + random + math + [f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}"] + settings + [
                             f"boot-graphics-menu {hashlib.sha256(menu).hexdigest()}"]

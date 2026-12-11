@@ -135,6 +135,9 @@ public final class HcrtGraphics implements AutoCloseable {
                 var rng=g.circle.getMethod("GameRandomCheck",long.class);
                 System.out.printf("boot-graphics-random %d %d %d%n",rng.invoke(null,1L),
                                   rng.invoke(null,-37L),rng.invoke(null,0x123456789abcdef0L));
+                var math=g.circle.getMethod("GameMathCheck",long.class);
+                System.out.printf("boot-graphics-math %016X %016X %016X %016X%n",math.invoke(null,0L),
+                                  math.invoke(null,1L),math.invoke(null,2L),math.invoke(null,3L));
                 System.out.printf("boot-graphics-circle %s%n",g.circleDigest());
                 var gameSettings=g.settings.getMethod("GameSettingsCheck");
                 System.out.printf("boot-graphics-settings %d%n",gameSettings.invoke(null));

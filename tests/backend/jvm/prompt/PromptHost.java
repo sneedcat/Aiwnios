@@ -253,6 +253,11 @@ public final class PromptHost {
         var fp=AirWordClass.Type.F64;
         var integer=new Parameter(i64,null,0);
         var real=new Parameter(f64,null,0);
+        registerPlatform(s,"Wrap",lookup.findStatic(raster,"Wrap",
+            MethodType.methodType(double.class,double.class,double.class)),real,fp,List.of(real,real),
+            List.of(fp,fp),Map.of(1,Double.doubleToRawLongBits(-Math.PI)));
+        registerPlatform(s,"Abs",lookup.findStatic(raster,"Abs",MethodType.methodType(double.class,double.class)),
+            real,fp,List.of(real),List.of(fp),Map.of());
         registerPlatform(s,"GrCircle",method,new Parameter(bool,null,0),word,
             List.of(new Parameter(pointer,"CDC",1),integer,integer,integer,integer,real,real),
             List.of(word,word,word,word,word,fp,fp),

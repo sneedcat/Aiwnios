@@ -23,6 +23,9 @@ def prepare(binary, root, out, env):
         Path(__file__).with_name("CircleRaster.HC").read_bytes(),
         body("KMathB.HC",b"#define LIN_CONGRUE_A",b"U32 RandU32("),
         Path(__file__).with_name("GameRandomCheck.HC").read_bytes(),
+        body("KMath.HC",b"F64 Abs(",b"F64 Trunc("),
+        body("KMath.HC",b"F64 Wrap(",b"F64 D3Norm("),
+        Path(__file__).with_name("GameMathCheck.HC").read_bytes(),
         b"I64 CirclePixels(CDC *dc) {return dc->body;}",
         b"""
 I64 SleepCheck(Bool idle)
@@ -41,7 +44,7 @@ I64 SleepCheck(Bool idle)
 }
 """,
     )))
-    methods = "Circle,GrPlot1,GrLinePlot,GrCircle,CircleRaster,CirclePixels,Sleep,SleepCheck,RandU16,RandI32,GameRandomCheck"
+    methods = "Circle,GrPlot1,GrLinePlot,GrCircle,CircleRaster,CirclePixels,Sleep,SleepCheck,RandU16,RandI32,GameRandomCheck,Abs,Wrap,GameMathCheck"
     imports = {
         "__GetTicks":"aiwnios/runtime/GuestHostIO.ticksMillis:()J",
         "Yield":"aiwnios/runtime/GuestScheduler.yieldTask:()V",

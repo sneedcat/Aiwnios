@@ -22,7 +22,8 @@ class HcrtStaticStartup {
     }
 
     private static void setTask(StaticData data, long bootCell, String assign, String set,
-                                long counts, String taskRecord, boolean secondTask, String liveLib, String liveBoot) throws Exception {
+                                long counts, String taskRecord, boolean secondTask, String liveLib, String liveBoot,
+                                HcrtLiteralStartup.Tail rest) throws Exception {
         long bootField = NativeMemory.load(bootCell, 8);
         long task = NativeMemory.load(bootField, 8); // actual earlier CAlloc result
         long adam = data.zeroed(24, 8);
@@ -49,6 +50,7 @@ class HcrtStaticStartup {
                     runtime.verify();
                     if (TaskContext.load(0, FS) != task || NativeMemory.load(adam+8, 8) != task)
                         throw new AssertionError("TaskInit did not preserve the boot task binding");
+                    rest.run();
                     if (secondTask) {
                         long nonce = System.nanoTime() & 0x7fff_ffffL;
                         MethodHandle live = null;
@@ -60,7 +62,7 @@ class HcrtStaticStartup {
                         HcrtSecondScheduler.verify(runtime, live, nonce);
                     }
                 }
-            }
+            } else rest.run();
         } finally {
             // Restore the old binding before freeing the task.
             TaskContext.setFs(oldFs);
@@ -78,8 +80,8 @@ class HcrtStaticStartup {
         Path manifest = Path.of(args[14]);
         try (var data = new StaticData(1 << 20)) {
             HcrtHeapStartup.run(Arrays.copyOf(args, 14), secondTask, (bootCell, counts) ->
-                    HcrtLiteralStartup.runTables(manifest, data::blob, () ->
-                        setTask(data, bootCell, args[15], args[16], counts, taskRecord, secondTask, liveLib, liveBoot)));
+                    HcrtLiteralStartup.runTables(manifest, data::blob, rest ->
+                        setTask(data, bootCell, args[15], args[16], counts, taskRecord, secondTask, liveLib, liveBoot, rest)));
         }
         HcrtLiteralStartup.report(manifest, taskRecord == null ? 2 : 3);
     }

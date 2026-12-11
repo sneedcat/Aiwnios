@@ -18,12 +18,22 @@ class HcrtLiteralStartup {
     interface BlobOwner { long blob(byte[] bytes, int align); }
 
     interface Tail { void run() throws Exception; }
-    static void runTables(Path manifest, BlobOwner owner) throws Exception { runTables(manifest, owner, () -> {}); }
-    static void runTables(Path manifest, BlobOwner owner, Tail tail) throws Exception {
+    interface AtTask { void run(Tail rest) throws Exception; }
+    private static final String TASK = "#task-init";
+    static void runTables(Path manifest, BlobOwner owner) throws Exception {
+        runTables(manifest, owner, Tail::run);
+    }
+    static void runTables(Path manifest, BlobOwner owner, AtTask task) throws Exception {
         Map<String,Table> tables = new HashMap<>();
         List<Write> writes = new ArrayList<>();
         int imageSize = PAD;
+        int split = -1;
         for (String line : Files.readAllLines(manifest)) {
+            if (line.equals(TASK)) {
+                if (split != -1) throw new IllegalArgumentException("Repeated task boundary");
+                split = writes.size();
+                continue;
+            }
             String[] fields = line.split(" ", -1);
             if (fields.length != 6) throw new IllegalArgumentException("Invalid manifest row");
             int offset = Integer.parseInt(fields[2]), width = Integer.parseInt(fields[3]);
@@ -51,49 +61,63 @@ class HcrtLiteralStartup {
             long cell = NativeMemory.allocate(8);
             try {
                 for (int i = 0; i < imageSize; ++i) NativeMemory.store(storage+i, CANARY, 1);
-                for (Write write : writes) {
-                    long target = storage + write.at();
-                    NativeMemory.store(cell, target, 8);
-                    Class<?> init = Class.forName(write.name());
-                    long bits = write.bits();
-                    if (write.blob() == null) {
-                        init.getMethod("run", long.class).invoke(null, cell);
-                    } else {
-                        byte[] guarded = new byte[write.blob().length + 2 * PAD];
-                        Arrays.fill(guarded, (byte) CANARY);
-                        System.arraycopy(write.blob(), 0, guarded, PAD, write.blob().length);
-                        long base = owner.blob(guarded, 1);
-                        bits = base + PAD;
-                        init.getMethod("run", long.class, long.class).invoke(null, cell, bits);
-                        active.add(new Blob(base, guarded, write.at()));
-                    }
-                    for (int i = 0; i < write.width(); ++i) {
-                        int shift = 8 * (LE ? i : write.width()-1-i);
-                        expected[write.at()+i] = (byte) (bits >>> shift);
-                    }
-                    // Verify every table byte and every intervening canary after every write.
-                    for (int i = 0; i < imageSize; ++i)
-                        if (NativeMemory.load(storage+i, 1) != Byte.toUnsignedInt(expected[i]))
-                            throw new AssertionError(write.name() + " touched unexpected byte " + i);
-                    // Read every escaped pointer after its initializer returned, and after
-                    // every later initializer, through the actual stored global value.
-                    for (Blob blob : active) {
-                        long pointer = NativeMemory.load(storage+blob.field(), 8);
-                        if (pointer != blob.base()+PAD)
-                            throw new AssertionError("Static data pointer did not survive its initializer");
-                        for (int i = 0; i < blob.guarded().length; ++i)
-                            if (NativeMemory.load(pointer-PAD+i, 1) != Byte.toUnsignedInt(blob.guarded()[i]))
-                                throw new AssertionError("Changed static payload or guard byte " + i);
-                    }
-                    if (NativeMemory.load(cell, 8) != target)
-                        throw new AssertionError("Initializer overwrote its relocation cell");
-                }
-                tail.run(); // leave the global table and all static blobs live
+                // Both sets of writes share a single global image. The continuation
+                // runs inside setTask while Fs, both heaps and the original task live.
+                int boundary = split < 0 ? writes.size() : split;
+                runWrites(writes.subList(0, boundary), storage, cell, expected, owner, active);
+                boolean[] continued = {false};
+                task.run(() -> {
+                    if (continued[0]) throw new AssertionError("Startup continuation ran twice");
+                    continued[0] = true;
+                    runWrites(writes.subList(boundary, writes.size()), storage, cell, expected, owner, active);
+                });
+                if (!continued[0]) throw new AssertionError("Startup continuation was skipped");
                 for (Blob blob : active)
                     if (NativeMemory.load(storage+blob.field(), 8) != blob.base()+PAD)
                         throw new AssertionError("Lost a static pointer after installing Fs");
             } finally { NativeMemory.free(cell); }
         } finally { NativeMemory.free(storage); }
+    }
+
+    private static void runWrites(List<Write> writes, long storage, long cell, byte[] expected,
+                                  BlobOwner owner, List<Blob> active) throws Exception {
+        for (Write write : writes) {
+            long target = storage + write.at();
+            NativeMemory.store(cell, target, 8);
+            Class<?> init = Class.forName(write.name());
+            long bits = write.bits();
+            if (write.blob() == null) {
+                init.getMethod("run", long.class).invoke(null, cell);
+            } else {
+                byte[] guarded = new byte[write.blob().length + 2 * PAD];
+                Arrays.fill(guarded, (byte) CANARY);
+                System.arraycopy(write.blob(), 0, guarded, PAD, write.blob().length);
+                long base = owner.blob(guarded, 1);
+                bits = base + PAD;
+                init.getMethod("run", long.class, long.class).invoke(null, cell, bits);
+                active.add(new Blob(base, guarded, write.at()));
+            }
+            for (int i = 0; i < write.width(); ++i) {
+                int shift = 8 * (LE ? i : write.width()-1-i);
+                expected[write.at()+i] = (byte) (bits >>> shift);
+            }
+            // Verify every table byte and every intervening canary after every write.
+            for (int i = 0; i < expected.length; ++i)
+                if (NativeMemory.load(storage+i, 1) != Byte.toUnsignedInt(expected[i]))
+                    throw new AssertionError(write.name() + " touched unexpected byte " + i);
+            // Read every escaped pointer after its initializer returned, and after
+            // every later initializer, through the actual stored global value.
+            for (Blob blob : active) {
+                long pointer = NativeMemory.load(storage+blob.field(), 8);
+                if (pointer != blob.base()+PAD)
+                    throw new AssertionError("Static data pointer did not survive its initializer");
+                for (int i = 0; i < blob.guarded().length; ++i)
+                    if (NativeMemory.load(pointer-PAD+i, 1) != Byte.toUnsignedInt(blob.guarded()[i]))
+                        throw new AssertionError("Changed static payload or guard byte " + i);
+            }
+            if (NativeMemory.load(cell, 8) != target)
+                throw new AssertionError("Initializer overwrote its relocation cell");
+        }
     }
 
     public static void main(String[] args) throws Exception {
@@ -106,7 +130,7 @@ class HcrtLiteralStartup {
     static void report(Path manifest, int extra) throws Exception {
         var lines = Files.readAllLines(manifest);
         long blobs = lines.stream().filter(s -> s.contains(" @")).count();
-        int n = lines.size();
+        int n = (int)lines.stream().filter(s -> !s.equals(TASK)).count();
         System.out.printf("JVM HCRT initializers: %d/%d; %d scalar literal stores and %d persistent blob pointers matched source%n",
                 14+n+extra, 14+n+extra, n-blobs, blobs);
     }

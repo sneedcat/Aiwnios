@@ -1,6 +1,6 @@
 # Probe real HCRT startup statements on the JVM
 
-This developer test can run the first **614 ordered IET_MAIN records** from
+This developer test can run the first **3,169 ordered IET_MAIN records** from
 the x64 HCRT, with shorter modes for the earlier milestones. It is not
 a JVM boot of Aiwnios. Native Aiwnios performs the two
 self-hosted HolyC compilations; a separate JVM runs the resulting startup
@@ -237,6 +237,7 @@ This runner schedules a fixed runnable list on one CPU. It does not execute
 the full native `Src/Sched.HC` scheduling policy or implement native
 MakeContext, dynamic Spawn, sleep/wakeup, preemption, or pending Break.
 No guest pointers are used by the coordinator while the workers run.
+Without the optional table continuation this run stops before record 616.
 
 The JVM host uses the reusable `aiwnios.runtime.TaskDispatch` adapter for
 one cooperative entry call. It rejects an unregistered task before binding
@@ -250,3 +251,25 @@ Java process, then runs the new bytecode as the second task and checks that
 it sees the child task's Fs. It requires the Linux x64 shared compiler
 build from the [embedded compiler instructions](HOLYC_JVM.md). The compiler
 itself remains native. The ordinary `--second-task` run does not load it.
+
+## Font and compiler tables on the live boot task
+
+Append `--compiler-tables` to `--heap --tables --strings --task-init`. This
+runs records 616–3,169, then the optional `--second-task` scheduler check.
+Both fonts contribute 256 original U64 stores. The next 51 initializers
+populate 17 packed internal type descriptors, followed by 1,989 initializers
+for 221 opcode descriptors (including unaligned eight-byte HolyC Bools and
+name pointers). The last two records initialize the lexer zero and the
+document-type source mask.
+
+The manifest marks the TaskInit boundary in a single guarded image shared
+by all table writes. The post-task continuation executes while Adam's
+original Fs, heaps, task pointer and static data still live. The source
+declarations independently verify every destination byte and every escaped
+string pointer. The emitted thunks execute the original operations, including
+signed negation and bit shifts, rather than copying the manifest into memory.
+
+On x64 with JDK 27 the 3,169-record run also matches the native second-task
+result. It stops before the original short call to `CmpLoadDefines()` in
+record 3,170. That call must install real definitions in Adam's live hash
+table using `DefineLstLoad`; it is not another static table write.

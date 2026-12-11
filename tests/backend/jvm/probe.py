@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a native x64 HCRT, identify its actual first IET_MAIN records, and run their AIR on Java."""
 import argparse
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 import os
 from pathlib import Path
@@ -70,10 +70,12 @@ def inventory(file, limit=len(PREFIX)+4):
     if len(mains) < limit:
         raise ValueError("not a full HCRT startup image")
     boundaries = sorted(set(mains) | {v for v, _ in exports} | {end_code})
+    relocs.sort()
+    sites = [r[0] for r in relocs]
     first = []
     for entry in mains[:limit]:
         end = boundaries[bisect_right(boundaries, entry)]
-        first.append((entry, sorted((n, o, k) for site,n,o,k in relocs if entry <= site < end)))
+        first.append((entry, sorted((n, o, k) for _,n,o,k in relocs[bisect_left(sites, entry):bisect_left(sites, end)])))
     return counts, len(exports), len({n for _,n,_,_ in relocs}), len(relocs), first
 
 def validate(data):
@@ -202,7 +204,7 @@ def bootstrap(binary, root, env):
     return log
 
 def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, task_init=False,
-        second_task=False, live=None):
+        second_task=False, live=None, compiler_tables=False):
     binary = binary.resolve(strict=True)
     env = {k:v for k,v in os.environ.items() if not k.startswith("AIWN_")}
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", AIWN_BLOCK_BACKEND="1",
@@ -215,9 +217,11 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
             (root/name).symlink_to(ROOT/name)
         wanted_tables = table_literals(strings) if tables else []
         task_records = 2 if strings else 0
-        if len(wanted_tables)+len(PREFIX)+4+task_records > 1024:
+        from boot_tables import literals as compiler_data
+        after_task = compiler_data(source, ARRAY, array_literals) if compiler_tables else []
+        if len(wanted_tables)+len(after_task)+len(PREFIX)+4+task_records+int(task_init) > 32768:
             raise ValueError("startup tables exceed the bounded capture request")
-        baseline_limit = len(PREFIX)+4+len(wanted_tables)+task_records+int(task_init)
+        baseline_limit = len(PREFIX)+4+len(wanted_tables)+task_records+int(task_init)+len(after_task)
         bootstrap(binary, root, env)
         initial = inventory(root/"HCRT2.BIN", baseline_limit)
         validate(initial)
@@ -227,7 +231,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
         n_extra = 3 if heap_source or capture_only else int(managed)
         entries = initial[-1][:len(PREFIX) + n_extra + len(wanted_tables) + task_records]
         # Request the first unhandled record too, solely for a controlled diagnosis.
-        capture = initial[-1][:-1] if task_init else initial[-1] if strings else entries
+        capture = initial[-1] if compiler_tables else initial[-1][:-1] if task_init else initial[-1] if strings else entries
         (out/"request.txt").write_text("".join(f"{entry:x}\n" for entry,_ in capture))
         env["AIWN_HCRT_JVM_PROBE_DIR"] = str(out)
         if task_init:
@@ -255,20 +259,22 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
             literals = {}
             blobs = {}
             rows = []
-            for (entry, refs),(name, offset, width, bits, size) in zip(entries[14:], wanted_tables):
-                # Coarse native ranges can include later private (non-exported)
-                # code; live AIR capture must have just the expected reference.
-                if (name, offset, 11) not in refs:
-                    raise ValueError(f"no matching native array relocation at {entry:#x} ({name}+{offset})")
-                expected.append(f"{entry:x} {name} {offset}")
-                if isinstance(bits, bytes):
-                    blobs[f"{entry:x}"] = bits.hex()
-                    oracle = "@"+bits.hex()
-                else:
-                    literals[f"{entry:x}"] = (width, bits)
-                    oracle = f"{bits:x}"
-                rows.append(f"HcrtInit{entry:x} {name} {offset} {width} {oracle} {size}\n")
-            manifest.write_text("".join(rows))
+            def append_tables(records, specs):
+                for (entry, refs),(name, offset, width, bits, size) in zip(records, specs, strict=True):
+                    # Coarse native ranges can include later private (non-exported)
+                    # code; live AIR capture must have just the expected reference.
+                    if (name, offset, 11) not in refs:
+                        raise ValueError(f"no matching native array relocation at {entry:#x} ({name}+{offset})")
+                    expected.append(f"{entry:x} {name} {offset}")
+                    if isinstance(bits, bytes):
+                        blobs[f"{entry:x}"] = bits.hex()
+                        oracle = "@"+bits.hex()
+                    else:
+                        literals[f"{entry:x}"] = (width, bits)
+                        oracle = f"{bits:x}"
+                    rows.append(f"HcrtInit{entry:x} {name} {offset} {width} {oracle} {size}\n")
+
+            append_tables(entries[14:14+len(wanted_tables)], wanted_tables)
             args.append(str(manifest))
             count = len(entries)
             next_entry, refs = initial[-1][count]
@@ -304,9 +310,18 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                         if len(native_task) != 2 or len(set(native_task)) != 2:
                             raise ValueError(f"Native scheduler oracle failed:\n{reference.stdout[-3000:]}")
                     count += 1
+                    if compiler_tables:
+                        rows.append("#task-init\n")
+                        append_tables(initial[-1][count:count+len(after_task)], after_task)
+                        count += len(after_task)
                     next_entry, refs = initial[-1][count]
             elif ("sys_pos_pows_lets", 0, 11) not in refs:
                 raise ValueError(f"unexpected next startup record {count+1}: {refs!r}")
+            manifest.write_text("".join(rows))
+            if compiler_tables:
+                boundary = re.findall(rf"^hcrt-jvm: unresolved-startup-call {next_entry:x} (\w+)$", log, re.M)
+                if boundary != ["CmpLoadDefines"]:
+                    raise ValueError(f"Unknown boundary after compiler tables: {count+1}, {boundary}")
             blob_rows = re.findall(r"^hcrt-jvm: static-data ([0-9a-f]+) ([0-9a-f]+)$", log, re.M)
             if len(blob_rows) != len(blobs) or dict(blob_rows) != blobs:
                 raise ValueError(f"AIR static bytes disagree with the original HolyC source: {blob_rows!r}")
@@ -380,7 +395,9 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                     raise ValueError("No proof of a live-compiled child entry")
             else:
                 subprocess.run([java, "-Xverify:all", "-cp", out, main, *args], check=True, timeout=45)
-        if task_init:
+        if compiler_tables:
+            print(f"Stopped before record {count+1} ({next_entry:#x}): {boundary[0]}() must install definitions in Adam's existing hash table.")
+        elif task_init:
             mode = "native compiler only in the opt-in child test" if live else "no native fallback"
             print(f"Stopped before record {count+1} ({next_entry:#x}): relocations {refs!r}; {mode}.")
         elif strings:
@@ -412,10 +429,13 @@ if __name__ == "__main__":
     parser.add_argument("--tables", action="store_true", help="extend the ordered heap run through compiled date/charset tables")
     parser.add_argument("--strings", action="store_true", help="bind the real static data and continue through the later scalar tables")
     parser.add_argument("--task-init", action="store_true", help="run the actual TaskInit boot record")
+    parser.add_argument("--compiler-tables", action="store_true", help="continue on the same live task through both fonts and the compiler metadata tables")
     parser.add_argument("--second-task", action="store_true", help="schedule a second real HolyC task after the boot TaskInit")
     parser.add_argument("--live-compiler", type=Path, nargs=2, metavar=("LIB", "BOOT"),
                         help="also compile a child entry with the opt-in native compiler inside this JVM process")
     args=parser.parse_args()
+    if args.compiler_tables and not args.task_init:
+        parser.error("--compiler-tables needs --task-init")
     if args.live_compiler and not args.second_task:
         parser.error("--live-compiler needs --second-task")
     if args.second_task and not args.task_init:
@@ -433,6 +453,6 @@ if __name__ == "__main__":
         else:
             heap_source = args.heap_source.resolve(strict=True) if args.heap_source else None
             run(args.run,args.jdk,args.managed,args.air_runtime.resolve(strict=True),
-                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler)
+                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler,args.compiler_tables)
     except (OSError,ValueError,struct.error,subprocess.SubprocessError) as e:
         raise SystemExit(str(e))

@@ -61,11 +61,17 @@ static void hcrt_jvm_emit_task_record(const char *path, unsigned long long rip,
   free(code.bytes);
 }
 
+
+static int hcrt_rip_compare(const void *a, const void *b) {
+  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+  return (x > y) - (x < y);
+}
+
 static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
                            const AirLower *al) {
   static _Thread_local int checked;
   static _Thread_local const char *path;
-  static _Thread_local uint64_t offsets[1024];
+  static _Thread_local uint64_t offsets[32768];
   static _Thread_local unsigned count;
   if (!info->is_aot || cc->backend_user_data4) return;
   if (!checked) {
@@ -80,13 +86,13 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
       while (count < sizeof offsets / sizeof offsets[0] && fscanf(in, "%llx", &rip) == 1)
         offsets[count++] = rip;
       fclose(in);
+      qsort(offsets, count, sizeof *offsets, hcrt_rip_compare);
     }
   }
   if (!count) return;
   unsigned long long rip = (uint64_t)cc->backend_user_data3;
-  unsigned idx = 0;
-  while (idx < count && offsets[idx] != rip) ++idx;
-  if (idx == count) return;
+  uint64_t key = rip;
+  if (!bsearch(&key, offsets, count, sizeof *offsets, hcrt_rip_compare)) return;
 
   // Closed patterns for the isolated startup test. No arbitrary calls,
   // native Aiwnios process addresses or changing ordinary compilation.
@@ -100,7 +106,16 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
   unsigned long long literal_bits = 0;
   const DataItem *blob = NULL;
   const char *want0 = NULL, *want1 = NULL;
-  if (f->nv == 9) {
+  if (f->nv == 2 && f->ncalls == 1 && f->calls[0].is_short && !f->calls[0].nargs &&
+      v[0].op == AIR_SHORT_ADDR && v[1].op == AIR_CALL && !v[1].aux &&
+      (unsigned)v[0].aux < (unsigned)al->ndata) {
+    const DataItem *d = al->data + v[0].aux;
+    if (d->kind == DK_SHORT && d->misc)
+      fprintf(stderr, "hcrt-jvm: unresolved-startup-call %llx %s\n", rip, CL_RelocName(d->misc));
+    return;
+  }
+  enum { MAX_VALUES = 64 };
+  if (f->nv == 9 && f->ncalls) {
     // SetGs(&cpu_structs[0]): raw AIR has a long-carrier indirect call.
     if (f->ncalls != 1 || f->ncall_args != 1 || f->call_args[0].val != 7 ||
         f->call_args[0].is_f64 || f->calls[0].is_short || f->calls[0].is_vararg ||
@@ -113,7 +128,7 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
     indexes[1] = 2;
     argc = 2;
     want0 = "SetGs"; want1 = "cpu_structs";
-  } else if (f->nv == 8) {
+  } else if (f->nv == 8 && f->ncalls) {
     // aiwnios_boot_task=__CAlloc(sizeof CTask), with the default heap (0).
     // Only the two relocation cells may change. In particular do not replace
     // the real size, the AIR_CALL, or the store of its result.
@@ -156,8 +171,8 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
     argc = 2;
     want0 = "SetFs"; want1 = "adam_task";
   } else {
-    // One store of literal bits: optional floating-to-integer bitcast.
-    if ((f->nv != 4 && f->nv != 5 && f->nv != 6) || f->ncalls) return;
+    // One store containing a closed expression, possibly a pointer to a literal.
+    if (f->nv < 4 || f->nv > MAX_VALUES || f->ncalls) return;
     const AirValue *store = v + f->nv - 1;
     if (store->op != AIR_STORE || store->a != 1 || store->b != f->nv-2) return;
     if (f->nv == 4 && store->aux == 8 && v[2].op == AIR_DATA_ADDR && !v[2].imm &&
@@ -169,24 +184,34 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
       argc = 2;
     } else {
       literal_width = (unsigned)store->aux;
-      if (v[2].op != AIR_IMM ||
-          (literal_width != 1 && literal_width != 2 && literal_width != 4 && literal_width != 8) ||
-          (f->nv == 5 && (literal_width != 8 || v[3].op != AIR_BITCAST_F2I || v[3].a != 2))) return;
-      literal_bits = (unsigned long long)v[2].imm;
-      // The FAT field-offset source leaves this constant addition in AIR.
-      // Evaluate only the expected diagnostic bits, never rewrite the ADD.
-      if (f->nv == 6) {
-        if (v[3].op != AIR_IMM || v[4].op != AIR_ADD ||
-            v[4].a != 2 || v[4].b != 3 || v[4].type != AIR_I64) return;
-        literal_bits += (unsigned long long)v[3].imm;
+      if (literal_width != 1 && literal_width != 2 && literal_width != 4 && literal_width != 8) return;
+      // This computes diagnostic bits ONLY. The emitted body retains every
+      // operator, and the JVM store is checked against an independent source oracle.
+      uint64_t bits[MAX_VALUES];
+      for (unsigned i = 2; i < f->nv-1; ++i) {
+        const AirValue *t = v+i;
+        if (t->op == AIR_IMM) bits[i] = (uint64_t)t->imm;
+        else {
+          if (t->a < 2 || t->a >= i) return;
+          if (t->op == AIR_NEG && t->type == AIR_I64) bits[i] = 0-bits[t->a];
+          else if (t->op == AIR_BITCAST_F2I && t->type == AIR_I64) bits[i] = bits[t->a];
+          else {
+            if (t->b < 2 || t->b >= i || t->type != AIR_I64) return;
+            if (t->op == AIR_ADD) bits[i] = bits[t->a]+bits[t->b];
+            else if (t->op == AIR_OR) bits[i] = bits[t->a]|bits[t->b];
+            else if (t->op == AIR_SHL && bits[t->b] < 64) bits[i] = bits[t->a] << bits[t->b];
+            else return;
+          }
+        }
       }
+      literal_bits = bits[f->nv-2];
       if (literal_width < 8) literal_bits &= (1ULL << (literal_width*8)) - 1;
     }
   }
   if (v[1].op != AIR_LOAD || v[1].a || (v[1].aux != 8 && v[1].aux != 24)) return;
   const char *names[2];
   long long adds[2];
-  AirValue vals[9];
+  AirValue vals[MAX_VALUES];
   memcpy(vals, v, f->nv * sizeof *v);
   for (unsigned i = 0; i < argc; ++i) {
     unsigned id = indexes[i];
@@ -207,9 +232,9 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
     // original load, address expressions, calls and stores remain intact.
     vals[id] = (AirValue){.op=AIR_ARG, .type=AIR_I64, .imm=i, .line=v[id].line};
   }
-  if (blob && (adds[0] || (strcmp(names[0], "sys_pos_pows_lets") &&
-      strcmp(names[0], "sys_neg_pows_lets") && strcmp(names[0], "sys_pos_pows_lst") &&
-      strcmp(names[0], "sys_neg_pows_lst") && strcmp(names[0], "str2color_lst")))) return;
+  // The driver validates every symbol, addend and exact blob bytes against
+  // both the native patch stream and the original source declarations.
+  if (blob && adds[0] < 0) return;
   if (argc == 2 && !blob) {
     if (!want0 || !want1 || strcmp(names[0], want0) || strcmp(names[1], want1) || adds[0] || adds[1]) return;
   }

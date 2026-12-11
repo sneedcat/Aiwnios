@@ -19,6 +19,11 @@ public final class HcrtImageMain {
             throw new IllegalStateException("Boot image requires the captured startup entry list");
         System.setProperty("hcrt.compilerRecords",
                 new String(read("compiler-records"), StandardCharsets.UTF_8).strip());
+        try (var in = HcrtImageMain.class.getResourceAsStream("/boot/keyboard-record")) {
+            if (in != null) System.setProperty("hcrt.keyboardRecord",
+                    new String(in.readAllBytes(), StandardCharsets.UTF_8).strip());
+            else System.clearProperty("hcrt.keyboardRecord");
+        }
         Path manifest = Files.createTempFile("aiwnios-jvm-image-", ".txt");
         try {
             Files.write(manifest, read("tables.txt"));

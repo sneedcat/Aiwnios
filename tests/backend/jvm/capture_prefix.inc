@@ -147,20 +147,31 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
     }
     return;
   }
+  enum { MAX_VALUES = 64 };
   if (f->nv == 4 && f->ncalls == 1 && f->calls[0].nargs == 1 &&
-      !f->calls[0].is_short && !f->calls[0].is_vararg && f->ncall_args == 1 &&
+      !f->calls[0].is_short && !f->calls[0].is_vararg && !f->calls[0].has_vargc_val &&
+      !f->calls[0].vargc_imm && !f->calls[0].ret_f64 && !f->calls[0].arg_start &&
+      f->ncall_args == 1 && !f->call_args[0].is_f64 &&
       v[0].op == AIR_DATA_ADDR && !v[0].imm && (unsigned)v[0].aux < (unsigned)al->ndata &&
       v[1].op == AIR_LOAD && v[1].a == 0 && v[1].aux == 24 &&
       v[2].op == AIR_SHORT_ADDR && !v[2].imm && (unsigned)v[2].aux < (unsigned)al->ndata &&
       v[3].op == AIR_CALL && v[3].a == 1 && !v[3].aux && f->call_args[0].val == 2) {
     const DataItem *d = al->data + v[0].aux, *target = al->data + v[2].aux;
-    if (d->kind == DK_RELOC && d->misc && target->kind == DK_SHORT && target->misc &&
-        !strcmp(CL_RelocName(d->misc), "SetKBCallback"))
-      fprintf(stderr, "hcrt-jvm: unresolved-callback %llx SetKBCallback %s\n", rip, CL_RelocName(target->misc));
-    return;
-  }
-  enum { MAX_VALUES = 64 };
-  if (f->nv == 9 && f->ncalls) {
+    if (d->kind != DK_RELOC || !d->misc || target->kind != DK_SHORT || !target->misc ||
+        CL_RelocAddend(d->misc) || CL_MiscLo(target->misc)) return;
+    const char *service = CL_RelocName(d->misc), *guest = CL_RelocName(target->misc);
+    if (!strcmp(service, "SetKBCallback") && !strcmp(guest, "KBCb") &&
+        getenv("AIWN_HCRT_KEYBOARD_RECORD")) {
+      // Preserve the relocation load and original indirect call. Only the
+      // external service and symbolic guest address become managed handles.
+      indexes[1] = 2;
+      argc = 2;
+      want0 = "SetKBCallback"; want1 = "KBCb";
+    } else {
+      fprintf(stderr, "hcrt-jvm: unresolved-callback %llx %s %s\n", rip, service, guest);
+      return;
+    }
+  } else if (f->nv == 9 && f->ncalls) {
     // SetGs(&cpu_structs[0]): raw AIR has a long-carrier indirect call.
     if (f->ncalls != 1 || f->ncall_args != 1 || f->call_args[0].val != 7 ||
         f->call_args[0].is_f64 || f->calls[0].is_short || f->calls[0].is_vararg ||
@@ -260,7 +271,8 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
   memcpy(vals, v, f->nv * sizeof *v);
   for (unsigned i = 0; i < argc; ++i) {
     unsigned id = indexes[i];
-    if (v[id].op != AIR_DATA_ADDR || v[id].imm || v[id].aux < 0 ||
+    AirOp addr = want1 && !strcmp(want1, "KBCb") && i == 1 ? AIR_SHORT_ADDR : AIR_DATA_ADDR;
+    if (v[id].op != addr || v[id].imm || v[id].aux < 0 ||
         v[id].aux >= al->ndata) return;
     const DataItem *d = al->data + v[id].aux;
     if (blob && i == 1) {
@@ -268,10 +280,11 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
       names[i] = NULL;
       adds[i] = 0;
     } else {
-      if (d->kind != DK_RELOC || !d->misc) return;
+      int callback = want1 && !strcmp(want1, "KBCb") && i == 1;
+      if (d->kind != (callback ? DK_SHORT : DK_RELOC) || !d->misc) return;
       names[i] = CL_RelocName(d->misc);
       if (!names[i] || !*names[i]) return;
-      adds[i] = (long long)CL_RelocAddend(d->misc);
+      adds[i] = (long long)(callback ? CL_MiscLo(d->misc) : CL_RelocAddend(d->misc));
     }
     // Only the relocation cell changes to a Java-owned argument. The
     // original load, address expressions, calls and stores remain intact.

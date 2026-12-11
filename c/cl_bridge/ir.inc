@@ -121,6 +121,137 @@ void CL_GetFuncInfo(CCmpCtrl *cc, CLFuncInfo *out) {
   }
 }
 
+// An incoming argument's virtual slot is defined by the backend's ABI ARG,
+// never by an IR guess at a machine register. The proven mask is per-compile;
+// no frame offsets or declaration tags are rewritten by this check.
+static int value_arg_width(int raw) {
+  switch (raw) {
+  case RT_I8i: case RT_U8i: return 1;
+  case RT_I16i: case RT_U16i: return 2;
+  case RT_I32i: case RT_U32i: return 4;
+  default: return 8;
+  }
+}
+
+uint64_t CL_PrepareValueArgs(CCmpCtrl *cc, const CLFuncInfo *info) {
+  static _Thread_local int enabled, trace;
+  if (!enabled) {
+    const char *v = getenv("AIWN_CIR_VALUE_ARGS");
+    enabled = v && !strcmp(v, "1") ? 1 : -1;
+    trace = getenv("AIWN_CIR_VALUE_ARGS_TRACE") != NULL;
+  }
+  if (enabled < 0 || info->is_vargs || info->param_count <= 0 ||
+      info->param_count > CIR_VALUE_ARG_LIMIT ||
+      !CL_BackendOwnsOptimizations(info->is_aot))
+    return 0;
+
+  CIRArray *a = cc->code_ctrl->ir;
+  if (!a || a->n_order > 4096) return 0;
+  struct ArgHome {
+    int64_t end;
+    int32_t raw, tag;
+    int has_frame;
+    const CIRNode *prologue_dest;
+  } home[CIR_VALUE_ARG_LIMIT] = {{0}};
+  const int count = (int)info->param_count;
+  int i = 0;
+  if (cc->cur_fun) {
+    // During C bootstrap a definition is transiently HTF_EXTERN for self-relocs.
+    if ((cc->cur_fun->base.flags & (CLSF_VARGS | CLSF_FUNPTR | CLSF_CIMPORT |
+                                    CLSF_CIMPORT_NAKED)) ||
+        (cc->cur_fun->base.base.type & HTF_IMPORT))
+      return 0;
+    for (CMemberLst *m = cc->cur_fun->base.members_lst; m && i < count;
+         m = m->next, ++i) {
+      home[i] = (struct ArgHome){
+          .end = m->off, .raw = m->member_class->raw_type,
+          .tag = (int32_t)m->opt_idx, .has_frame = m->reg == REG_NONE
+      };
+    }
+  } else {
+    CIRNode *prev = NULL;
+    for (int e = 1; e < a->n_order && i < count; ++e) {
+      if (!a->order[e]) continue;
+      CIRNode *n = CIR_AT(a, a->order[e]);
+      if (n->op == __IC_ARG) {
+        if (!prev || n->integer != i) return 0;
+        home[i++] = (struct ArgHome){
+            .end = prev->integer, .raw = prev->raw, .tag = prev->local_id,
+            .has_frame = prev->op == IC_BASE_PTR, .prologue_dest = prev
+        };
+      }
+      prev = n;
+    }
+  }
+  if (i != count) return 0;
+
+  uint64_t ok = 0;
+  for (i = 0; i < count; ++i) {
+    const struct ArgHome *h = &home[i];
+    if (!h->has_frame) continue;
+    if (h->end < -4096 || h->end > 4096) return 0;
+    const int decl_raw = -(int64_t)h->tag & 15;
+    if (h->raw >= RT_I64i && h->raw <= RT_PTR &&
+        decl_raw >= RT_I64i && decl_raw <= RT_PTR &&
+        CIR_ValueArgIndex(h->tag) == i &&
+        (h->prologue_dest || h->raw == decl_raw))
+      ok |= UINT64_C(1) << i;
+  }
+  if (!ok) return 0;
+  // The C bootstrap holds its prologue homes in the member list rather
+  // than the CIR, so also check those accesses, even for an unused arg.
+  for (i = 0; cc->cur_fun && i < count; ++i) {
+    if (!home[i].has_frame) continue;
+    for (uint64_t r = ok & ~(UINT64_C(1) << i); r; r &= r - 1) {
+      int id = __builtin_ctzll(r);
+      if (home[i].end - value_arg_width(home[i].raw) < home[id].end &&
+          home[id].end - 8 < home[i].end)
+        ok &= ~(UINT64_C(1) << id);
+    }
+  }
+
+  for (int e = 1; ok && e < a->n_order; ++e) {
+    if (!a->order[e]) continue;
+    const CIRNode *n = CIR_AT(a, a->order[e]);
+    // No implicit frame observers: skip asm/pins, all address-of (including
+    // stack/parameter escapes), alternate views, fences and subroutines.
+    if (n->op == IC_RAW_BYTES || n->op == IC_IREG || n->op == IC_FREG ||
+        n->op == IC_ADDR_OF || n->op == IC_TYPECAST || n->op == IC_LOCK ||
+        n->op == IC_STORE || n->op == IC_SUB_CALL || n->op == IC_SUB_RET ||
+        n->op == IC_SUB_PROLOG || n->op == IC_GET_VARGS_PTR ||
+        (n->op >= IC_BT && n->op <= IC_LBTR) || (n->flags & ICF_LOCK_EXPR))
+      return 0;
+    if (n->op != IC_BASE_PTR) continue;
+    const int64_t end = n->integer;
+    if (end < -4096 || end > 4096) return 0;
+    const int width = value_arg_width(n->raw);
+    const int source = CIR_ValueArgIndex(n->local_id);
+    for (uint64_t r = ok; r; r &= r - 1) {
+      const int id = __builtin_ctzll(r);
+      const struct ArgHome *h = &home[id];
+      if (n->local_id == h->tag) {
+        // The self-hosted prologue's old storage/ABI raw is retained.
+        // All ordinary uses must match the declared source raw exactly.
+        if (end == h->end &&
+            (n == h->prologue_dest || n->raw == (-(int64_t)h->tag & 15)))
+          continue;
+      } else if (source != id &&
+                 (end - width >= h->end || h->end - 8 >= end)) {
+        continue;
+      }
+      // Either a different view overlaps the home, or this declaration
+      // name arrived with a different extent/type. Keep the original home.
+      ok &= ~(UINT64_C(1) << id);
+    }
+  }
+  if (trace && ok) {
+    const char *name = cc->cur_fun ? CL_CurFuncName(cc) : CL_AotFunName(cc);
+    fprintf(stderr, "value-cir: %s %016llx\n", name && *name ? name : "<jit>",
+            (unsigned long long)ok);
+  }
+  return ok;
+}
+
 static CMemberLst *MemberAt(CCmpCtrl *cc, int64_t i) {
   CMemberLst *m = cc->cur_fun->base.members_lst;
   while (m && i-- > 0)

@@ -806,7 +806,9 @@ public class CMemberLst
   U32	use_cnt;
   U16	flags;
   I8	reg;
-  U8    cir_local_id; //1..127 declaration ordinal for eligible private scalars
+#define CIR_VALUE_ARG_BIAS 129
+#define CIR_VALUE_ARG_LIMIT 64
+  U8    cir_local_id; //1..127 local, 129..192 incoming argument declaration
   I64	offset,size;
   CArrayDim dim;
   U8	*static_data;

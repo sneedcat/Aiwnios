@@ -23,6 +23,9 @@ typedef struct CHashFun CHashFun;
 
 #include "cl_bridge_generated.h"
 
+// Shared argument-home proof, used only by the value-aware lowerers.
+uint64_t CL_PrepareValueArgs(CCmpCtrl *cc, const CLFuncInfo *info);
+
 // WASM forward calls use linear-memory slots filled with table indices, not
 // native short-ref sites whose m->addr was preset to a label.
 void CL_FinalizeShortReloc(struct CCodeMisc *m, void *exec_slot);

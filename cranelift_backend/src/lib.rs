@@ -216,6 +216,7 @@ unsafe extern "C" {
         out: *mut CLBuiltinInfo,
     ) -> i32;
     fn CL_GetFuncInfo(cc: *mut CCmpCtrl, out: *mut FuncInfo);
+    fn CL_PrepareValueArgs(cc: *mut CCmpCtrl, info: *const FuncInfo) -> u64;
     fn CL_FunMemberCount(cc: *mut CCmpCtrl) -> i64;
     fn CL_FunMemberSlot(cc: *mut CCmpCtrl, i: i64, out: *mut i64) -> i32;
     fn CL_FunMemberRaw(cc: *mut CCmpCtrl, i: i64) -> i32;
@@ -2024,6 +2025,23 @@ fn rpn_arity(ty: i32, len: i64) -> (usize, usize) {
     }
 }
 
+// Match CIR_VALUE_ARG_BIAS/LIMIT in c/cir.h. Argument identities are
+// disjoint from ordinary private locals (1..127) and pinned registers.
+const VALUE_ARG_BIAS: i64 = 129;
+const VALUE_ARG_LIMIT: i64 = 64;
+
+fn value_arg_key(i: i64) -> i64 {
+    i64::MIN + VALUE_ARG_BIAS + i
+}
+
+fn uses_value_arg(mask: u64, i: i64) -> bool {
+    (0..VALUE_ARG_LIMIT).contains(&i) && mask & (1u64 << i) != 0
+}
+
+fn cir_value_arg_index(tag: i32) -> i64 {
+    (-(i64::from(tag)) >> 4) - VALUE_ARG_BIAS
+}
+
 unsafe fn compile_impl(
     cc: *mut CCmpCtrl,
     res_sz: *mut i64,
@@ -2048,6 +2066,7 @@ unsafe fn compile_impl(
         return Err("IR view empty".into());
     }
     let flat = Ir::from_arr(&flat_arr);
+    let value_args = CL_PrepareValueArgs(cc, &info);
     // statement/expression compiles have no `cur_fun` and no AOT
     // function name.  Give their debug lines a stable `__stmt_<line>` label;
     // this is display-only and never enters the inliner or the generated code.
@@ -2443,6 +2462,12 @@ unsafe fn compile_impl(
             b.def_var(v, zero);
             be.ireg_vars.insert(id, v);
         }
+        for i in 0..info.param_count {
+            if uses_value_arg(value_args, i) {
+                let v = b.declare_var(types::I64);
+                be.ireg_vars.insert(value_arg_key(i), v);
+            }
+        }
         for id in ids_f {
             let v = b.declare_var(types::I64);
             b.def_var(v, zero);
@@ -2457,6 +2482,9 @@ unsafe fn compile_impl(
             let kind = CL_FunMemberSlot(cc, i, &mut off);
             let raw = CL_FunMemberRaw(cc, i);
             let dest = match kind {
+                0 if uses_value_arg(value_args, i) => {
+                    Val::reg(be.ireg_vars[&value_arg_key(i)], raw, 0)
+                }
                 0 => Val::lvalue(be.frame_addr(&mut b, off), raw, 0),
                 1 => be.ireg_lvalue(&mut b, off, raw, 0),
                 2 => be.freg_lvalue(&mut b, off, raw, 0),
@@ -2516,6 +2544,9 @@ unsafe fn compile_impl(
             let dt = dn.op;
             let raw = dn.raw;
             let dest = match dt {
+                IC_BASE_PTR if uses_value_arg(value_args, i) => {
+                    Val::reg(be.ireg_vars[&value_arg_key(i)], raw, 0)
+                }
                 IC_BASE_PTR => Val::lvalue(be.frame_addr(&mut b, dn.integer as i64), raw, 0),
                 IC_IREG => be.ireg_lvalue(&mut b, dn.integer as i64, raw, 0),
                 IC_FREG => be.freg_lvalue(&mut b, dn.integer as i64, raw, 0),
@@ -2877,9 +2908,14 @@ unsafe fn compile_impl(
                 stack.push(Val::reg(be.ireg_vars[&key], nd.raw, node));
             }
             IC_BASE_PTR => {
-                let off = nd.integer as i64;
-                let addr = be.frame_addr(&mut b, off);
-                stack.push(Val::frame_lvalue(addr, nd.raw, node, off));
+                let arg = cir_value_arg_index(nd.length);
+                if uses_value_arg(value_args, arg) {
+                    stack.push(Val::reg(be.ireg_vars[&value_arg_key(arg)], nd.raw, node));
+                } else {
+                    let off = nd.integer as i64;
+                    let addr = be.frame_addr(&mut b, off);
+                    stack.push(Val::frame_lvalue(addr, nd.raw, node, off));
+                }
             }
             IC_IREG => {
                 stack.push(be.ireg_lvalue(&mut b, nd.integer as i64, nd.raw, node));
@@ -5149,6 +5185,8 @@ mod tests {
                 unsafe { *out = s.info };
             });
         }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_PrepareValueArgs(_cc: *mut CCmpCtrl, _info: *const FuncInfo) -> u64 { 0 }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_FunMemberCount(_cc: *mut CCmpCtrl) -> i64 { 0 }
         #[unsafe(no_mangle)]

@@ -18,6 +18,22 @@
 #define CIR_CHUNK_SZ   (1u << CIR_CHUNK_BITS)
 #define CIR_CHUNK_MASK (CIR_CHUNK_SZ - 1u)
 
+// The private-scalar tag namespace is 1..127. Incoming arguments use
+// declaration IDs 129..192 and retain the original FRAME displacement.
+#define CIR_VALUE_ARG_BIAS 129
+#define CIR_VALUE_ARG_LIMIT 64
+
+static inline int CIR_ValueArgIndex(int32_t tag) {
+  if (tag > -(CIR_VALUE_ARG_BIAS * 16) ||
+      tag <= -((CIR_VALUE_ARG_BIAS + CIR_VALUE_ARG_LIMIT) * 16))
+    return -1;
+  return ((-tag) >> 4) - CIR_VALUE_ARG_BIAS;
+}
+
+static inline int CIR_UsesValueArg(uint64_t mask, unsigned i) {
+  return i < CIR_VALUE_ARG_LIMIT && (mask & (UINT64_C(1) << i));
+}
+
 struct CCmpCtrl;
 struct CCodeCtrl;
 typedef struct CIRNode CIRNode;

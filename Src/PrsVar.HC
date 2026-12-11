@@ -582,6 +582,13 @@ pvl_restart3:
          (tmpm->member_class->ptr_stars_cnt ||
           (tmpm->member_class->size==8 && RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64)))
         tmpm->cir_local_id=tmpc->member_cnt;
+      if(mode.u8[1]==PRS1B_FUN_ARG && !(mode&PRSF_UNION) &&
+         tmpc->member_cnt<=CIR_VALUE_ARG_LIMIT && cc->token!='=' &&
+         tmpm->reg!=REG_NONE && !(0<=tmpm->reg<REG_NONE) &&
+         !tmpm->dim.next && !tmpm->fun_ptr && !Bt(&cc->opts,OPTf_NO_REG_VAR) &&
+         (tmpm->member_class->ptr_stars_cnt ||
+          (tmpm->member_class->size==8 && RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64)))
+        tmpm->cir_local_id=CIR_VALUE_ARG_BIAS+tmpc->member_cnt-1;
       if (mode.u8[1]==PRS1B_STATIC_LOCAL_VAR) {
 	// The statics census happens at declaration time so the IR emitter can
 	// bake the member's slot offset into its ADD immediate.  Walk the

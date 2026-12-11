@@ -1155,11 +1155,15 @@ static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
     for (CMemberLst *m = cctrl->cur_fun->base.members_lst; m; m = m->next) {
       ++ordinal;
       int raw = m->member_class->ptr_star_cnt ? RT_PTR : m->member_class->raw_type;
-      m->opt_idx = ordinal > cctrl->cur_fun->argc && ordinal <= 127 &&
-          (m->reg == REG_MAYBE || m->reg == REG_ALLOC) && !m->dim.next &&
-          !m->fun_ptr && !(m->flags & MLF_STATIC) && raw >= RT_I64i && raw <= RT_PTR &&
+      int id = ordinal > cctrl->cur_fun->argc && ordinal <= 127 ? ordinal : 0;
+      if (ordinal <= cctrl->cur_fun->argc && ordinal <= CIR_VALUE_ARG_LIMIT &&
+          !(m->flags & MLF_DFT_AVAILABLE))
+        id = CIR_VALUE_ARG_BIAS + ordinal - 1;
+      m->opt_idx = id && (m->reg == REG_MAYBE || m->reg == REG_ALLOC) &&
+          !m->dim.next && !m->fun_ptr && !(m->flags & MLF_STATIC) &&
+          raw >= RT_I64i && raw <= RT_PTR &&
           (raw == RT_PTR || (!m->member_class->members_lst && m->member_class->sz == 8)) ?
-          -((ordinal << 4) | raw) : 0;
+          -((id << 4) | raw) : 0;
       if (m->reg == REG_MAYBE || m->reg == REG_ALLOC || (m->flags & MLF_STATIC))
         m->reg = REG_NONE;
       has_explicit_register |= m->reg != REG_NONE;

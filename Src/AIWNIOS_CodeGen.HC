@@ -374,6 +374,19 @@ U0 AiwniosPrologue(CCmpCtrl *cc,I64 fun_size,CMemberLst *mlst,I64 argc) {
       dest=CirNew(cc); dest->type=HC_C_BASE_PTR; dest->ic_data=mlst->offset;
       dest->ic_class=cmp.internal_types[mlst->member_class->raw_type-RT_I0];
       dest->raw=mlst->member_class->raw_type;
+      // Preserve eligibility only for the ordinary fixed-argument ABI.
+      // The C bridge cross-checks these prologue declarations against uses.
+      if(mlst->cir_local_id==CIR_VALUE_ARG_BIAS+idx &&
+         !(mlst->flags&(MLF_DFT_AVAILABLE|MLF_LASTCLASS|MLF_STR_DFT_AVAILABLE|MLF_DOT_DOT_DOT|MLF_FUN)) &&
+         !(cc->htc.fun->flags&((1<<Ff_INTERRUPT)|(1<<Ff_HASERRCODE)|(1<<Ff_ARGPOP)|
+                            (1<<Ff_NOARGPOP)|(1<<Ff_INTERNAL)|(1<<Ff__EXTERN)|(1<<Ff_DOT_DOT_DOT)))) {
+        I64 ar=OptClassFwd(mlst->member_class)->raw_type;
+        if(mlst->member_class->ptr_stars_cnt) ar=RT_PTR;
+        // A scalar union wrapper can use RT_PTR in the old prologue.
+        // Keep that ABI/storage raw intact; the tag records the source view.
+        if(RT_I64<=ar<=RT_PTR && RT_I64<=dest->raw<=RT_PTR)
+          dest->local_id=-((mlst->cir_local_id<<4)|ar);
+      }
     } else {
       I64 rid=mlst->reg;
       if(rid==15) rid=-1001;

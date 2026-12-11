@@ -712,6 +712,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 #define FLAT_AT(i) CL_IrNode(ir, (uint32_t)(i))
 #define FLAT_PREV(i) CL_IrNode(ir, CL_IrPrevExec(ir, (uint32_t)(i)))
   int n = ir->n_order;
+  uint64_t value_args = CL_PrepareValueArgs(cc, info);
   al->is_aot = info->is_aot != 0;
   al->strings_on_heap = info->strings_on_heap != 0;
   al->f.is_aot = al->is_aot;
@@ -974,7 +975,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       unsigned av = air_emit(al, AIR_ARG, isf ? AIR_F64 : AIR_I64, 0, 0, 0, 0, i);
       AirVal dest;
       if (kind == 0) {
-        dest = av_frame(-off, raw, 0);
+        dest = CIR_UsesValueArg(value_args, i)
+                   ? av_var(air_reg_var(al, 0, INT64_MIN + CIR_VALUE_ARG_BIAS + i), raw, 0)
+                   : av_frame(-off, raw, 0);
       } else if (kind == 1) {
         int pslot = -1;
         for (int p = 0; p < al->f.npins; p++)
@@ -1009,7 +1012,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       unsigned av = air_emit(al, AIR_ARG, isf ? AIR_F64 : AIR_I64, 0, 0, 0, 0, i);
       AirVal dest;
       if (dn->op == IC_BASE_PTR) {
-        dest = av_frame(-(int64_t)dn->integer, raw, 0);
+        dest = CIR_UsesValueArg(value_args, i)
+                   ? av_var(air_reg_var(al, 0, INT64_MIN + CIR_VALUE_ARG_BIAS + i), raw, 0)
+                   : av_frame(-(int64_t)dn->integer, raw, 0);
       } else if (dn->op == IC_IREG) {
         int64_t id = (int64_t)dn->integer;
         int target = -1, pslot = -1;
@@ -1197,7 +1202,11 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     }
 
     case IC_BASE_PTR: {
-      if ((nd->length & ~127) == 0x544c0000) {
+      int arg = value_args ? CIR_ValueArgIndex(nd->length) : -1;
+      if (CIR_UsesValueArg(value_args, (unsigned)arg)) {
+        unsigned v = air_reg_var(al, 0, INT64_MIN + CIR_VALUE_ARG_BIAS + arg);
+        stack[sp++] = av_var(v, nd->raw, (uint32_t)r);
+      } else if ((nd->length & ~127) == 0x544c0000) {
         unsigned v=air_reg_var(al,0,INT64_MIN + (nd->length & 127));
         stack[sp++] = av_var(v,nd->raw,(uint32_t)r);
       } else stack[sp++] = av_frame(-(int64_t)nd->integer, nd->raw, (uint32_t)r);

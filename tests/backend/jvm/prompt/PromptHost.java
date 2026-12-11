@@ -122,6 +122,11 @@ public final class PromptHost {
                 requireArgs(args,1);
                 yield String.format(Locale.ROOT,spec,Double.longBitsToDouble(args[0]));
             }
+            case "%8.6fs ansf=%15.7g\n" -> {
+                requireArgs(args,2);
+                yield String.format(Locale.ROOT,spec,Double.longBitsToDouble(args[0]),
+                    Double.longBitsToDouble(args[1]));
+            }
             case "%8.6fs ans=0x%08X=%d\n" -> {
                 requireArgs(args,3);
                 yield String.format(Locale.ROOT,spec,Double.longBitsToDouble(args[0]),args[1],args[2]);
@@ -299,9 +304,19 @@ public final class PromptHost {
             throw new IllegalArgumentException("Invalid prompt CIR context");
         long id=NEXT.getAndIncrement();
         String symbol="PromptEntry"+id;
+        var result=AirWordClass.Type.I64;
+        long returnOpcode=(long)s.control.invokeExact(3L);
+        Boolean floating=null;
+        for(long i=1;i<=count;i++) if((long)s.node.invokeExact(cc,i,0L)==returnOpcode) {
+            boolean wantFloat=(long)s.detail.invokeExact(cc,i,8L)!=0;
+            if(floating!=null && floating!=wantFloat)
+                throw new SourceFailure("Prompt return paths disagree on their result type");
+            floating=wantFloat;
+        }
+        if(Boolean.TRUE.equals(floating)) result=AirWordClass.Type.F64;
         AirWordClass.Function body;
         try {
-            body=CirLoopLowering.lower(symbol,0,List.of(),cc,count,s.opcode,s.node,s.control,s.detail);
+            body=CirLoopLowering.lower(symbol,0,List.of(),List.of(),result,cc,count,s.opcode,s.node,s.control,s.detail);
         } catch(UnsupportedOperationException rejected) {
             throw new SourceFailure(rejected.getMessage());
         }
@@ -309,13 +324,21 @@ public final class PromptHost {
         Class<?> target=new ClassLoader(PromptHost.class.getClassLoader()) {
             Class<?> loadBytes() { return defineClass(null,classBytes,0,classBytes.length); }
         }.loadBytes();
-        var entry=method(target,symbol,long.class,0);
+        boolean f64=result==AirWordClass.Type.F64;
+        var entry=method(target,symbol,f64?double.class:long.class,0);
         s.pending=s.program.publish(new ProgramLinker.Definition("prompt.command."+id,
-            Map.of(symbol,new ProgramLinker.Code(entry,":J")),Map.of()));
+            Map.of(symbol,new ProgramLinker.Code(entry,f64?":D":":J")),Map.of()));
         s.token=s.pending.exportToken(symbol);
-        long wordType=(long)s.answer.invokeExact(6L);
-        s.heap.allocation(type).set(LONG,0,wordType);
+        long rawType=(long)s.answer.invokeExact(f64?10L:6L);
+        s.heap.allocation(type).set(LONG,0,rawType);
         return s.token;
+    }
+
+    /** The typed managed call returns raw F64 bits for the guest Fs->answer word. */
+    public static long invokeFloatStatement(long token) {
+        Session s=current();
+        if(s.token!=token || s.pending==null) throw new IllegalArgumentException("Unregistered prompt command");
+        return s.program.invoke(token,new ProgramLinker.CallType(":D"));
     }
 
     public static void releaseStatement(long token) throws Throwable {

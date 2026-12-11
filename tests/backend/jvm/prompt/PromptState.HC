@@ -12,6 +12,8 @@ I64 PromptAnswer(I64 field) {
   case 7: return Fs->last_cc;
   case 8: return Fs->catch_except!=0;
   case 9: return Fs->except_ch;
+  case 10: return RT_F64;
+  case 11: return ST_F64;
   }
   return 0;
 }

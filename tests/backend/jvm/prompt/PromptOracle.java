@@ -10,6 +10,7 @@ public final class PromptOracle {
         Class<?> guest=Class.forName("HolyCLoop");
         var answer=method(guest,"PromptAnswer",long.class,1);
         long taskBytes=(long)answer.invokeExact(0L), answerType=(long)answer.invokeExact(5L);
+        long floatType=(long)answer.invokeExact(11L);
         try(var data=new DataHeap(32L<<20); var scope=data.enter(data.registerHeap());
             var env=new GuestEnvironment(data,System.in,System.out,16)) {
             long task=DataHeap.calloc(taskBytes,0);
@@ -24,13 +25,16 @@ public final class PromptOracle {
                         throw new AssertionError("Original HolyC compiler queue was not restored");
                     if(session.errors()>0 && (long)answer.invokeExact(8L)==0)
                         throw new AssertionError("Original HolyC exception catch state was not updated");
-                    if(session.last()!=null) verify(session.last(),answerType);
+                    if(session.last()!=null) verify(session.last(),answerType,floatType);
                     System.out.printf("%nsession %d %d %s%n",session.commands(),session.errors(),
                                       session.last()==null ? "-" : Long.toString(session.last().answer()));
                 } else {
                     var out=PromptHost.runPrompt(env);
-                    verify(out,answerType);
-                    System.out.printf("%nprompt %d%n",out.answer());
+                    verify(out,answerType,floatType);
+                    if(out.type()==floatType)
+                        System.out.printf("%nprompt-f64 %016x%n",
+                            Double.doubleToLongBits(Double.longBitsToDouble(out.answer())));
+                    else System.out.printf("%nprompt %d%n",out.answer());
                 }
                 if(TaskContext.load(0,0xf0)!=task || DataHeap.currentOwner()!=data)
                     throw new AssertionError("Prompt did not restore its runtime scopes");
@@ -38,8 +42,8 @@ public final class PromptOracle {
         }
     }
 
-    private static void verify(PromptHost.Result out,long answerType) {
-        if(out.returned()!=out.answer() || out.type()!=answerType || !out.newAnswer() ||
+    private static void verify(PromptHost.Result out,long answerType,long floatType) {
+        if(out.returned()!=out.answer() || (out.type()!=answerType && out.type()!=floatType) || !out.newAnswer() ||
            !Double.isFinite(out.seconds()) || out.seconds()<0)
             throw new AssertionError("Original HolyC prompt did not publish its task answer: "+out);
     }

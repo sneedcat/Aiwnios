@@ -17,6 +17,11 @@ def unit(root,work,chunk,replace_one):
     execute=replace_one(execute,b'LexStmt2Bin(cc,&type,',b'LexStmt2Bin(cc,result_type,')
     execute=replace_one(execute,b'if (type==RT_I0)',b'if (*result_type==RT_I0)')
     execute=replace_one(execute,b'else if (type==RT_F64)',b'else if (*result_type==RT_F64)')
+    # Fs->answer is a word even when ExeCmdLine invokes an F64 target.
+    # Marshal that invocation through the existing typed JVM symbol table.
+    execute=replace_one(execute,b'imachine=machine_code;\n\tres=(*imachine)();',
+        b'if(*result_type==RT_F64) res=PromptInvokeFloat(machine_code);'
+        b' else {imachine=machine_code; res=(*imachine)();}')
     execute=replace_one(execute,b'Free(machine_code);',b'PromptRelease(machine_code);')
     execute=replace_one(execute,b'Free(old_task_title);',b'Free(old_task_title);\n  Free(result_type);')
     # Preserve the actual statement parser and append-return logic. The only
@@ -50,6 +55,7 @@ def unit(root,work,chunk,replace_one):
     decl=b"""
 extern U8 *PromptCompile(CCmpCtrl *cc,I64 *type);
 extern U0 PromptRelease(U8 *code);
+extern I64 PromptInvokeFloat(U8 *code);
 extern Bool PromptTry(CCmpCtrl *cc);
 extern U0 AOTSwitchSection(CCmpCtrl *cc,I64 section);
 extern U0 AOTStoreCodeBuf(CCmpCtrl *cc,U8 *src,I64 bytes);
@@ -63,6 +69,7 @@ METHODS=('LexStmt2Bin','ExeCmdLine','CmdLinePmt','PromptStart','PromptStop','Pro
 IMPORTS={
     'PromptCompile':f'{HOST}.compileStatement:(JJ)J',
     'PromptRelease':f'{HOST}.releaseStatement:(J)V',
+    'PromptInvokeFloat':f'{HOST}.invokeFloatStatement:(J)J',
     'PromptTry':f'{HOST}.tryIteration:(J)J',
     'CmpCtrlNew':f'{HOST}.newContext:(JJJ)J',
     'CmpCtrlDel':f'{HOST}.deleteContext:(J)V',

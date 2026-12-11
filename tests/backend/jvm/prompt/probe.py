@@ -50,11 +50,11 @@ def continuous(argv,options,source,expected):
         if jvm.returncode or got.strip()!=b'session 2 1 '+expected[-1].split()[1]:
             raise ValueError(f'JVM did not end its continuous session: {got!r}, {error!r}')
 
-    # CRLF, a genuinely blank input line, an unsupported word opcode, a
+    # CRLF, a genuinely blank input line, a valid F64 expression, a
     # native lexer diagnostic, and a final non-newline-terminated statement.
     for source,counts,errors in (
-        (b'\n42;\r\n0.25;\n'+b'A'*300+b';\n9*11;',b'2 2 99',
-         [b'Unsupported word CIR opcode:',b'Ident limited to STR_LEN chars at']),
+        (b'\n42;\r\n0.25;\n'+b'A'*300+b';\n9*11;',b'3 1 99',
+         [b'Ident limited to STR_LEN chars at']),
         (b'',b'0 0 -',[]),
         ((b'1 + ;\n7*8;\n8*9;\n')*256,b'512 256 72',
          [b'HolyC parser rejected source']*256),
@@ -65,6 +65,13 @@ def continuous(argv,options,source,expected):
             any(not got.startswith(want) for got,want in zip(
                 re.findall(rb'Compiler: ([^\n]+)',result.stdout),errors,strict=True))):
             raise ValueError(f'Continuous prompt regression: {result.stdout[-350:]!r}, {result.stderr[-2000:]!r}')
+    mixed=subprocess.run([*argv,'--session'],input=b'0.25;\n0.0/0.0;\n1 + ;\n7*8;\n',
+                         timeout=30,**options_for_run(options))
+    if (mixed.returncode or not re.search(rb'ansf=\s+0\.25[0]*\n>',mixed.stdout) or
+        not re.search(rb'ansf=\s+NaN\n>',mixed.stdout) or
+        b'Compiler: HolyC parser rejected source\n>' not in mixed.stdout or
+        not mixed.stdout.endswith(b'\nsession 3 1 56\n')):
+        raise ValueError(f'F64/NaN terminal sequence did not recover: {mixed.stdout!r}, {mixed.stderr[-750:]!r}')
     print('Original UserTaskCont recovered in one live JVM, exited cleanly on EOF, and survived 256 recovery cycles.')
 
 
@@ -113,7 +120,25 @@ def run(binary,boot,jdk,air,out):
                 raise
             if jvm.returncode or got.strip()!=oracle:
                 raise ValueError(f'{command!r}: {got!r} vs {oracle!r}, err {error[-1500:]!r}')
-    for bad in (b'',b'21*2+9; 6+1;\n',b'0.25;\n'):
+    floats=['0.25;', '1+0.25;', '-0.0;', '1.0/0.0;', '0.0/0.0;']
+    (native/'PromptFloats.HC').write_text(''.join(f'"prompt-f64 %016x\\n",ExePutS2("{s}");\n' for s in floats)
+                                          +'ExitAiwnios(0);\n')
+    native_float=subprocess.run([binary,'-F','-dc','PromptFloats.HC'],cwd=native,env=env,
+        stdin=subprocess.DEVNULL,capture_output=True,check=True,timeout=30)
+    float_expected=[l for l in native_float.stdout.splitlines() if l.startswith(b'prompt-f64 ')]
+    if len(float_expected)!=len(floats):
+        raise ValueError(f'Native HolyC F64 prompt did not run: {native_float.stdout[-1500:]!r}')
+    for command,oracle in zip(floats,float_expected,strict=True):
+        bits=int(oracle.split()[1],16)
+        # Native and JVM need not return the same NaN sign/payload.
+        if (bits & 0x7fffffffffffffff)>0x7ff0000000000000:
+            oracle=b'prompt-f64 7ff8000000000000'
+        result=subprocess.run(argv,input=(command+'\n').encode(),timeout=10,
+                              **options_for_run(options))
+        if result.returncode or not result.stdout.endswith(b'\n'+oracle+b'\n'):
+            raise ValueError(f'{command!r}: {result.stdout!r} vs {oracle!r}: {result.stderr[-1500:]!r}')
+    print(f'{len(float_expected)} real F64 terminal results matched native ExePutS2, including NaN.')
+    for bad in (b'',b'21*2+9; 6+1;\n',b'MissingFunction();\n'):
         result=subprocess.run(argv,cwd=isolate,env={'PATH':'','LC_ALL':'C'},
                               input=bad,capture_output=True,timeout=10)
         if result.returncode==0 or b'\nprompt ' in result.stdout:

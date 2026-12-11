@@ -269,6 +269,23 @@ def primitive_views(binary,native,env,argv,options):
                      b'session 9 0 -2147483646\ndefinitions 2')
 
 
+def kernel_floating_literals(binary,native,env,argv,options):
+    # The raw E3 alias in KernelA.HH is a single HolyC source byte, not UTF-8.
+    expressions=(b"pi",b"\xe3",b"pi+\xe3",b"0xBFF4000000000000(F64)",b"0x8000000000000000(F64)")
+    (native/"KernelFloatLiteral.HC").write_bytes(
+        b''.join(b'"literal %016x\\n",('+x+b')(I64);\n' for x in expressions)+b'ExitAiwnios(0);\n')
+    reference=subprocess.run([binary,'-F','-dc','KernelFloatLiteral.HC'],cwd=native,env=env,
+        stdin=subprocess.DEVNULL,capture_output=True,check=True,timeout=30)
+    expected=re.findall(rb'^literal ([0-9a-fA-F]{16})$',reference.stdout,re.M)
+    if len(expected)!=len(expressions):
+        raise ValueError(f'Native float literal reference failed: {reference.stdout[-1000:]!r}')
+    for source,bits in zip(expressions,expected,strict=True):
+        result=subprocess.run([*argv,"--session"],input=source+b';\n',timeout=10,**options_for_run(options))
+        signed=int.from_bytes(bytes.fromhex(bits.decode("ascii")),byteorder="big",signed=True)
+        if result.returncode or not result.stdout.endswith(f'\nsession 1 0 {signed}\n'.encode()):
+            raise ValueError(f'Kernel float literal {source!r} mismatch: {result.stdout!r}, {result.stderr[-2000:]!r}')
+    print(f'{len(expected)} raw kernel F64 constant/expression bits matched native (including CP437 and negative zero).')
+
 def platform_functions(binary,native,env,argv,options):
     cases=[
         ('SqrI64(-13);',169), ('Sqrt(144.0);',12.0),
@@ -569,6 +586,7 @@ def run(binary,boot,jdk,air,out):
     void_functions(binary,native,env,argv,options)
     pointer_parameters(binary,native,env,argv,options)
     platform_functions(binary,native,env,argv,options)
+    kernel_floating_literals(binary,native,env,argv,options)
     primitive_views(binary,native,env,argv,options)
     discarded_calls(binary,native,env,argv,options)
     short_circuit(binary,native,env,argv,options)

@@ -9,6 +9,7 @@ import java.lang.invoke.MethodType;
 import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,10 +57,18 @@ final class KernelTypes {
                                 throw new IllegalStateException("Invalid HolyC kernel array dimension");
                             last.dims().add(new Dim(n(f[3]),n(f[4])));
                         }
-                        case "literal" -> {
-                            if(f.length!=3 || !f[2].matches("[+-]?(?:0[xX][A-Fa-f0-9]{1,16}|[0-9]{1,20})")
-                                    || literals.putIfAbsent(f[1],f[2])!=null)
+                        case "literal", "literal-bytes" -> {
+                            if(f.length!=3 ||
+                               !f[2].matches("[+-]?(?:0[xX][A-Fa-f0-9]{1,16}|[0-9]{1,20})|\\(0[xX][A-Fa-f0-9]{1,16}\\(F64\\)\\)"))
                                 throw new IllegalStateException("Invalid HolyC kernel literal");
+                            boolean encoded=f[0].equals("literal-bytes");
+                            String name=encoded
+                                ? new String(HexFormat.of().parseHex(f[1]),StandardCharsets.ISO_8859_1)
+                                : f[1];
+                            String alphabet=encoded?"A-Za-z_\u0080-\u00ff":"A-Za-z_";
+                            if(!name.matches("["+alphabet+"]["+alphabet+"0-9]{0,143}") ||
+                               literals.putIfAbsent(name,f[2])!=null)
+                                throw new IllegalStateException("Invalid HolyC kernel literal name");
                         }
                         default -> throw new IllegalStateException("Unexpected HolyC kernel type row");
                     }
@@ -80,7 +89,7 @@ final class KernelTypes {
         return MethodHandles.publicLookup().findStatic(guest,name,MethodType.methodType(result,args));
     }
     private static long str(DataHeap heap,String name) {
-        byte[] bytes=(name+'\0').getBytes(StandardCharsets.US_ASCII);
+        byte[] bytes=(name+'\0').getBytes(StandardCharsets.ISO_8859_1);
         long address=DataHeap.calloc(bytes.length,0);
         if(address==0) throw new OutOfMemoryError("HolyC kernel symbol name");
         MemorySegment.copy(MemorySegment.ofArray(bytes),0,heap.allocation(address),0,bytes.length);

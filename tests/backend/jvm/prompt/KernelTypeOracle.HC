@@ -25,9 +25,10 @@ U0 JVMConstOracle(CHashDefineStr *d)
   I64 n=0,c;
   if (!p || d->cnt!=-1) return;
   if (*p=='-' || *p=='+') p++;
-  if (!('0'<=*p<='9')) return;
+  if (!('0'<=*p<='9' || *p=='(')) return;
   while (c=*p++) {
-    if (++n>24 || !('0'<=c<='9' || 'A'<=c<='F' || 'a'<=c<='f' || c=='x' || c=='X')) return;
+    if (++n>32 || !('0'<=c<='9' || 'A'<=c<='F' || 'a'<=c<='f' ||
+                      c=='x' || c=='X' || c=='(' || c==')')) return;
   }
   "literal %s %s\n",d->str,d->data;
 }

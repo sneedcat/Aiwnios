@@ -22,6 +22,8 @@ def export(work, binary, boot):
         raise ValueError(f"Native JVM type oracle failed: {run.stdout[-1500:]!r} {run.stderr[-1500:]!r}")
     rows = []
     identifiers = re.compile(rb"[A-Za-z_][A-Za-z_0-9]*|-")
+    literal_names = re.compile(rb"[A-Za-z_\x80-\xff][A-Za-z_0-9\x80-\xff]{0,143}")
+    literal_values = re.compile(rb"[+-]?(?:0[xX][A-Fa-f0-9]{1,16}|[0-9]{1,20})|\(0[xX][A-Fa-f0-9]{1,16}\(F64\)\)")
     numbers = re.compile(rb"-?[0-9]+")
     indexes = {b"record": (6, (1, 5)), b"member": (11, (1, 2, 3)), b"dim": (5, (1, 2))}
     for line in run.stdout.splitlines():
@@ -29,9 +31,9 @@ def export(work, binary, boot):
         if not p:
             continue
         if p[0] == b"literal":
-            if (len(p) == 3 and identifiers.fullmatch(p[1])
-                    and re.fullmatch(rb"[+-]?(?:0[xX][A-Fa-f0-9]{1,16}|[0-9]{1,20})",p[2])):
-                rows.append(p)
+            if len(p) == 3 and literal_names.fullmatch(p[1]) and literal_values.fullmatch(p[2]):
+                # Preserve guest source bytes while keeping the image resource ASCII.
+                rows.append(p if p[1].isascii() else [b"literal-bytes",p[1].hex().encode("ascii"),p[2]])
             continue
         if p[0] not in indexes:
             continue

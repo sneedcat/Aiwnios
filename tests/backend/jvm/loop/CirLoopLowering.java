@@ -328,8 +328,20 @@ final class CirLoopLowering {
                 expr.push(new Operand(load(values,address),-1,-1,width,cell,raw));
             } else if(op==cast) {
                 var operand=expr.pop();
-                if(operand.type()==F64 || (long)detail.invokeExact(cc,i,13L)==0)
-                    throw new UnsupportedOperationException("Only integer/pointer casts are bound");
+                boolean castFloat=(long)detail.invokeExact(cc,i,8L)!=0;
+                boolean castWord=(long)detail.invokeExact(cc,i,13L)!=0;
+                if((castFloat || castWord && width(raw)==8) && operand.type()!=(castFloat?F64:I64)
+                   && operand.value()>=0 && operand.var()<0 && operand.symbol()<0
+                   && operand.memory()==0 && operand.spill()<0 && width(operand.raw())==8) {
+                    var constant=values.get(operand.value());
+                    if(constant.op()==(castFloat?IMM:FIMM)) {
+                        int reinterpreted=add(values,castFloat?FIMM:IMM,0,0,constant.imm());
+                        expr.push(new Operand(reinterpreted,castFloat?F64:I64,raw));
+                        continue;
+                    }
+                }
+                if(operand.type()==F64 || !castWord)
+                    throw new UnsupportedOperationException("Unsupported non-constant floating-point raw view");
                 if(operand.symbol()>=0) {
                     if(width(raw)!=8) throw new UnsupportedOperationException("Managed code tokens need a full word");
                     expr.push(new Operand(load(values,operand),I64,raw));

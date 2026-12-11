@@ -6,7 +6,7 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 
 ### JVM backend
 - [x] **Bounded JVM data-heap host prototype**: Preserve the ordinary 64-bit CMemUnused layout, MSize rounding and CAlloc zero-fill for explicitly registered heap handles. Compare self-hosted HolyC JVM output against the native allocator using [the focused oracle](JVM_DATA_HEAP.md). Full HCRT boot and native task-pointer routing are separate.
-- [x] [JVM HCRT startup probe](HCRT_JVM_STARTUP_PROBE.md): verify 310 ordered x64 HCRT startup statements on the JVM, including SetGs, the first boot-task allocation, and all 296 consecutive writes to the date and charset tables. Static literal-address binding and full boot remain open.
+- [x] [JVM HCRT startup probe](HCRT_JVM_STARTUP_PROBE.md): verify 614 ordered x64 HCRT startup statements on the JVM, including the boot-task allocation, static-data relocations, shared table state, and SetGs/SetFs bindings. TaskInit and full boot remain open.
 
 ### WebAssembly Core & Correctness
 - [x] **Browser-safe WebGL presentation**: Use Emscripten's fixed-length JS views of shared WASM memory for WebGL uploads. The heap can still grow, and Emscripten refreshes its views after growth. SDL keeps its normal renderer selection; native builds are unchanged.

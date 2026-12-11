@@ -1,7 +1,7 @@
 # Probe real HCRT startup statements on the JVM
 
-This developer test runs the first **11, 12, 14, or 310 ordered IET_MAIN
-records** from the x64 HCRT, depending on the selected probe. It is not
+This developer test can run the first **614 ordered IET_MAIN records** from
+the x64 HCRT, with shorter modes for the earlier milestones. It is not
 a JVM boot of Aiwnios. Native Aiwnios performs the two
 self-hosted HolyC compilations; a separate JVM runs the resulting startup
 bytecode without a native Aiwnios library, embedded code pointers, or fallback.
@@ -118,9 +118,33 @@ width. It checks IET_MAIN order and each native relocation, then verifies
 every table byte and every guard byte after every JVM call. It does not
 replace the compiled stores with host writes.
 
-The next record, **311**, has an AIR_DATA_ADDR referencing a literal byte
-blob for `sys_pos_pows_lets=" KMGTPEZY"`. Its assigned value is an address,
-not a scalar literal; the embedding will need to place that string in owned
-static memory with sufficient lifetime. The diagnostic confirms the live
-AIR data-blob shape and stops before executing it. No mode links a native
-Aiwnios function into Java.
+## Optional: static strings and bind Adam as the current task (JDK 22+)
+
+```sh
+python3 tests/backend/jvm/probe.py --run /path/to/aiwnios --heap --tables --strings \
+    --jdk /path/to/jdk-27
+```
+
+Record 311 begins the managed static-data phase with
+`sys_pos_pows_lets=" KMGTPEZY"`. Its real AIR stores an address into a global,
+rather than storing the string inline. The probe preserves the exact
+`DK_BYTES` payload, including embedded NULs, high bytes, and trailing NUL.
+It resolves the data operand to AIR's Java-owned `StaticData` arena and
+the destination to the original global relocation cell. No generated
+record uses a native Aiwnios process pointer.
+
+The checks compare all five static payloads to their HolyC source and read
+the escaped pointers back from their actual global slots after every later
+initializer, with byte canaries. The second charset table pass reuses the
+same storage, as it does in the native HCRT. The probe also validates the
+later color tables and FAT name layout against the constant definitions and
+packed class declarations. The resulting 593 scalar stores and five static
+addresses in records 15–612 run with the boot task still live.
+
+Record 613 uses the live boot-task relocation from record 13 and copies
+the pointer to `adam_task`. Record 614 uses the existing managed-call
+registry to bind the pointer to the current scoped Fs and leaves Gs unchanged.
+The test stops **before 615, `TaskInit(adam_task,0)`**, a local HolyC call
+requiring working heap controls (both data and code), task queues,
+hash-table and stack creation. It is not replaced by a stub. This is
+a real ordered x64 bytecode startup prefix, not full Aiwnios boot.

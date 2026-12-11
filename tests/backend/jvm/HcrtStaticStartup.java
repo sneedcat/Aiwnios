@@ -1,0 +1,58 @@
+import air.runtime.NativeCalls;
+import air.runtime.NativeMemory;
+import air.runtime.StaticData;
+import air.runtime.TaskContext;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.nio.file.Path;
+import java.util.Arrays;
+
+class HcrtStaticStartup {
+    private static final long CANARY = 0x7d7d7d7d7d7d7d7dL;
+    private static final long FS = 0xf0, GS = 0xf8;
+    private static int setFsCalls;
+
+    static long setFs(long task) {
+        ++setFsCalls;
+        TaskContext.setFs(task);
+        return 0; // the original HolyC U0 return is ignored
+    }
+
+    private static void setTask(StaticData data, long bootCell, String assign, String set) throws Exception {
+        long bootField = NativeMemory.load(bootCell, 8);
+        long task = NativeMemory.load(bootField, 8); // actual earlier CAlloc result
+        long adam = data.zeroed(24, 8);
+        NativeMemory.store(adam, CANARY, 8);
+        NativeMemory.store(adam+16, CANARY, 8);
+        long adamCell = data.cell(adam+8);
+        long oldFs = TaskContext.load(0, FS), oldGs = TaskContext.load(1, GS);
+        Class.forName(assign).getMethod("run", long.class, long.class).invoke(null, adamCell, bootCell);
+        if (task == 0 || NativeMemory.load(adam+8, 8) != task ||
+            NativeMemory.load(adam, 8) != CANARY || NativeMemory.load(adam+16, 8) != CANARY ||
+            NativeMemory.load(bootField, 8) != task || TaskContext.load(0, FS) != oldFs)
+            throw new AssertionError("adam_task did not receive the live boot task");
+        var setter = MethodHandles.lookup().findStatic(HcrtStaticStartup.class, "setFs",
+                MethodType.methodType(long.class, long.class));
+        try (var managed = NativeCalls.registerManaged(setter, "J:J")) {
+            long callbackCell = data.cell(managed.handle());
+            Class.forName(set).getMethod("run", long.class, long.class).invoke(null, callbackCell, adamCell);
+            if (setFsCalls != 1 || TaskContext.load(0, FS) != task || TaskContext.load(1, GS) != oldGs ||
+                NativeMemory.load(adam+8, 8) != task || NativeMemory.load(bootField, 8) != task)
+                throw new AssertionError("Error binding adam_task as the current Fs");
+        } finally {
+            // The test stops before TaskInit; restore the old binding before freeing the task.
+            TaskContext.setFs(oldFs);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length != 17) throw new IllegalArgumentException("Need 14 startup entries, static manifest and 2 task records");
+        Path manifest = Path.of(args[14]);
+        try (var data = new StaticData(1 << 20)) {
+            HcrtHeapStartup.run(Arrays.copyOf(args, 14), bootCell ->
+                    HcrtLiteralStartup.runTables(manifest, data::blob, () ->
+                        setTask(data, bootCell, args[15], args[16])));
+        }
+        HcrtLiteralStartup.report(manifest, 2);
+    }
+}

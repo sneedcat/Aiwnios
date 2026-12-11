@@ -97,35 +97,101 @@ def describe(data):
     for i, (entry, refs) in enumerate(first):
         print(f"  {i+1:2d} {entry:#08x}: " + ", ".join(f"{n}+{off}" for n,off,_ in refs), flush=True)
 
-def table_literals():
-    # An oracle independent of the captured AIR: this small, unambiguous
-    # HolyC subset is just U16/U32 array literal lists from the shipped sources.
-    def source(name):
-        return re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", "", (ROOT/"Src"/name).read_text())
+def source(name):
+    return re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", "", (ROOT/"Src"/name).read_text(encoding="utf-8", errors="surrogateescape"))
 
-    array = r"([a-z0-9_]+)\s*\[(\d+)\]\s*=\s*\{([^{}]*)\}"
-    dates = re.findall(r"\bU16\s+"+array, source("KDate.HC"))
-    bitmaps = re.findall(array, source("StrA.HC").split(";",1)[0])
-    if not dates or not bitmaps:
-        raise ValueError("could not find the HolyC startup table declarations")
-    names = set()
+
+def integer(token):
+    if not re.fullmatch(r"[0-9]+|0[xX][0-9a-fA-F]+", token):
+        raise ValueError(f"not an integer literal: {token}")
+    return int(token, 16 if token.lower().startswith("0x") else 10)
+
+
+def array_literals(declarations, width, convert=integer):
     rows = []
-    for declarations, width, prefix in ((dates, 2, "mon_start_days"), (bitmaps, 4, "char_bmp_")):
-        for name, count, elements in declarations:
-            words = [token.strip() for token in elements.split(",")]
-            if name in names or not name.startswith(prefix) or len(words) != int(count) or not all(
-                re.fullmatch(r"[0-9]+|0[xX][0-9a-fA-F]+", word) for word in words
-            ):
-                raise ValueError(f"{name} is not a supported startup array declaration")
-            names.add(name)
-            for i, word in enumerate(words):
-                bits = int(word, 16 if word.lower().startswith("0x") else 10)
-                if bits >= (1 << (width*8)):
-                    raise ValueError(f"{name}[{i}] does not fit its element")
-                rows.append((name, i*width, width, bits, int(count)*width))
-    if len(rows) + len(PREFIX) + 4 > 512:
-        raise ValueError("startup tables exceed the bounded capture request")
+    for name, count, elements in declarations:
+        words = [token.strip() for token in elements.split(",")]
+        if len(words) != int(count) or not words:
+            raise ValueError(f"bad initializer count on {name}")
+        for i, word in enumerate(words):
+            bits = convert(word)
+            if not 0 <= bits < (1 << (width*8)):
+                raise ValueError(f"{name}[{i}] does not fit its element")
+            rows.append((name, i*width, width, bits, int(count)*width))
     return rows
+
+
+ARRAY = r"([a-zA-Z0-9_]+)\s*\[([^\]]+)\]\s*=\s*\{([^{}]*)\}"
+
+
+def table_literals(strings):
+    # Oracle independent of the captured AIR: decode the relevant closed
+    # subset of literal or declared-layout values from the shipped sources.
+    dates = re.findall(r"\bU16\s+"+ARRAY, source("KDate.HC"))
+    bitmaps = re.findall(ARRAY, source("StrA.HC").split(";",1)[0])
+    if len(dates) != 2 or len(bitmaps) != 17:
+        raise ValueError("could not find the HolyC startup table declarations")
+    bits = array_literals(bitmaps, 4)
+    rows = array_literals(dates, 2) + bits
+    if not strings:
+        return rows
+
+    def blob(name, body):
+        match = re.search(r"\b"+name+r'\s*=\s*"([^"\n]*)"', body)
+        if not match:
+            raise ValueError(f"missing HolyC string initializer {name}")
+        lexeme = match.group(1).replace(r"\0", "\x00")
+        if "\\" in lexeme:
+            raise ValueError(f"only the NUL escape is supported for {name}")
+        return name, 0, 8, lexeme.encode("utf-8", errors="surrogateescape") + b"\x00", 8
+
+    rows.extend(blob(name, source("StrPrint.HC")) for name in
+                ("sys_pos_pows_lets", "sys_neg_pows_lets", "sys_pos_pows_lst", "sys_neg_pows_lst"))
+    rows.extend(bits)  # FULL_PACKAGE includes StrA twice; the export addresses agree.
+
+    def scalar(name, file):
+        match = re.search(r"\b"+name+r"\s*=\s*([^;]+);", source(file))
+        if not match:
+            raise ValueError(f"missing HolyC scalar initializer {name}")
+        return name, 0, 8, integer(match.group(1).strip()), 8
+
+    rows.append(scalar("SYS_CTRL_ALT_FLAGS", "Sched.HC"))
+    rows.append(blob("str2color_lst", source("KDefine.HC")))
+    rows.append(scalar("dsk_cache_lock", "DskCache.HC"))
+    kernel = source("KernelA.HH")
+    numbers = {name: int(value) for name, value in re.findall(
+        r"^#define\s+(\w+)\s+(\d+)[ \t]*$", kernel, re.M)}
+    attrs = [row for row in re.findall(ARRAY, source("DskDrv.HC"))
+             if row[0] in ("blkdev_text_attr", "drv_text_attr")]
+    rows.extend(array_literals([(n, numbers.get(c, c), v) for n,c,v in attrs], 1,
+                               lambda token: numbers[token]))
+
+    # The FAT long directory entry is a packed 32-byte on-disk structure.
+    # Derive member offsets from its declarations rather than AIR immediates.
+    match = re.search(r"\bclass\s+CFAT32DirEntryLong\s*\{([^{}]+)\}", kernel)
+    fields = {}
+    offset = 0
+    for declaration in match.group(1).split(";") if match else []:
+        if not declaration.strip():
+            continue
+        kind, names = declaration.strip().split(None, 1)
+        for name in names.split(","):
+            m = re.fullmatch(r"\s*(\w+)(?:\[(\d+)\])?\s*", name)
+            if not m or kind not in ("U8","U16"):
+                raise ValueError("unsupported FAT32 directory entry layout")
+            fields[m[1]] = offset
+            offset += (1 if kind == "U8" else 2) * int(m[2] or 1)
+    if offset != 32:
+        raise ValueError("FAT32 directory entries are not 32 bytes")
+    def fat_offset(token):
+        m = re.fullmatch(r"offset\(CFAT32DirEntryLong\.(\w+)\)(?:\+(\d+))?", token)
+        if not m:
+            raise ValueError("unsupported FAT32 directory offset expression")
+        return fields[m[1]] + int(m[2] or 0)
+    fat = [row for row in re.findall(ARRAY, source("FileSysFAT.HC")) if row[0]=="fat_long_name_map"]
+    rows.extend(array_literals(fat, 1, fat_offset))
+    return rows
+
 
 def bootstrap(binary, root, env):
     p = subprocess.run([binary, "-db"], cwd=root, env=env, stdin=subprocess.DEVNULL,
@@ -135,7 +201,7 @@ def bootstrap(binary, root, env):
         raise ValueError("native cross-compilation failed:\n"+log[-2500:])
     return log
 
-def run(binary, jdks, managed, air, heap_source, capture_only, tables):
+def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings):
     binary = binary.resolve(strict=True)
     env = {k:v for k,v in os.environ.items() if not k.startswith("AIWN_")}
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", AIWN_BLOCK_BACKEND="1",
@@ -146,8 +212,11 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables):
         shutil.copytree(ROOT/"Src", root/"Src")  # -db writes STAGE1.HC
         for name in ("Doc", "God"):
             (root/name).symlink_to(ROOT/name)
-        wanted_tables = table_literals() if tables else []
-        baseline_limit = len(PREFIX)+4+len(wanted_tables)
+        wanted_tables = table_literals(strings) if tables else []
+        task_records = 2 if strings else 0
+        if len(wanted_tables)+len(PREFIX)+4+task_records > 1024:
+            raise ValueError("startup tables exceed the bounded capture request")
+        baseline_limit = len(PREFIX)+4+len(wanted_tables)+task_records
         bootstrap(binary, root, env)
         initial = inventory(root/"HCRT2.BIN", baseline_limit)
         validate(initial)
@@ -155,9 +224,9 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables):
         out = root/"classes"
         out.mkdir()
         n_extra = 3 if heap_source or capture_only else int(managed)
-        entries = initial[-1][:len(PREFIX) + n_extra + len(wanted_tables)]
+        entries = initial[-1][:len(PREFIX) + n_extra + len(wanted_tables) + task_records]
         # Request the first unhandled record too, solely for a controlled diagnosis.
-        capture = initial[-1] if tables else entries
+        capture = initial[-1] if strings else entries
         (out/"request.txt").write_text("".join(f"{entry:x}\n" for entry,_ in capture))
         env["AIWN_HCRT_JVM_PROBE_DIR"] = str(out)
         log = bootstrap(binary, root, env)
@@ -181,6 +250,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables):
         if tables:
             manifest = out/"tables.txt"
             literals = {}
+            blobs = {}
             rows = []
             for (entry, refs),(name, offset, width, bits, size) in zip(entries[14:], wanted_tables):
                 # Coarse native ranges can include later private (non-exported)
@@ -188,16 +258,33 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables):
                 if (name, offset, 11) not in refs:
                     raise ValueError(f"no matching native array relocation at {entry:#x} ({name}+{offset})")
                 expected.append(f"{entry:x} {name} {offset}")
-                literals[f"{entry:x}"] = (width, bits)
-                rows.append(f"HcrtInit{entry:x} {name} {offset} {width} {bits:x} {size}\n")
+                if isinstance(bits, bytes):
+                    blobs[f"{entry:x}"] = bits.hex()
+                    oracle = "@"+bits.hex()
+                else:
+                    literals[f"{entry:x}"] = (width, bits)
+                    oracle = f"{bits:x}"
+                rows.append(f"HcrtInit{entry:x} {name} {offset} {width} {oracle} {size}\n")
             manifest.write_text("".join(rows))
             args.append(str(manifest))
             count = len(entries)
             next_entry, refs = initial[-1][count]
-            if ("sys_pos_pows_lets", 0, 11) not in refs or not re.search(
-                rf"^hcrt-jvm: static-data {next_entry:x}$", log, re.M
-            ):
+            if strings:
+                for (entry, recorded), names in zip(entries[-2:],
+                        (("adam_task", "aiwnios_boot_task"), ("SetFs", "adam_task"))):
+                    if not {(name, 0, 11) for name in names}.issubset(recorded):
+                        raise ValueError(f"missing task initializer relocations at {entry:#x}: {recorded!r}")
+                    expected.append(f"{entry:x} {names[0]} 0 {names[1]} 0")
+                    args.append(f"HcrtInit{entry:x}")
+                if ("adam_task", 0, 11) not in refs or not re.search(
+                    rf"^hcrt-jvm: task-init {next_entry:x}$", log, re.M
+                ):
+                    raise ValueError(f"unexpected next startup record {count+1}: {refs!r}")
+            elif ("sys_pos_pows_lets", 0, 11) not in refs:
                 raise ValueError(f"unexpected next startup record {count+1}: {refs!r}")
+            blob_rows = re.findall(r"^hcrt-jvm: static-data ([0-9a-f]+) ([0-9a-f]+)$", log, re.M)
+            if len(blob_rows) != len(blobs) or dict(blob_rows) != blobs:
+                raise ValueError(f"AIR static bytes disagree with the original HolyC source: {blob_rows!r}")
             got_literals = {}
             for entry, width, bits in re.findall(r"^hcrt-jvm: literal ([0-9a-f]+) (\d+) ([0-9a-f]{16})$", log, re.M):
                 if entry in literals:
@@ -205,7 +292,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables):
                         raise ValueError(f"duplicate literal at {entry}")
                     got_literals[entry] = (int(width), int(bits, 16))
             if got_literals != literals:
-                errors = [k for k in literals if got_literals.get(k) != literals[k]]
+                errors = [(k, literals[k], got_literals.get(k)) for k in literals if got_literals.get(k) != literals[k]]
                 raise ValueError(f"AIR literal width or bits disagree with HolyC source: {errors[:8]}")
         got = re.findall(r"^hcrt-jvm: emitted ([^\r\n]+)$", log, re.M)
         if sorted(got) != sorted(expected) or "duplicate or unwritable" in log:
@@ -234,10 +321,16 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables):
             if tables:
                 main = "HcrtLiteralStartup"
                 sources.append(Path(__file__).parent/"HcrtLiteralStartup.java")
+            if strings:
+                main = "HcrtStaticStartup"
+                sources.extend((air/"runtime/java/air/runtime/StaticData.java",
+                                Path(__file__).parent/"HcrtStaticStartup.java"))
             subprocess.run([javac, "-d", out, *sources], check=True, timeout=45)
             # Do not enable native access or load any native Aiwnios library.
             subprocess.run([java,"-Xverify:all","-cp",out,main,*args], check=True, timeout=45)
-        if tables:
+        if strings:
+            print(f"Stopped before record {count+1} ({next_entry:#x}): TaskInit(adam_task,0) needs the real task runtime and both heaps; no native fallback.")
+        elif tables:
             print(f"Stopped before record {count+1} ({next_entry:#x}): sys_pos_pows_lets needs a static string address; no native fallback.")
         elif heap_source:
             print("Stopped before record 15 (first mon_start_days1 element); no native fallback.")
@@ -262,7 +355,10 @@ if __name__ == "__main__":
     parser.add_argument("--air-runtime", type=Path, default=ROOT/"vendor/air",
                         help="AIR source tree providing the Java runtime")
     parser.add_argument("--tables", action="store_true", help="extend the ordered heap run through compiled date/charset tables")
+    parser.add_argument("--strings", action="store_true", help="bind the real static data and continue through the later scalar tables")
     args=parser.parse_args()
+    if args.strings and not args.tables:
+        parser.error("--strings needs --tables")
     if args.tables and (not args.run or not args.heap_source):
         parser.error("--tables needs --run and --heap (or --heap-source)")
     try:
@@ -272,6 +368,6 @@ if __name__ == "__main__":
         else:
             heap_source = args.heap_source.resolve(strict=True) if args.heap_source else None
             run(args.run,args.jdk,args.managed,args.air_runtime.resolve(strict=True),
-                heap_source,args.capture_heap,args.tables)
+                heap_source,args.capture_heap,args.tables,args.strings)
     except (OSError,ValueError,struct.error,subprocess.SubprocessError) as e:
         raise SystemExit(str(e))

@@ -5,7 +5,7 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
                            const AirLower *al) {
   static _Thread_local int checked;
   static _Thread_local const char *path;
-  static _Thread_local uint64_t offsets[512];
+  static _Thread_local uint64_t offsets[1024];
   static _Thread_local unsigned count;
   if (!info->is_aot || cc->backend_user_data4) return;
   if (!checked) {
@@ -38,6 +38,8 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
   unsigned indexes[2] = {0, 0}, argc = 1;
   unsigned literal_width = 0;
   unsigned long long literal_bits = 0;
+  const DataItem *blob = NULL;
+  const char *want0 = NULL, *want1 = NULL;
   if (f->nv == 9) {
     // SetGs(&cpu_structs[0]): raw AIR has a long-carrier indirect call.
     if (f->ncalls != 1 || f->ncall_args != 1 || f->call_args[0].val != 7 ||
@@ -50,6 +52,7 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
         v[8].op != AIR_CALL || v[8].a != 1 || v[8].aux != 0) return;
     indexes[1] = 2;
     argc = 2;
+    want0 = "SetGs"; want1 = "cpu_structs";
   } else if (f->nv == 8) {
     // aiwnios_boot_task=__CAlloc(sizeof CTask), with the default heap (0).
     // Only the two relocation cells may change. In particular do not replace
@@ -64,23 +67,59 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
         v[7].op != AIR_STORE || v[7].a != 1 || v[7].b != 6 || v[7].aux != 8) return;
     indexes[1] = 2;
     argc = 2;
-  } else {
-    // One store of literal bits: optional floating-to-integer bitcast.
-    if ((f->nv != 4 && f->nv != 5) || f->ncalls) return;
-    const AirValue *store = v + f->nv - 1;
-    if (store->op != AIR_STORE || store->a != 1 || store->b != f->nv-2) return;
-    if (f->nv == 4 && v[2].op == AIR_DATA_ADDR && !v[2].imm &&
-        v[2].aux >= 0 && v[2].aux < al->ndata && al->data[v[2].aux].kind == DK_BYTES) {
-      // The next startup form: a pointer into static literal data, not a scalar.
-      fprintf(stderr, "hcrt-jvm: static-data %llx\n", rip);
+    want0 = "aiwnios_boot_task"; want1 = "__CAlloc";
+  } else if (f->nv == 6 && !f->ncalls && v[0].op == AIR_DATA_ADDR &&
+             v[2].op == AIR_DATA_ADDR && v[3].op == AIR_LOAD && v[3].a == 2 &&
+             v[4].op == AIR_LOAD && v[4].a == 3 && v[5].op == AIR_STORE &&
+             v[5].a == 1 && v[5].b == 4) {
+    if (v[3].aux != 24 || v[4].aux != 8 || v[5].aux != 8) return;
+    indexes[1] = 2;
+    argc = 2;
+    want0 = "adam_task"; want1 = "aiwnios_boot_task";
+  } else if (f->nv == 6 && f->ncalls == 1) {
+    if (f->calls[0].is_short && v[0].op == AIR_SHORT_ADDR &&
+        v[0].aux >= 0 && v[0].aux < al->ndata && al->data[v[0].aux].kind == DK_SHORT &&
+        al->data[v[0].aux].misc && CL_RelocName(al->data[v[0].aux].misc) &&
+        !strcmp(CL_RelocName(al->data[v[0].aux].misc), "TaskInit")) {
+      fprintf(stderr, "hcrt-jvm: task-init %llx\n", rip);
       return;
     }
-    literal_width = (unsigned)store->aux;
-    if (v[2].op != AIR_IMM ||
-        (literal_width != 1 && literal_width != 2 && literal_width != 4 && literal_width != 8) ||
-        (f->nv == 5 && (literal_width != 8 || v[3].op != AIR_BITCAST_F2I || v[3].a != 2))) return;
-    literal_bits = (unsigned long long)v[2].imm;
-    if (literal_width < 8) literal_bits &= (1ULL << (literal_width*8)) - 1;
+    if (f->ncall_args != 1 || f->call_args[0].val != 4 ||
+        f->call_args[0].is_f64 || f->calls[0].is_short || f->calls[0].is_vararg ||
+        f->calls[0].nargs != 1 || f->calls[0].arg_start != 0 ||
+        v[3].op != AIR_LOAD || v[3].a != 2 || v[3].aux != 24 ||
+        v[4].op != AIR_LOAD || v[4].a != 3 || v[4].aux != 8 ||
+        v[5].op != AIR_CALL || v[5].a != 1 || v[5].aux != 0) return;
+    indexes[1] = 2;
+    argc = 2;
+    want0 = "SetFs"; want1 = "adam_task";
+  } else {
+    // One store of literal bits: optional floating-to-integer bitcast.
+    if ((f->nv != 4 && f->nv != 5 && f->nv != 6) || f->ncalls) return;
+    const AirValue *store = v + f->nv - 1;
+    if (store->op != AIR_STORE || store->a != 1 || store->b != f->nv-2) return;
+    if (f->nv == 4 && store->aux == 8 && v[2].op == AIR_DATA_ADDR && !v[2].imm &&
+        v[2].aux >= 0 && v[2].aux < al->ndata && al->data[v[2].aux].kind == DK_BYTES) {
+      blob = al->data + v[2].aux;
+      if (!blob->bytes || !blob->len || blob->len > 4096 ||
+          blob->align != 1 || blob->bytes[blob->len-1]) return;
+      indexes[1] = 2;
+      argc = 2;
+    } else {
+      literal_width = (unsigned)store->aux;
+      if (v[2].op != AIR_IMM ||
+          (literal_width != 1 && literal_width != 2 && literal_width != 4 && literal_width != 8) ||
+          (f->nv == 5 && (literal_width != 8 || v[3].op != AIR_BITCAST_F2I || v[3].a != 2))) return;
+      literal_bits = (unsigned long long)v[2].imm;
+      // The FAT field-offset source leaves this constant addition in AIR.
+      // Evaluate only the expected diagnostic bits, never rewrite the ADD.
+      if (f->nv == 6) {
+        if (v[3].op != AIR_IMM || v[4].op != AIR_ADD ||
+            v[4].a != 2 || v[4].b != 3 || v[4].type != AIR_I64) return;
+        literal_bits += (unsigned long long)v[3].imm;
+      }
+      if (literal_width < 8) literal_bits &= (1ULL << (literal_width*8)) - 1;
+    }
   }
   if (v[1].op != AIR_LOAD || v[1].a || (v[1].aux != 8 && v[1].aux != 24)) return;
   const char *names[2];
@@ -92,18 +131,25 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
     if (v[id].op != AIR_DATA_ADDR || v[id].imm || v[id].aux < 0 ||
         v[id].aux >= al->ndata) return;
     const DataItem *d = al->data + v[id].aux;
-    if (d->kind != DK_RELOC || !d->misc) return;
-    names[i] = CL_RelocName(d->misc);
-    if (!names[i] || !*names[i]) return;
-    adds[i] = (long long)CL_RelocAddend(d->misc);
+    if (blob && i == 1) {
+      if (blob != d) return;
+      names[i] = NULL;
+      adds[i] = 0;
+    } else {
+      if (d->kind != DK_RELOC || !d->misc) return;
+      names[i] = CL_RelocName(d->misc);
+      if (!names[i] || !*names[i]) return;
+      adds[i] = (long long)CL_RelocAddend(d->misc);
+    }
     // Only the relocation cell changes to a Java-owned argument. The
     // original load, address expressions, calls and stores remain intact.
     vals[id] = (AirValue){.op=AIR_ARG, .type=AIR_I64, .imm=i, .line=v[id].line};
   }
-  if (argc == 2) {
-    const char *want0 = f->nv == 8 ? "aiwnios_boot_task" : "SetGs";
-    const char *want1 = f->nv == 8 ? "__CAlloc" : "cpu_structs";
-    if (strcmp(names[0], want0) || strcmp(names[1], want1) || adds[0] || adds[1]) return;
+  if (blob && (adds[0] || (strcmp(names[0], "sys_pos_pows_lets") &&
+      strcmp(names[0], "sys_neg_pows_lets") && strcmp(names[0], "sys_pos_pows_lst") &&
+      strcmp(names[0], "sys_neg_pows_lst") && strcmp(names[0], "str2color_lst")))) return;
+  if (argc == 2 && !blob) {
+    if (!want0 || !want1 || strcmp(names[0], want0) || strcmp(names[1], want1) || adds[0] || adds[1]) return;
   }
   uint8_t param[2] = {0};
   AirFunction linked = *f;
@@ -124,10 +170,15 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
     if (fclose(out) || !ok) remove(file);
     else {
       fprintf(stderr, "hcrt-jvm: emitted %llx %s %lld", rip, names[0], adds[0]);
-      if (argc == 2) fprintf(stderr, " %s %lld", names[1], adds[1]);
+      if (argc == 2 && !blob) fprintf(stderr, " %s %lld", names[1], adds[1]);
       fputc('\n', stderr);
       if (literal_width)
         fprintf(stderr, "hcrt-jvm: literal %llx %u %016llx\n", rip, literal_width, literal_bits);
+      if (blob) {
+        fprintf(stderr, "hcrt-jvm: static-data %llx ", rip);
+        for (size_t i = 0; i < blob->len; ++i) fprintf(stderr, "%02x", blob->bytes[i]);
+        fputc('\n', stderr);
+      }
     }
   } else fprintf(stderr, "hcrt-jvm: duplicate or unwritable class at %llx\n", rip);
   free(code.bytes);

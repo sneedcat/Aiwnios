@@ -21,7 +21,7 @@ class HcrtHeapStartup {
         return returned = DataHeap.calloc(size, explicitHeap);
     }
 
-    interface Tail { void run() throws Exception; }
+    interface Tail { void run(long bootCell) throws Exception; }
     private static void runCAlloc(String name, String next, long cpu, Tail tail) throws Exception {
         expectedGs = cpu;
         try (var heap = new DataHeap(1 << 20)) {
@@ -68,7 +68,7 @@ class HcrtHeapStartup {
                             NativeMemory.load(storage+56, 8) != CANARY ||
                             NativeMemory.load(field, 8) != pointer || DataHeap.msize(pointer) != PAYLOAD)
                             throw new AssertionError("local_time_offset did not initialize to 0 independently");
-                        tail.run(); // any subsequent startup records still have a live boot task
+                        tail.run(sym); // keep the original relocation cell and the boot task live
                         DataHeap.free(pointer);
                         if (NativeMemory.load(bootHeap+32, 8) != 0)
                             throw new AssertionError("Boot allocation was not released");
@@ -78,7 +78,7 @@ class HcrtHeapStartup {
         }
     }
 
-    public static void main(String[] args) throws Exception { run(args, () -> {}); }
+    public static void main(String[] args) throws Exception { run(args, bootCell -> {}); }
     static void run(String[] args, Tail tail) throws Exception {
         calls = 0;
         if (args.length != 14) throw new IllegalArgumentException("Need 14 startup entries");

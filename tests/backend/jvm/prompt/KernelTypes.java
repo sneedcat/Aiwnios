@@ -32,6 +32,18 @@ final class KernelTypes {
         return type.size();
     }
 
+    static void verifyQueueLayout() {
+        var type=Image.GRAPH.types().get("CQue");
+        if(type==null || type.size()!=2*Long.BYTES || type.fields().size()!=2)
+            throw new IllegalStateException("Unexpected HCRT CQue size");
+        for(int i=0;i<2;i++) {
+            var field=type.fields().get(i);
+            if(!field.name().equals(i==0?"next":"last") || !field.type().equals("CQue") ||
+               field.stars()!=1 || field.offset()!=i*Long.BYTES || field.bytes()!=Long.BYTES)
+                throw new IllegalStateException("Unexpected HCRT CQue links");
+        }
+    }
+
     private static Graph load() {
         var types=new LinkedHashMap<String,Type>();
         var literals=new LinkedHashMap<String,String>();

@@ -38,6 +38,28 @@ public final class LiveArrayOracle {
         rejected(()->LiveDataMemory.MemSet(bytes,1,1));
     }
 
+    private static void checkedQueue(long nodes) {
+        long head=nodes, entry=nodes+16;
+        LiveDataMemory.QueInit(head);
+        LiveDataMemory.QueInit(entry);
+        LiveDataMemory.store(head,entry+1,8);
+        rejected(()->LiveDataMemory.QueIns(entry,head));
+        if(LiveDataMemory.load(entry,8)!=entry || LiveDataMemory.load(entry+8,8)!=entry)
+            throw new AssertionError("Invalid next link partially inserted an entry");
+        LiveDataMemory.QueInit(head);
+        LiveDataMemory.store(entry,head,8);
+        LiveDataMemory.store(entry+8,0,8);
+        rejected(()->LiveDataMemory.QueRem(entry));
+        if(LiveDataMemory.load(head+8,8)!=head)
+            throw new AssertionError("Invalid last link partially removed an entry");
+        LiveDataMemory.store(head,entry,8);
+        LiveDataMemory.store(entry,entry,8);
+        LiveDataMemory.store(entry+8,head,8);
+        try { LiveDataMemory.QueCnt(head); }
+        catch(IllegalArgumentException expected) {return;}
+        throw new AssertionError("Queue cycle missing its sentinel was accepted");
+    }
+
     public static void main(String[] args) throws Throwable {
         var module=LoopHost.compile(Files.readAllBytes(Path.of(args[0])));
         try(var heap=new DataHeap(65536); var scope=heap.enter(heap.registerHeap())) {
@@ -69,6 +91,7 @@ public final class LiveArrayOracle {
                 throw new AssertionError("Out-of-range pointer was accepted");
             }
             checkedBulk(array,bytes);
+            checkedQueue(array);
         }
     }
 }

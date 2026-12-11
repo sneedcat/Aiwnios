@@ -273,7 +273,9 @@ public final class PromptHost {
         }
         var lookup=MethodHandles.lookup();
         for(var target:KernelExports.scalars()) registerExport(s,target);
-        for(var name:List.of("MemCpy","MemCmp","MemSet","MemSetU16","MemSetU32","MemSetU64","MemSetI64")) {
+        KernelTypes.verifyQueueLayout();
+        for(var name:List.of("MemCpy","MemCmp","MemSet","MemSetU16","MemSetU32","MemSetU64","MemSetI64",
+                             "QueInit","QueIns","QueInsRev","QueRem","QueCnt","QueSize")) {
             String method=name.equals("MemSetI64")?"MemSetU64":name;
             registerExport(s,KernelExports.target(name,lookup.findStatic(LiveDataMemory.class,method,
                 KernelExports.signature(name).descriptor())));

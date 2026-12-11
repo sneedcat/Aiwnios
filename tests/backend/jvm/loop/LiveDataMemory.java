@@ -52,6 +52,59 @@ public final class LiveDataMemory {
     public static long MemSetU16(long dst,long value,long count) {return fillWords(dst,value,count,2);}
     public static long MemSetU32(long dst,long value,long count) {return fillWords(dst,value,count,4);}
     public static long MemSetU64(long dst,long value,long count) {return fillWords(dst,value,count,8);}
+    // CQue stores { next, last }. Never pass unchecked, mutable embedded
+    // links to a native-memory method. Resolve every affected node before
+    // the first write, then operate on those same checked segments.
+    private static final ValueLayout.OfLong LINK=ValueLayout.JAVA_LONG_UNALIGNED;
+    private static MemorySegment queue(long address) {
+        return range(address,2*Long.BYTES).asSlice(0,2*Long.BYTES);
+    }
+    public static void QueInit(long head) {
+        var node=queue(head);
+        node.set(LINK,0,head);
+        node.set(LINK,Long.BYTES,head);
+    }
+    public static void QueIns(long entry,long predecessor) {
+        var node=queue(entry);
+        var before=queue(predecessor);
+        long successor=before.get(LINK,0);
+        var after=queue(successor);
+        node.set(LINK,Long.BYTES,predecessor);
+        node.set(LINK,0,successor);
+        before.set(LINK,0,entry);
+        after.set(LINK,Long.BYTES,entry);
+    }
+    public static void QueInsRev(long entry,long successor) {
+        QueIns(entry,queue(successor).get(LINK,Long.BYTES));
+    }
+    public static void QueRem(long entry) {
+        var node=queue(entry);
+        long successor=node.get(LINK,0), predecessor=node.get(LINK,Long.BYTES);
+        var before=queue(predecessor);
+        var after=queue(successor);
+        before.set(LINK,0,successor);
+        after.set(LINK,Long.BYTES,predecessor);
+    }
+    private static long measureQueue(long head,boolean bytes) {
+        var sentinel=queue(head);
+        long previous=head, total=0;
+        for(long address=sentinel.get(LINK,0);address!=head;) {
+            var node=queue(address);
+            // A cycle not containing the sentinel must repeat a node with a
+            // different predecessor. Reject it instead of looping forever.
+            if(node.get(LINK,Long.BYTES)!=previous)
+                throw new IllegalArgumentException("Invalid HolyC queue links");
+            total+=bytes?DataHeap.msize(address):1;
+            previous=address;
+            address=node.get(LINK,0);
+        }
+        if(sentinel.get(LINK,Long.BYTES)!=previous)
+            throw new IllegalArgumentException("Invalid HolyC queue tail");
+        return total;
+    }
+    public static long QueCnt(long head) {return measureQueue(head,false);}
+    public static long QueSize(long head) {return measureQueue(head,true);}
+
     public static long enterFrame(int bytes) {
         if(bytes<1 || bytes>65536) throw new IllegalArgumentException("Invalid live guest frame extent");
         long address=DataHeap.calloc(bytes,0);

@@ -105,6 +105,26 @@ MEMORY_CASES = [
     ("x[11]+40;", 51),
 ]
 
+QUEUE_CASES = [
+    ("CQue q,a,b,c;", None),
+    ("I64 Start(){QueInit(&q);return q.next==&q && q.last==&q;}", None),
+    ("Start;", 1), ("QueCnt(&q);", 0),
+    ("I64 Insert(){QueIns(&a,&q);QueInsRev(&b,&q);QueIns(&c,&q);return QueCnt(&q);}", None),
+    ("Insert;", 3),
+    ("q.next==&c && c.next==&a && a.next==&b && b.next==&q;", 1),
+    ("q.last==&b && b.last==&a && a.last==&c && c.last==&q;", 1),
+    ("I64 Unlink(){QueRem(&a);return c.next==&b && b.last==&c;}", None),
+    ("Unlink;", 1), ("QueCnt(&q);", 2),
+    ("I64 Empty(){QueRem(&c);QueRem(&b);return q.next==&q && q.last==&q;}", None),
+    ("Empty;", 1), ("QueCnt(&q);", 0),
+    ("CQue *node=CAlloc(sizeof(CQue));", None),
+    ("I64 Size(){QueIns(node,&q);return QueSize(&q)==MSize(node);}", None),
+    ("Size;", 1),
+    ("I64 Cleanup(){QueRem(node);Free(node);return QueCnt(&q);}", None),
+    ("Cleanup;", 0),
+    ("1+;", "error"), ("51;", 51),
+]
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jar", type=Path)
@@ -135,6 +155,8 @@ def main():
                          "matrix-exports", CASES, b"session 36 1 51\ndefinitions 15")
         persistent_cases(args.native.resolve(), native, env, java, options,
                          "memory-exports", MEMORY_CASES, b"session 27 1 51\ndefinitions 4")
+        persistent_cases(args.native.resolve(), native, env, java, options,
+                         "queue-exports", QUEUE_CASES, b"session 12 1 51\ndefinitions 11")
 
 
 if __name__ == "__main__":

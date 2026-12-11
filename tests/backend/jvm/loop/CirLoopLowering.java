@@ -48,18 +48,29 @@ final class CirLoopLowering {
                                        MethodHandle control,MethodHandle detail)
             throws Throwable {
         return lower(name,argc,variables,java.util.Collections.nCopies(variables.size(),I64),
-                     I64,cc,count,opCode,node,control,detail);
+                     I64,cc,count,opCode,node,control,detail,false);
     }
 
     static AirWordClass.Function lower(String name,int argc,List<Long> variables,List<Type> types,Type returnType,
                                        long cc,long count,MethodHandle opCode,MethodHandle node,
                                        MethodHandle control,MethodHandle detail)
             throws Throwable {
+        return lower(name,argc,variables,types,returnType,cc,count,opCode,node,control,detail,true);
+    }
+
+    private static AirWordClass.Function lower(String name,int argc,List<Long> variables,List<Type> types,Type returnType,
+                                               long cc,long count,MethodHandle opCode,MethodHandle node,
+                                               MethodHandle control,MethodHandle detail,boolean typedAbi)
+            throws Throwable {
         var ops=new HashMap<Long,AirWordClass.Op>();
         for(int i=0;i<OPS.length;i++) ops.put((long)opCode.invokeExact((long)i),OPS[i]);
-        ops.put((long)control.invokeExact(15L),FIMM);
-        ops.put((long)control.invokeExact(16L),I2F);
-        ops.put((long)control.invokeExact(17L),F2I);
+        // The legacy prompt adapter still publishes ()J and reports RT_I64.
+        // Never silently truncate floating expressions passed through it.
+        if(typedAbi) {
+            ops.put((long)control.invokeExact(15L),FIMM);
+            ops.put((long)control.invokeExact(16L),I2F);
+            ops.put((long)control.invokeExact(17L),F2I);
+        }
         long label=(long)control.invokeExact(0L), jump=(long)control.invokeExact(1L),
              branch=(long)control.invokeExact(2L), ret=(long)control.invokeExact(3L),
              base=(long)control.invokeExact(4L), set=(long)control.invokeExact(5L),
@@ -157,6 +168,8 @@ final class CirLoopLowering {
                 var inputs=new ArrayList<Integer>();
                 for(Operand arg:args) inputs.add(load(values,arg));
                 var resultType=(long)detail.invokeExact(cc,i,8L)!=0 ? F64 : I64;
+                if(!typedAbi && resultType==F64)
+                    throw new UnsupportedOperationException("The legacy prompt does not publish an F64 ABI");
                 expr.push(new Operand(add(values,CALL,0,0,calls.size()),resultType));
                 calls.add(new AirWordClass.Call(target,inputs));
             } else {

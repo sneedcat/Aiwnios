@@ -300,8 +300,8 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                         reference = subprocess.run([binary, "-F", "-dc", "TaskScheduleNative.HC"],
                                                    cwd=root, env=module_env, stdin=subprocess.DEVNULL,
                                                    capture_output=True, text=True, timeout=60, check=True)
-                        native_task = re.findall(r"^task-second [^\r\n]+$", reference.stdout, re.M)
-                        if len(native_task) != 1:
+                        native_task = re.findall(r"^task-(?:second|yield) [^\r\n]+$", reference.stdout, re.M)
+                        if len(native_task) != 2 or len(set(native_task)) != 2:
                             raise ValueError(f"Native scheduler oracle failed:\n{reference.stdout[-3000:]}")
                     count += 1
                     next_entry, refs = initial[-1][count]
@@ -353,6 +353,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 ROOT/"runtime/jvm/aiwnios/runtime/HeapBootstrap.java",
                                 ROOT/"runtime/jvm/aiwnios/runtime/GuestStrings.java",
                                 ROOT/"runtime/jvm/aiwnios/runtime/TaskDispatch.java",
+                                ROOT/"runtime/jvm/aiwnios/runtime/GuestScheduler.java",
                                 Path(__file__).parent/"HcrtTaskRuntime.java",
                                 Path(__file__).parent/"HcrtSecondScheduler.java",
                                 Path(__file__).parent/"HcrtStaticStartup.java"))
@@ -372,8 +373,8 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                 if started.returncode:
                     raise ValueError(f"JVM second task failed:\n{started.stdout}{started.stderr}")
                 print(started.stdout, end="")
-                jvm_task = re.findall(r"^task-second [^\r\n]+$", started.stdout, re.M)
-                if jvm_task != native_task:
+                jvm_task = re.findall(r"^task-(?:second|yield) [^\r\n]+$", started.stdout, re.M)
+                if sorted(jvm_task) != sorted(native_task):
                     raise ValueError(f"Native/JVM child task mismatch: {native_task!r} != {jvm_task!r}")
                 if live and not re.search(r"^live-child: ", started.stdout, re.M):
                     raise ValueError("No proof of a live-compiled child entry")

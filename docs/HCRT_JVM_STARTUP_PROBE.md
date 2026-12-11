@@ -223,10 +223,20 @@ and default-heap allocation. TaskQueRem and the sibling-list splice restore
 Adam's queues; the host restores Adam's scope. A separate native process runs
 the original `Spawn` and `Yield` with the exact same guest entry and compares
 the resulting observations. The JVM side does not call native Aiwnios.
-This is one cooperative Java-host turn, not a port of native MakeContext,
-native Spawn/Yield, preemption, pending Break delivery, or TaskEnd. The code
-heap remains a descriptor; the owned probe arena releases the auxiliary
-task allocations when the test ends. Full HCRT still stops before record 616.
+The probe also runs Adam and its child through a nested HolyC function that
+calls `Yield`. Each task has its own Java virtual thread. The JVM import
+`Yield=aiwnios/runtime/GuestScheduler.yieldTask:()V` suspends that thread
+until its next turn, preserving the outer and inner frames. Both use the same
+CPU, distinct Fs bindings, and their own data heaps in a shared arena. The
+test checks exact interleaving, 16 and 31 yields, per-task locals, an allocated
+block held across yields, single entry, and the same final results as native
+Aiwnios (818 and 835). A throwing task cancels a suspended peer, which
+unwinds before the runner returns.
+
+This runner schedules a fixed runnable list on one CPU. It does not execute
+the full native `Src/Sched.HC` scheduling policy or implement native
+MakeContext, dynamic Spawn, sleep/wakeup, preemption, or pending Break.
+No guest pointers are used by the coordinator while the workers run.
 
 The JVM host uses the reusable `aiwnios.runtime.TaskDispatch` adapter for
 one cooperative entry call. It rejects an unregistered task before binding

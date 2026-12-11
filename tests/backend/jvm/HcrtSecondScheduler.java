@@ -5,6 +5,7 @@ import air.runtime.TaskContext;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.util.List;
 
 /** One Java-host scheduling turn for the first real child of initialized Adam.
  * Semantic pieces from HolyC remain guest bytecode. No native PC or stack is
@@ -108,6 +109,8 @@ public final class HcrtSecondScheduler {
                     TaskDispatch.run(runtime.data(), FS, selected, GS, cpu, entry, output);
                     verifyRejectedOrThrowingTurn(selected);
                     if (live != null) verifyLiveEntry(selected, output);
+                    verifyYieldingGuest(adam, selected);
+                    verifyFailureUnwinds(adam, selected);
                     same(TaskContext.load(0, FS), adam);
                     same(TaskContext.load(1, GS), cpu);
                     same(NativeMemory.load(output, 8), 1);
@@ -154,6 +157,79 @@ public final class HcrtSecondScheduler {
         TaskDispatch.run(runtime.data(), FS, child, GS, cpu,
                          MethodHandles.filterReturnValue(live, check), argument);
         System.out.println("live-child: the second task ran code compiled after JVM startup");
+    }
+
+    private static final int TURNS_A = 16, TURNS_B = 31;
+
+    private void verifyYieldingGuest(long a, long b) throws Throwable {
+        // Both actual initialized CTasks stay live and linked in the guest ring.
+        same(inspect(a, 0), b);
+        same(inspect(b, 0), a);
+        var body = MethodHandles.publicLookup().findStatic(guest, "YieldBody",
+            MethodType.methodType(void.class, long.class));
+        long trace = DataHeap.calloc(8L * (1 + TURNS_A + TURNS_B), a);
+        long argA = DataHeap.calloc(56, a), argB = DataHeap.calloc(56, b);
+        try {
+            if (trace == 0 || argA == 0 || argB == 0) throw new AssertionError("Yield allocations failed");
+            long[] payloads = {argA, argB}, turns = {TURNS_A, TURNS_B}, taskIds = {a, b};
+            for (int i = 0; i < 2; i++) {
+                NativeMemory.store(payloads[i], trace, 8);
+                NativeMemory.store(payloads[i]+8, i+1, 8);
+                NativeMemory.store(payloads[i]+16, turns[i], 8);
+            }
+            GuestScheduler.run(runtime.data(), FS, GS, cpu, List.of(
+                new GuestScheduler.Entry(a, body, argA), new GuestScheduler.Entry(b, body, argB)));
+            same(NativeMemory.load(trace, 8), TURNS_A + TURNS_B);
+            int next = 1;
+            for (int i = 0; i < TURNS_B; i++) {
+                if (i < TURNS_A) same(NativeMemory.load(trace+8L*next++, 8), 1000+i);
+                same(NativeMemory.load(trace+8L*next++, 8), 2000+i);
+            }
+            for (int i = 0; i < 2; i++) {
+                same(NativeMemory.load(payloads[i]+24, 8), 1); // entry was not restarted
+                same(NativeMemory.load(payloads[i]+32, 8), 800+2L*(i+1)+turns[i]);
+                same(NativeMemory.load(payloads[i]+40, 8), taskIds[i]);
+                same(NativeMemory.load(payloads[i]+48, 8), cpu);
+            }
+            same(TaskContext.load(0, FS), a);
+            same(TaskContext.load(1, GS), cpu);
+            System.out.printf("task-yield %d %d %d %d %d %d%n", TURNS_A, TURNS_B,
+                NativeMemory.load(argA+32, 8), NativeMemory.load(argB+32, 8),
+                NativeMemory.load(argA+24, 8), NativeMemory.load(argB+24, 8));
+        } finally {
+            DataHeap.free(argB); DataHeap.free(argA); DataHeap.free(trace);
+        }
+    }
+
+    private static void waitForFailure(long flag) {
+        try {
+            if (!Thread.currentThread().isVirtual()) throw new AssertionError("Not a virtual thread");
+            GuestScheduler.yieldTask();
+            throw new AssertionError("Cancelled worker reentered guest code");
+        } finally {
+            NativeMemory.store(flag, 1, 8);
+        }
+    }
+
+    private void verifyFailureUnwinds(long a, long b) throws Throwable {
+        var type = MethodType.methodType(void.class, long.class);
+        var lookup = MethodHandles.lookup();
+        var wait = lookup.findStatic(HcrtSecondScheduler.class, "waitForFailure", type);
+        var stop = lookup.findStatic(HcrtSecondScheduler.class, "throwInTask", type);
+        long flag = DataHeap.calloc(8, a);
+        try {
+            if (flag == 0) throw new AssertionError("Missing test scratch");
+            try {
+                GuestScheduler.run(runtime.data(), FS, GS, cpu, List.of(
+                    new GuestScheduler.Entry(a, wait, flag), new GuestScheduler.Entry(b, stop, b)));
+                throw new AssertionError("Worker failure lost");
+            } catch (IllegalStateException t) { if (t != STOP) throw t; }
+            same(NativeMemory.load(flag, 8), 1);
+            try {
+                GuestScheduler.yieldTask();
+                throw new AssertionError("Unbound Yield accepted");
+            } catch (IllegalStateException expected) {}
+        } finally { DataHeap.free(flag); }
     }
 
     private static final IllegalStateException STOP = new IllegalStateException("test stop");

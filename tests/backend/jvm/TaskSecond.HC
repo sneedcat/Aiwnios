@@ -54,3 +54,35 @@ U0 SecondTask(U8 *payload) {
   out[8]=scratch[0]|scratch[16];
   Free(scratch);
 }
+
+// Both callers enter this ordinary compiled HolyC method. Each invocation
+// holds its own frame, heap block and TLS state across repeated Yield calls.
+I64 YieldNested(I64 *trace,I64 id,I64 turns) {
+  CTask *self=Fs;
+  CCPU *cpu=Gs;
+  I64 *block=CAlloc(2*sizeof(I64)),i=0,n=100+id;
+  CMemUnused *header=block;
+  header--;
+  block[0]=self; block[1]=n;
+  while (i<turns) {
+    if (trace[0]<0 || trace[0]>=47) { Free(block); return -1; }
+    trace[1+trace[0]++]=1000*id+i;
+    Yield;
+    if (Fs!=self || Gs!=cpu || block[0]!=self || block[1]!=n ||
+        header->hc!=self->data_heap) {
+      Free(block);
+      return -1;
+    }
+    block[1]=++n;
+    i++;
+  }
+  Free(block);
+  return n;
+}
+U0 YieldBody(I64 *arg) {
+  I64 *trace=arg[0],id=arg[1],turns=arg[2],outer=700+id;
+  arg[3]++;
+  I64 result=YieldNested(trace,id,turns)+outer;
+  arg[5]=Fs; arg[6]=Gs;
+  arg[4]=result; // publish completion last to the native parent
+}

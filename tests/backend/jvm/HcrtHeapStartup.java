@@ -22,9 +22,9 @@ class HcrtHeapStartup {
     }
 
     interface Tail { void run(long bootCell, long counts) throws Exception; }
-    private static void runCAlloc(String name, String next, long cpu, long counts, Tail tail) throws Exception {
+    private static void runCAlloc(String name, String next, long cpu, long counts, boolean shared, Tail tail) throws Exception {
         expectedGs = cpu;
-        try (var heap = new DataHeap(1 << 20)) {
+        try (var heap = shared ? DataHeap.shared(1 << 20) : new DataHeap(1 << 20)) {
             long otherHeap = heap.registerHeap();
             long bootHeap = heap.registerHeap();
             try (var scope = heap.enter(bootHeap)) {
@@ -80,9 +80,12 @@ class HcrtHeapStartup {
 
     public static void main(String[] args) throws Exception { run(args, (bootCell, counts) -> {}); }
     static void run(String[] args, Tail tail) throws Exception {
+        run(args, false, tail);
+    }
+    static void run(String[] args, boolean shared, Tail tail) throws Exception {
         calls = 0;
         if (args.length != 14) throw new IllegalArgumentException("Need 14 startup entries");
-        HcrtManagedStartup.run(Arrays.copyOf(args, 12), (cpu, counts) -> runCAlloc(args[12], args[13], cpu, counts, tail));
+        HcrtManagedStartup.run(Arrays.copyOf(args, 12), (cpu, counts) -> runCAlloc(args[12], args[13], cpu, counts, shared, tail));
         System.out.println("JVM HCRT initializers: 14/14; owned, zeroed 3126-byte boot task and local_time_offset=0");
     }
 }

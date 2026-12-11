@@ -77,7 +77,7 @@ class HcrtStaticStartup {
         String liveBoot = args.length == 21 ? args[20] : null;
         Path manifest = Path.of(args[14]);
         try (var data = new StaticData(1 << 20)) {
-            HcrtHeapStartup.run(Arrays.copyOf(args, 14), (bootCell, counts) ->
+            HcrtHeapStartup.run(Arrays.copyOf(args, 14), secondTask, (bootCell, counts) ->
                     HcrtLiteralStartup.runTables(manifest, data::blob, () ->
                         setTask(data, bootCell, args[15], args[16], counts, taskRecord, secondTask, liveLib, liveBoot)));
         }

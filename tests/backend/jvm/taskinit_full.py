@@ -50,8 +50,9 @@ def emit_module(aiwnios, boot, destination, env, host, scheduler=False):
             body("Sched.HC", b"U0 TaskQueIns("),
             (HERE / "TaskSecond.HC").read_bytes(),
         ])
-        methods += ",BreakLock,TaskQueIns,TaskQueRem,TaskQueInsChild,ScheduleInspect,SchedulePrepare,ScheduleLink,ScheduleRemoveChild,SecondTask"
-        imports += ["--import", f"BreakUnlock={host}.breakUnlock:(J)J",
+        methods += ",BreakLock,TaskQueIns,TaskQueRem,TaskQueInsChild,ScheduleInspect,SchedulePrepare,ScheduleLink,ScheduleRemoveChild,SecondTask,YieldBody,YieldNested"
+        imports += ["--import", "Yield=aiwnios/runtime/GuestScheduler.yieldTask:()V",
+                    "--import", f"BreakUnlock={host}.breakUnlock:(J)J",
                     "--import", "MSize=aiwnios/runtime/DataHeap.msize:(J)J",
                     "--import", f"Free={host}.free:(J)V"]
     source.write_bytes(guest)

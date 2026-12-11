@@ -24,6 +24,9 @@ def main():
     parser.add_argument("--import", "--imports", action="append", default=[], dest="imports",
                         metavar="HOLYC=PACKAGE/OWNER.METHOD:DESCRIPTOR",
                         help="map an external HolyC function to a Java static method (repeatable, --module only)")
+    parser.add_argument("--data-import", action="append", default=[],
+                        metavar="HOLYC=PACKAGE/OWNER.METHOD:()J",
+                        help="map an external HolyC global to a Java address provider (repeatable, requires --module --unsafe)")
     args = parser.parse_args()
     output = args.output.absolute()
     methods = args.function.split(",") if args.module else [args.function]
@@ -35,6 +38,8 @@ def main():
         parser.error("--initialize requires --module")
     if args.imports and not args.module:
         parser.error("--import requires --module")
+    if args.data_import and not (args.module and args.unsafe):
+        parser.error("--data-import requires --module and --unsafe")
     for names in (methods, globals_):
         if (len(names) > 128 or len(names) != len(set(names))
                 or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in names)):
@@ -42,17 +47,20 @@ def main():
     if len(initializers) > 128 or any(name not in methods for name in initializers):
         parser.error("--initialize expects at most 128 selected module method names")
     mapped = set()
-    if len(args.imports) > 128:
+    if len(args.imports) + len(args.data_import) > 128:
         parser.error("expected at most 128 JVM import mappings")
-    for entry in args.imports:
-        name, _, target = entry.partition("=")
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or not target or "," in target:
-            parser.error("--import expects HolyCName=package/Owner.method:descriptor")
-        if name in mapped:
-            parser.error(f"duplicate JVM import mapping: {name}")
-        if name in methods:
-            parser.error(f"JVM import cannot replace a selected HolyC method: {name}")
-        mapped.add(name)
+    for entries, data in ((args.imports, False), (args.data_import, True)):
+        for entry in entries:
+            name, _, target = entry.partition("=")
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or not target or "," in target:
+                parser.error("expected HolyCName=package/Owner.method:descriptor")
+            if name in mapped:
+                parser.error(f"duplicate JVM import mapping: {name}")
+            if name in methods:
+                parser.error(f"JVM import cannot replace a selected HolyC method: {name}")
+            if data and name in globals_:
+                parser.error(f"JVM data import cannot replace a selected HolyC global: {name}")
+            mapped.add(name)
     if output.suffix != ".class" or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", output.stem):
         parser.error("output must be ClassName.class")
     if output.exists() or output.is_symlink():
@@ -66,13 +74,15 @@ def main():
                AIWN_CIR_LEGACY_OPT="0", AIWN_CIR_TYPED_LOCALS="1",
                AIWN_CIR_VALUE_ARGS="1")
     for name in ("AIWN_BOOT_OVERRIDE", "AIWN_AIR_JVM_MODULE_METHODS", "AIWN_AIR_JVM_MODULE_GLOBALS",
-                 "AIWN_AIR_JVM_MODULE_INITIALIZERS", "AIWN_AIR_JVM_MODULE_IMPORTS"):
+                 "AIWN_AIR_JVM_MODULE_INITIALIZERS", "AIWN_AIR_JVM_MODULE_IMPORTS",
+                 "AIWN_AIR_JVM_MODULE_DATA_IMPORTS"):
         env.pop(name, None)
     if args.module:
         env.update(AIWN_AIR_JVM_MODULE_METHODS=",".join(methods),
                    AIWN_AIR_JVM_MODULE_GLOBALS=",".join(globals_),
                    AIWN_AIR_JVM_MODULE_INITIALIZERS=",".join(initializers),
-                   AIWN_AIR_JVM_MODULE_IMPORTS=",".join(args.imports))
+                   AIWN_AIR_JVM_MODULE_IMPORTS=",".join(args.imports),
+                   AIWN_AIR_JVM_MODULE_DATA_IMPORTS=",".join(args.data_import))
     with tempfile.TemporaryDirectory(prefix="holyc-jvm-") as name:
         work = Path(name)
         for file in ("Src", "Doc", "God", "HCRT2.BIN", "HCRT2.DBG.Z"):

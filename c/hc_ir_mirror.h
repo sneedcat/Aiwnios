@@ -74,6 +74,17 @@ typedef struct __attribute__((packed)) HcCHashFun {
   void *ext_lst;
 } HcCHashFun;
 
+// Declaration prefix of HolyC's CHashGlblVar (Src/KernelA.HH).
+typedef struct __attribute__((packed)) {
+  HcCHashSrcSym base;
+  int64_t size, flags;
+} HcCHashGlblVar;
+
+#define HC_GVF_IMPORT  2u
+#define HC_GVF_EXTERN  4u
+#define HC_GVF_ALIAS   16u
+_Static_assert(offsetof(HcCHashGlblVar, flags) == 80, "HolyC CHashGlblVar.flags changed");
+
 typedef struct __attribute__((packed)) HcCHashTable {
   struct HcCHashTable *next;
   int64_t mask, locked_flags;

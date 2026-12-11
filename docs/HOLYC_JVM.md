@@ -169,6 +169,29 @@ agree. Verified examples use `J` for HolyC integer words and `V` for `U0`.
 Unmapped calls fail export. Linking a class does not check the Java class path:
 the JVM still reports a missing class or Java method at runtime.
 
+For an external HolyC global, use `--module --unsafe --data-import`:
+
+```holyc
+class Pair { I64 first, second; };
+extern Pair HostPair;
+I64 GetSecond() { return HostPair.second; }
+```
+
+```sh
+python3 tools/holyc-to-jvm.py --module --unsafe \
+    --data-import 'HostPair=bridge/Host.pairAddress:()J' \
+    /path/to/aiwnios /path/to/boot Data.HC GetSecond Data.class
+```
+
+The Java `public static long pairAddress()` provider must return the live
+base address of the external object. It does not return the value stored at
+that address. For a pointer global, return the address of the slot storing
+the pointer, not the pointee's address. The generated code preserves the
+original member offsets, loads and stores. The host owns the storage layout,
+bounds and lifetime. Use this only with trusted source and providers, and
+put AIR's `NativeMemory` and `TaskContext` helpers on the class path. No
+provider is chosen implicitly, and a mapping cannot replace a local global.
+
 Aiwnios retains each function's AIR and binds its actual compiler symbols
 to the selected declarations. AIR owns the module layout, call and field
 linkage, classfile generation, and verifier constraints. This is not a JVM
@@ -176,4 +199,5 @@ port of the whole Aiwnios compiler or HCRT.
 
 ```sh
 python3 tests/backend/test_holyc_jvm_module.py /path/to/aiwnios /path/to/boot
+python3 tests/backend/test_holyc_jvm_data_imports.py /path/to/aiwnios /path/to/boot
 ```

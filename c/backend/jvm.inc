@@ -1,6 +1,7 @@
 /* Explicit, self-hosted HolyC AOT export. Ordinary Aiwnios's native output
  * is unchanged; the command wrapper publishes only the requested class. */
 #include "air/jvm.h"
+#include "backend/jvm_bridge.h"
 #include "hc_ir_mirror.h"
 
 typedef struct {
@@ -10,7 +11,19 @@ typedef struct {
   int unsafe_memory;
 } AirJvmRequest;
 
+static _Thread_local AirJvmRequest air_jvm_embedded_request;
+static int64_t air_jvm_module_scope(void *table, int64_t op);
+static void air_jvm_module_global(void *table, void *symbol, int64_t event, uint64_t bits);
+
+void AiwnJvmEmbeddedRequest(const char *methods, const char *class_name, const char *output,
+                            int unsafe_memory) {
+  air_jvm_embedded_request = (AirJvmRequest){.class_name=class_name, .output=output,
+                                             .module_methods=methods, .unsafe_memory=unsafe_memory};
+  if (methods) AiwnJvmRegisterBridge(air_jvm_module_scope, air_jvm_module_global);
+}
+
 static const AirJvmRequest *air_jvm_config(void) {
+  if (air_jvm_embedded_request.module_methods) return &air_jvm_embedded_request;
   static _Thread_local int checked;
   static _Thread_local AirJvmRequest req;
   if (!checked) {

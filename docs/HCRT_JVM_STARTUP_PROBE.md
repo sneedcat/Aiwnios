@@ -233,3 +233,10 @@ one cooperative entry call. It rejects an unregistered task before binding
 it as Fs, and restores the previous AIR task context and heap after either
 a normal return or an exception. Guest HolyC still owns queue membership,
 selection, task initialization, and final unlinking.
+
+The separate, opt-in `--live-compiler /path/to/libaiwnios.so /path/to/embedded-boot`
+mode compiles fresh trusted HolyC after the 615th startup record in the same
+Java process, then runs the new bytecode as the second task and checks that
+it sees the child task's Fs. It requires the Linux x64 shared compiler
+build from the [embedded compiler instructions](HOLYC_JVM.md). The compiler
+itself remains native. The ordinary `--second-task` run does not load it.

@@ -169,6 +169,38 @@ agree. Verified examples use `J` for HolyC integer words and `V` for `U0`.
 Unmapped calls fail export. Linking a class does not check the Java class path:
 the JVM still reports a missing class or Java method at runtime.
 
+## Compile a source string in a running JVM (experimental Linux x64)
+
+The embedded demo runs the **native** Aiwnios loader, its self-hosted HolyC
+compiler and AIR through the Java Foreign Function & Memory API. The JVM
+loads and executes the resulting class bytes. It does not launch a compiler
+subprocess, and it does not run the compiler itself as JVM bytecode.
+
+Build the normal executable and a fresh matching `HCRT2.BIN` in a private
+boot directory with `Src`, `Doc` and `God`. Configure a separate CMake
+build with `-DAIWN_JVM_EMBED=ON` and build target `aiwnios` to produce
+`c/libaiwnios.so`. Use JDK 22 or newer and the same AIR flags as for native
+HolyC export:
+
+```sh
+javac -d /tmp/embedded-jvm examples/holyc-jvm/embedded/*.java
+AIWN_BLOCK_BACKEND=1 AIWN_BLOCK_STRICT=1 AIWN_CIR_LEGACY_OPT=0 \
+  AIWN_CIR_TYPED_LOCALS=1 AIWN_CIR_VALUE_ARGS=1 \
+  java --enable-native-access=ALL-UNNAMED -Xverify:all -cp /tmp/embedded-jvm Main \
+    /path/to/c/libaiwnios.so /path/to/fresh-boot Sum 10 \
+    < examples/holyc-jvm/Sum.HC
+```
+
+The demo prints its JVM PID and then reads HolyC from stdin. It compiles
+`Sum`, defines the returned class and prints `55`. The Java helper also
+supports several linked methods and repeated compiles on the original
+platform thread. One compiler session is supported per JVM process. The
+normal native GUI, debugger signals and scheduler are not started by this
+mode. Use it only with trusted source and a trusted, matching boot image:
+it is not a sandbox and runs native compiler code inside the JVM process.
+The Java `compile` overload's fourth argument explicitly opts into native
+memory or Java-provided task context; the default is off.
+
 For an external HolyC global, use `--module --unsafe --data-import`:
 
 ```holyc
@@ -225,3 +257,6 @@ Run `tests/backend/jvm/indirect_guest.py --module` with the native compiler,
 boot directory and `--jdk /path/to/jdk-27` for the verifier test. It checks
 published bytecode for exclusively managed dispatch, rejects the same module
 without opt-in, and verifies 8,192 calls across eight task scopes.
+
+Closing the Java helper removes its temporary files. The native compiler
+stays loaded until the JVM exits.

@@ -74,7 +74,13 @@ set(C_SOURCES
 # so cl_bridge.c is not x86-only.
 list(APPEND C_SOURCES cl_bridge.c)
 
-add_executable(aiwnios ${C_SOURCES})
+if (AIWN_JVM_EMBED)
+  add_library(aiwnios SHARED ${C_SOURCES})
+  target_compile_definitions(aiwnios PRIVATE AIWN_JVM_EMBED=1)
+  target_link_options(aiwnios PRIVATE "-Wl,-Bsymbolic")
+else ()
+  add_executable(aiwnios ${C_SOURCES})
+endif ()
 target_compile_options(aiwnios PRIVATE -Wstrict-prototypes -Werror-implicit-function-declaration -fno-exceptions)
 set(COMP_OPTS
   -Wno-parentheses

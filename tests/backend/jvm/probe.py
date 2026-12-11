@@ -202,7 +202,7 @@ def bootstrap(binary, root, env):
     return log
 
 def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, task_init=False,
-        second_task=False):
+        second_task=False, live=None):
     binary = binary.resolve(strict=True)
     env = {k:v for k,v in os.environ.items() if not k.startswith("AIWN_")}
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", AIWN_BLOCK_BACKEND="1",
@@ -356,24 +356,32 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 Path(__file__).parent/"HcrtTaskRuntime.java",
                                 Path(__file__).parent/"HcrtSecondScheduler.java",
                                 Path(__file__).parent/"HcrtStaticStartup.java"))
+            if live:
+                sources.extend((ROOT/"examples/holyc-jvm/embedded/HolyCCompiler.java",
+                                Path(__file__).parent/"HcrtLiveCompiler.java"))
             subprocess.run([javac, "-d", out, *sources], check=True, timeout=45)
-            # Do not enable native access or load any native Aiwnios library.
+            # Native access is off unless the live-compiler experiment explicitly requests it.
             if second_task:
-                deny = ["--illegal-native-access=deny"]
-                if subprocess.run([java, *deny, "-version"], capture_output=True, timeout=10).returncode:
-                    deny = []
-                started = subprocess.run([java, *deny, "-Xverify:all", "-cp", out, main, *args],
-                                         capture_output=True, text=True, timeout=45)
+                access = ["--enable-native-access=ALL-UNNAMED", "-Xcheck:jni"] if live else ["--illegal-native-access=deny"]
+                if not live and subprocess.run([java, *access, "-version"], capture_output=True, timeout=10).returncode:
+                    access = []
+                extra = [p.resolve(strict=True) for p in live] if live else []
+                runtime_env = {k: v for k, v in env.items() if not k.startswith("AIWN_HCRT_")}
+                started = subprocess.run([java, *access, "-Xverify:all", "-cp", out, main, *args, *extra],
+                                         capture_output=True, text=True, timeout=45, env=runtime_env)
                 if started.returncode:
                     raise ValueError(f"JVM second task failed:\n{started.stdout}{started.stderr}")
                 print(started.stdout, end="")
                 jvm_task = re.findall(r"^task-second [^\r\n]+$", started.stdout, re.M)
                 if jvm_task != native_task:
                     raise ValueError(f"Native/JVM child task mismatch: {native_task!r} != {jvm_task!r}")
+                if live and not re.search(r"^live-child: ", started.stdout, re.M):
+                    raise ValueError("No proof of a live-compiled child entry")
             else:
                 subprocess.run([java, "-Xverify:all", "-cp", out, main, *args], check=True, timeout=45)
         if task_init:
-            print(f"Stopped before record {count+1} ({next_entry:#x}): relocations {refs!r}; no native fallback.")
+            mode = "native compiler only in the opt-in child test" if live else "no native fallback"
+            print(f"Stopped before record {count+1} ({next_entry:#x}): relocations {refs!r}; {mode}.")
         elif strings:
             print(f"Stopped before record {count+1} ({next_entry:#x}): TaskInit(adam_task,0) needs the real task runtime and both heaps; no native fallback.")
         elif tables:
@@ -404,7 +412,11 @@ if __name__ == "__main__":
     parser.add_argument("--strings", action="store_true", help="bind the real static data and continue through the later scalar tables")
     parser.add_argument("--task-init", action="store_true", help="run the actual TaskInit boot record")
     parser.add_argument("--second-task", action="store_true", help="schedule a second real HolyC task after the boot TaskInit")
+    parser.add_argument("--live-compiler", type=Path, nargs=2, metavar=("LIB", "BOOT"),
+                        help="also compile a child entry with the opt-in native compiler inside this JVM process")
     args=parser.parse_args()
+    if args.live_compiler and not args.second_task:
+        parser.error("--live-compiler needs --second-task")
     if args.second_task and not args.task_init:
         parser.error("--second-task needs --task-init")
     if args.task_init and not args.strings:
@@ -420,6 +432,6 @@ if __name__ == "__main__":
         else:
             heap_source = args.heap_source.resolve(strict=True) if args.heap_source else None
             run(args.run,args.jdk,args.managed,args.air_runtime.resolve(strict=True),
-                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task)
+                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler)
     except (OSError,ValueError,struct.error,subprocess.SubprocessError) as e:
         raise SystemExit(str(e))

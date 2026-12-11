@@ -16,9 +16,14 @@ public final class HcrtSecondScheduler {
     private final Class<?> guest;
     private final MethodHandle entry;
     private final long adam, cpu;
+    private final MethodHandle live;
+    private final long liveNonce;
 
-    private HcrtSecondScheduler(HcrtTaskRuntime runtime) throws ReflectiveOperationException {
+    private HcrtSecondScheduler(HcrtTaskRuntime runtime, MethodHandle live, long liveNonce)
+            throws ReflectiveOperationException {
         this.runtime = runtime;
+        this.live = live;
+        this.liveNonce = liveNonce;
         guest = runtime.guest();
         adam = runtime.bootTask();
         cpu = TaskContext.load(1, GS);
@@ -26,9 +31,9 @@ public final class HcrtSecondScheduler {
                 MethodType.methodType(void.class, long.class));
     }
 
-    public static void verify(HcrtTaskRuntime runtime) throws Exception {
+    public static void verify(HcrtTaskRuntime runtime, MethodHandle live, long liveNonce) throws Exception {
         try {
-            new HcrtSecondScheduler(runtime).run();
+            new HcrtSecondScheduler(runtime, live, liveNonce).run();
         } catch (Exception e) {
             throw e;
         } catch (Error e) {
@@ -100,6 +105,7 @@ public final class HcrtSecondScheduler {
                     same(selected, child);
                     TaskDispatch.run(runtime.data(), FS, selected, GS, cpu, entry, output);
                     verifyRejectedOrThrowingTurn(selected);
+                    if (live != null) verifyLiveEntry(selected, output);
                     same(TaskContext.load(0, FS), adam);
                     same(TaskContext.load(1, GS), cpu);
                     same(NativeMemory.load(output, 8), 1);
@@ -129,6 +135,19 @@ public final class HcrtSecondScheduler {
             DataHeap.free(output);
             DataHeap.free(child);
         }
+    }
+
+    private static void verifyLiveResult(long expected, long value) {
+        same(value, expected);
+    }
+
+    private void verifyLiveEntry(long child, long argument) throws Throwable {
+        MethodHandle expect = MethodHandles.lookup().findStatic(HcrtSecondScheduler.class,
+                "verifyLiveResult", MethodType.methodType(void.class, long.class, long.class));
+        MethodHandle check = MethodHandles.insertArguments(expect, 0, child ^ argument ^ liveNonce);
+        TaskDispatch.run(runtime.data(), FS, child, GS, cpu,
+                         MethodHandles.filterReturnValue(live, check), argument);
+        System.out.println("live-child: the second task ran code compiled after JVM startup");
     }
 
     private static final IllegalStateException STOP = new IllegalStateException("test stop");

@@ -76,7 +76,7 @@ final class CirLoopLowering {
                 expr.push(new Operand(-1,var,-1));
             } else if(op==deref) {
                 int width=Math.toIntExact((long)detail.invokeExact(cc,i,7L));
-                if(width==0 || bits!=0) throw new UnsupportedOperationException("Unsupported CIR memory shape");
+                if(width==0) throw new UnsupportedOperationException("Unsupported CIR memory shape");
                 expr.push(new Operand(load(values,expr.pop()),-1,-1,width));
             } else if(op==set || compound.containsKey(op)) {
                 if(expr.size()!=2)

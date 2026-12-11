@@ -137,4 +137,7 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 
 * Live JVM compiler: indexed `I64 *` / `U8 *` reads and writes to a caller's
   scoped guest data heap are covered by native differential tests; local array
-  declarations and source class/union definitions remain open.
+  declarations remain open. Source-declared classes/unions with scalar fields
+  now use the original HolyC member parser and pass a native oracle including
+  unaligned fields, record-array indexing and union overlap. By-value
+  aggregates and array members remain open.

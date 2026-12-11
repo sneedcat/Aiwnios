@@ -1,7 +1,8 @@
 # Compile fresh HolyC in a running JVM
 
 This trusted-source profile accepts a source file containing signed-word
-HolyC functions with up to 16 word or single-level `I64 *` / `U8 *` parameters per function. It runs the
+HolyC functions with up to 16 parameters: signed words, single-level data
+pointers or pointers to a source-defined record. It runs the
 original HolyC declarator, variable, statement, and expression parsers;
 maintains and validates the real CIR arena; lowers supported CIR into AIR;
 and lets AIR emit a class, which the JVM then verifies and defines.
@@ -44,6 +45,13 @@ out-of-allocation, and overrun addresses are rejected. The compiler does not
 reinterpret a Java number as arbitrary process memory. Scalar-only functions
 still need no heap during execution.
 
+[RecordTools.HC](../examples/holyc-jvm/live/RecordTools.HC) declares a
+packed nine-byte `class` (an unsigned byte and an unaligned word) and a
+`union` whose fields overlap. The original HolyC `PrsClass`, `PrsVarLst`
+and `PrsMembers` determine sizes and offsets. The native/JVM comparison
+mutates three records through both `h->field` and `rows[i].field`, and
+checks the union by writing a byte and reading back the overlaid word.
+
 ## Managed late linking
 
 Publication happens after code emission and successful JVM class definition: the JVM resolves the generated Java methods, registers them
@@ -60,7 +68,8 @@ executable guest addresses.
 ## Limits
 
 This is not the full `Cmp`/prompt entry point of a booted HCRT. The bounded
-profile doesn't yet cover general types, floats, pointer-to-pointer, local arrays or class/union layout, external imports, prototypes or forward calls, preprocessing,
+profile doesn't yet cover general types, floats, pointer-to-pointer, local arrays, by-value aggregates, array members,
+external imports, prototypes or forward calls, preprocessing,
 exceptions, switch, chained relational comparisons, or complete compiler
 semantics. The native C `air_lower_full` is not executed in the JVM;
 the signed-word adapter matches a tested subset. Original HolyC sources

@@ -19,6 +19,8 @@ U0 LoopBind(CCmpCtrl *cc) {
   HashAdd(i,h);
   byte_type->str=StrNew("U8");
   HashAdd(byte_type,h);
+  CmpAddKw(h,"class",KW_CLASS);
+  CmpAddKw(h,"union",KW_UNION);
   CmpAddKw(h,"while",KW_WHILE);
   CmpAddKw(h,"for",KW_FOR);
   CmpAddKw(h,"if",KW_IF);
@@ -27,13 +29,28 @@ U0 LoopBind(CCmpCtrl *cc) {
   CmpAddKw(h,"return",KW_RETURN);
   Lex(cc);
 }
+// Value slots are signed words or single pointers. Class layout/member
+// offsets are assigned by the normal PrsClass/PrsVarLst frontend.
+Bool LoopDataType(CHashClass *t) {
+  if(t==cmp.internal_types[RT_I64-RT_I0]) return TRUE;
+  return t && t->ptr_stars_cnt==1 && t->type&HTT_CLASS;
+}
 U8 *LoopFunction(CCmpCtrl *cc,I64 function_index) {
   ManagedDeclScratch *decl;
   CHashClass *type;
   CHashFun *f;
   CMemberLst *m;
-  if(cc->token==TK_EOF) return NULL;
+  I64 keyword;
   cc->htc.local_var_lst=cc->htc.fun=NULL;
+  while(TRUE) {
+    if(cc->token==TK_EOF) return NULL;
+    keyword=PrsKeyWord(cc);
+    if(keyword!=KW_CLASS && keyword!=KW_UNION) break;
+    Lex(cc);
+    type=PrsClass(cc,keyword,0,FALSE);
+    if(cc->token!=';') LexExcept(cc,"Missing ';' after class declaration");
+    Lex(cc);
+  }
   cc->fun_lex_file=cc->lex_include_stk;
   decl=CAlloc(sizeof(ManagedDeclScratch));
   if(cc->token!=TK_IDENT || !(decl->klass=cc->hash_entry))
@@ -49,8 +66,7 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index) {
   if(f->arg_cnt>16 || cc->token!='{')
     LexExcept(cc,"Expected a function body with at most sixteen word parameters");
   for(m=f->member_lst_and_root;m;m=m->next)
-    if((m->member_class!=type && m->member_class!=type+1 &&
-       m->member_class!=cmp.internal_types[RT_U8-RT_I0]+1) || m->fun_ptr || !m->cir_local_id ||
+    if(!LoopDataType(m->member_class) || m->fun_ptr || !m->cir_local_id ||
        m->flags&(MLF_DFT_AVAILABLE|MLF_DOT_DOT_DOT|MLF_LASTCLASS))
       LexExcept(cc,"Only plain word parameters in the JVM profile");
 
@@ -69,8 +85,7 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index) {
   if(!(cc->flags&CCF_HAS_RETURN))
     LexExcept(cc,"Expected explicit return");
   for(m=f->member_lst_and_root;m;m=m->next)
-    if((m->member_class!=type && m->member_class!=type+1 &&
-       m->member_class!=cmp.internal_types[RT_U8-RT_I0]+1) || !m->cir_local_id)
+    if(!LoopDataType(m->member_class) || !m->cir_local_id)
       LexExcept(cc,"Only typed plain word locals in the JVM profile");
   return f->str;
 }
@@ -116,7 +131,12 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
   case 5: return node->ic_class;
   case 6: return node->length;
   case 7:
-    if(!node->arg1 || !CirArg1Cls(cc,node) || !CirArg1Cls(cc,node)->ptr_stars_cnt) return 0;
+    if(!node->arg1) return 0;
+    // PrsMembers emits a byte offset as IC_ADD(CIR_ADDR_FIELD) before
+    // IC_DEREF and repeats the offset in ic_data solely as metadata.
+    if(!CirArg1Cls(cc,node) || !CirArg1Cls(cc,node)->ptr_stars_cnt)
+      if(cc->ir->node[node->arg1]->length!=CIR_ADDR_FIELD) return 0;
+    if(node->ic_class && node->ic_class->ptr_stars_cnt==1) return 8;
     if(node->ic_class==cmp.internal_types[RT_U8-RT_I0]) return 1;
     if(node->ic_class==cmp.internal_types[RT_I64-RT_I0]) return 8;
     return 0;

@@ -29,7 +29,7 @@ METHODS=(
     'PushOpers','PrsPush','PrsPush2','PrsPush3','PrsPop','PrsPop2','PrsPop3',
     'PrsExpression','ExpressionSize','ExpressionTypes','ExpressionEOF',
     'ExpressionCount','ExpressionNode','ExpressionOpcode',
-    'PrsClassNew','LoopBind','LoopOpcode','LoopData','COCInit','COCMiscNew','COCGoToLabelFind','QueInit','QueIns',
+    'PrsClass','PrsMembers','PrsClassNew','LoopDataType','LoopBind','LoopOpcode','LoopData','COCInit','COCMiscNew','COCGoToLabelFind','QueInit','QueIns',
     'HashStr','HashMix','HashIdx','HashFind','HashAdd','HashAddAfter','HashTableNew','CmpAddKw',
     'MemberFind','OptClassFwd','PrsKeyWord','PrsWhile','PrsIf','PrsFor','PrsStmtNext','PrsStmt','COCPush','COCPop','COCPopNoFree','COCAppend','PrsFunJoin','PrsFunNew','PrsType','PrsVarLst',
     'LexBackupLastChar','LexPush','LexPopRestore','LexPopNoRestore','MemberAdd','MemberLstNew',
@@ -38,11 +38,11 @@ METHODS=(
 )
 UNAVAILABLE={
     'AiwnAddrImportFinish': 'JJ:V', 'CodeMiscHashNew':'JJ',
-    'throw':'JJ:V','PrsMembers':'J:V','PrsOffsetOf':'J:V',
+    'throw':'JJ:V','PrsOffsetOf':'J:V',
     'PrsSizeOf':'J:V',
     'PrsAsmBlk':'JJ','LexExpressionI64':'J','PrsNoWarn':'J:V','PrsPutStr':'J:V',
     'PrsDoWhile':'JJ:V','PrsSwitch':'JJ:V','PrsTryBlk':'JJ:V',
-    'PrsClass':'JJJJ','PrsGlblVarLst':'JJJJJ:V','LexWarn':'JJ:V',
+    'PrsGlblVarLst':'JJJJJ:V','LexWarn':'JJ:V',
     'AOTStoreCodeU64':'JJ:V','AOTSwitchSection':'JJ:V','PrsDotDotDot':'JJJ:V','PrsStaticInit':'JJJ:V',
     'LexExtStr':'JJJ','DefineMatch':'JJJ','LexExpression':'J','ClassMemberLstDel':'J:V',
     'UnusedExternWarning':'JJ:V','GetOption':'J','MemberLstDel':'J:V','MemberLstCmp':'JJJ',
@@ -150,6 +150,7 @@ def build(work,binary,boot,jdk,prompt=False):
         chunk(source,b'I64 ImplicitFunCall(',b'CCodeMisc *CodeMiscHashNew('),
         chunk(source,b'Bool LexConstFold(',b'U8 *LexExpression2BinEx('),
         b'extern CHashClass *MissingType(CCmpCtrl *cc); extern U8 *MissingString(CCmpCtrl *cc);',
+        chunk(source,b'U0 PrsMembers(',b'// Free-list of CPrsStk'),
         parser,
         (HERE.parent/'fold/FoldState.HC').read_bytes(),
         (HERE.parent/'expression/ExpressionState.HC').read_bytes(),
@@ -170,7 +171,7 @@ def build(work,binary,boot,jdk,prompt=False):
         (HERE/'LoopDecl.HH').read_bytes(),
         b'extern U0 ManagedScalarDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim);',
         b'extern U0 AOTSwitchSection(CCmpCtrl *cc,I64 section);',
-        fun, join, pt, var,
+        fun,chunk(stmt,b'CHashClass *PrsClass(',b'CHashFun *PrsFunJoin('),join, pt, var,
         chunk(lxl,b'U0 LexBackupLastChar(',b'I64 MemberMetaData('),
         chunk(lxl,b'CMemberLst *MemberClassBaseFind(',b'Bool  MemberLstCmp('),
         (HERE/'LoopState.HC').read_bytes(),
@@ -220,7 +221,7 @@ def build(work,binary,boot,jdk,prompt=False):
     runtime=ROOT/'runtime/jvm/aiwnios/runtime'
     run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,stub,HERE/'LoopHost.java',HERE/'LiveDataMemory.java',
         HERE/'CirLoopLowering.java',HERE.parent/'expression/CirWordLowering.java',
-        HERE/'LiveCompilerTaskOracle.java',HERE/'LiveArrayOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
+        HERE/'LiveCompilerTaskOracle.java',HERE/'LiveArrayOracle.java',HERE/'LiveRecordOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
         runtime/'ProgramLinker.java',
         AIR_ROOT/'runtime/java/air/runtime/TaskContext.java',
         AIR_ROOT/'runtime/java22/air/runtime/NativeCalls.java',
@@ -346,6 +347,33 @@ ExitAiwnios(0);
                   stdout=subprocess.PIPE).stdout.splitlines()
     if got_array!=expected_arrays:
         raise ValueError(f'Native/JVM array mismatch: {got_array!r} vs {expected_arrays!r}')
+    record_src=(ROOT/'examples/holyc-jvm/live/RecordTools.HC').read_bytes()
+    (native/'NativeRecords.HC').write_bytes(record_src+b"""
+LiveHeader rows[3];
+LiveWord overlaid;
+I64 r,first,update,word;
+MemSet(rows,0,sizeof(LiveHeader)*3);
+overlaid.word=0x0102030405060708;
+for(r=0;r<3;r++) {
+  first=UpdateHeader(rows+r,270+r,400-r);
+  update=HeaderAt(rows,r,17*r);
+  word=UpdateLow(&overlaid,64+r);
+  "record %d %d %d %d %d\\n",r,first,update,word,rows[r].counter;
+}
+ExitAiwnios(0);
+""")
+    ref_record=run(binary,'-F','-dc','NativeRecords.HC',cwd=native,env=env,stdin=subprocess.DEVNULL,
+                   stdout=subprocess.PIPE,stderr=subprocess.STDOUT).stdout
+    expected_records=[r for r in ref_record.splitlines() if r.startswith(b'record ')]
+    if len(expected_records)!=3:
+        raise ValueError(f'native compiler did not run record fixtures: {ref_record[-2000:]!r}')
+    record_file=separate/'RecordTools.HC'
+    record_file.write_bytes(record_src)
+    got_record=run(*java[:-1],'aiwnios.runtime.LiveRecordOracle',record_file,cwd=separate,env=runtime_env,
+                   stdout=subprocess.PIPE).stdout.splitlines()
+    if got_record!=expected_records:
+        raise ValueError(f'Native/JVM records mismatch: {got_record!r} vs {expected_records!r}')
+    print('Packed class fields, struct indexing and union overlay matched native.')
     print('Live I64*/U8* indexed writes/reads and array sums matched native; invalid extents rejected.')
     print(task_result.decode(),end='')
     print(f'{len(units)} fresh .HC files / {len(functions)} functions compiled in a running JVM; '

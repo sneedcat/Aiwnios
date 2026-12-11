@@ -208,28 +208,52 @@ final class CirLoopLowering {
         var beginnings=new HashMap<Long,Long>();
         var shortStarts=new HashMap<Long,Logical>();
         var shortResults=new HashMap<Long,ShortResult>();
+        // If a scalar's address is a direct call argument, all uses must
+        // share one checked guest frame cell, also on paths before the call.
+        // Do not turn virtual locals into escaping return values.
+        var localNodes=new HashMap<Long,Integer>();
+        var addresses=new HashMap<Long,Integer>();
+        var callOperands=new java.util.HashSet<Long>();
+        var cells=new HashMap<Integer,Integer>();
         long nextLogicalLabel=-1;
         for(long i=1;i<=count;i++) {
             used.add((long)detail.invokeExact(cc,i,1L));
             used.add((long)detail.invokeExact(cc,i,2L));
+            long opcode=(long)node.invokeExact(cc,i,0L);
+            long id=(long)detail.invokeExact(cc,i,0L);
+            if(opcode==base) {
+                long local=(long)detail.invokeExact(cc,i,3L);
+                int index=variables.indexOf(local);
+                if(local!=0 && index>=0) localNodes.put(id,index);
+            }
             long arity=(long)detail.invokeExact(cc,i,31L), start=i, rhs=i;
             if(arity<0 || arity>17) throw new UnsupportedOperationException("Unsupported CIR operand count");
             for(long j=0;j<arity;j++) {
                 long operand=(long)detail.invokeExact(cc,i,32+j);
                 used.add(operand);
+                if(opcode==call) callOperands.add(operand);
+                if(opcode==addressOf && localNodes.containsKey(operand))
+                    addresses.put(id,localNodes.get(operand));
                 long operandStart=beginnings.getOrDefault(operand,i);
                 start=Math.min(start,operandStart);
                 if(j==0) rhs=operandStart; // CIR walks subtrees newest first.
             }
-            long opcode=(long)node.invokeExact(cc,i,0L);
             if(opcode==logicalAnd || opcode==logicalOr) {
                 if(arity!=2 || start>=rhs || rhs>=i ||
                    shortStarts.put(rhs,new Logical(i,nextLogicalLabel--,
                        opcode==logicalAnd?AirWordClass.Exit.JZ:AirWordClass.Exit.JNZ))!=null)
                     throw new UnsupportedOperationException("Invalid short-circuit CIR operand range");
             }
-            beginnings.put((long)detail.invokeExact(cc,i,0L),start);
+            beginnings.put(id,start);
         }
+        int arrayBytes=frameBytes;
+        for(var entry:addresses.entrySet()) {
+            if(!callOperands.contains(entry.getKey()))
+                throw new UnsupportedOperationException("Address of a virtual local must be a direct call argument");
+            cells.computeIfAbsent(entry.getValue(),ignored->cells.size()*Long.BYTES);
+        }
+        frameBytes+=cells.size()*Long.BYTES;
+        if(frameBytes>65536) throw new UnsupportedOperationException("Addressable locals exceed the live frame budget");
         var slots=new ArrayList<>(types);
         var labels=new HashMap<Long,Integer>();
         var handlers=new HashMap<Long,Long>();
@@ -242,7 +266,11 @@ final class CirLoopLowering {
         // Copy user arguments into their mutable virtual variables.
         for(int i=0;i<argc;i++) {
             int arg=add(values,ARG,0,0,i);
-            add(values,VSET,narrow(values,arg,localRaw(variables.get(i))),0,i);
+            int raw=localRaw(variables.get(i));
+            if(cells.containsKey(i)) {
+                int addr=add(values,FRAME_ADDR,frameBytes,0,cells.get(i));
+                store(values,new Operand(addr,-1,-1,width(raw),types.get(i),raw),arg);
+            } else add(values,VSET,narrow(values,arg,raw),0,i);
         }
         for(long i=1;i<=count;i++) {
             long op=(long)node.invokeExact(cc,i,0L);
@@ -315,13 +343,16 @@ final class CirLoopLowering {
             } else if(op==base) {
                 long local=(long)detail.invokeExact(cc,i,3L);
                 int var=variables.indexOf(local);
-                if(local==0 && frameBytes>0 && bits>=-frameBytes && bits<0 &&
+                if(local==0 && arrayBytes>0 && bits>=-arrayBytes && bits<0 &&
                    (long)detail.invokeExact(cc,i,9L)!=0) {
                     expr.push(new Operand(add(values,FRAME_ADDR,frameBytes,0,frameBytes+bits),-1,-1));
                 } else {
                     if(local==0 || var<0 || (long)detail.invokeExact(cc,i,4L)==0)
                         throw new UnsupportedOperationException("Unsupported frame-backed CIR local: "+local+"/"+bits);
-                    expr.push(new Operand(-1,var,-1,0,types.get(var),localRaw(local)));
+                    if(cells.containsKey(var)) {
+                        int addr=add(values,FRAME_ADDR,frameBytes,0,cells.get(var));
+                        expr.push(new Operand(addr,-1,-1,width(localRaw(local)),types.get(var),localRaw(local)));
+                    } else expr.push(new Operand(-1,var,-1,0,types.get(var),localRaw(local)));
                 }
             } else if(op==addressOf) {
                 var operand=expr.pop();

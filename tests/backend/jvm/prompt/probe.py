@@ -236,6 +236,27 @@ def compound_division(binary,native,env,argv,options):
                      b'session 7 0 -3\ndefinitions 5')
 
 
+def addressable_locals(binary,native,env,argv,options):
+    cases=[
+        ('I64 Bump(I64 *p){*p=*p+3;return *p;}',None),
+        ('I64 BumpArg(I64 n){Bump(&n);return n;}',None),
+        ('BumpArg(8);',11), ('BumpArg(-4);',-1),
+        ('I64 Swap(I64 *a,I64 *b){I64 t=*a;*a=*b;*b=t;return 0;}',None),
+        ('I64 LocalSwap(I64 n){I64 x=n,y=18;Swap(&x,&y);return x*10+y;}',None),
+        ('LocalSwap(6);',186),
+        ('I64 LocalMixed(I64 n){I64 a[3],x=n;a[0]=6;a[2]=9;Bump(&x);return a[0]*100+a[2]*10+x;}',None),
+        ('LocalMixed(5);',698),
+        ('I64 Escape(I64 n){return &n;}','error'),
+        ('F64 BumpF(F64 *p){*p=*p+0.125;return *p;}',None),
+        ('F64 FloatArg(F64 n){BumpF(&n);BumpF(&n);return n;}',None),
+        ('FloatArg(-0.75);',-0.5),
+        ('I64 Aliased(I64 *a,I64 *b){*a=4;*b=*b+7;return *a;}',None),
+        ('I64 Both(I64 x){Aliased(&x,&x);return x;}',None), ('Both(15);',11),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-addressable-locals',cases,
+                     b'session 6 1 11\ndefinitions 9')
+
+
 def comparisons(binary,native,env,argv,options):
     cases=[
         ('I64 Hits=0;',None), ('I64 Touch(I64 n){Hits=Hits*10+n;return n;}',None),
@@ -631,6 +652,7 @@ def run(binary,boot,jdk,air,out):
     discarded_calls(binary,native,env,argv,options)
     short_circuit(binary,native,env,argv,options)
     comparisons(binary,native,env,argv,options)
+    addressable_locals(binary,native,env,argv,options)
     compound_division(binary,native,env,argv,options)
     literal_storage(binary,native,env,argv,options)
     registry_commands(binary,native,env,argv,options)

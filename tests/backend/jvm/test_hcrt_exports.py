@@ -50,6 +50,9 @@ CASES = [
     ("v.x=4;", 4),
     ("v.z=3;", 3),
     ("D3I32NormSqr(&v);", 25),
+    ("I64 LocalProject(I64 n){I64 m[4][4],x=n,y=10,z=-2;Mat4x4IdentEqu(m);"
+     "Mat4x4TranslationEqu(m,2,-1,3);Mat4x4MulXYZ(m,&x,&y,&z);return x*100+y*10+z;}", None),
+    ("LocalProject(3);", 591),
     ("ClampI64(5,7,9);", 7),
     ("ToI64(-1.6);", -1),
     ("FloorI64(-13,5);", -15),
@@ -90,7 +93,7 @@ def main():
         options = dict(cwd=isolate, env={"PATH": "", "LC_ALL": "C"},
                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         persistent_cases(args.native.resolve(), native, env, java, options,
-                         "matrix-exports", CASES, b"session 34 1 51\ndefinitions 13")
+                         "matrix-exports", CASES, b"session 35 1 51\ndefinitions 14")
 
 
 if __name__ == "__main__":

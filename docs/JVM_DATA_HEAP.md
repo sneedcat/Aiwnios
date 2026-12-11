@@ -100,3 +100,31 @@ python3 tests/backend/jvm/test_heap_bootstrap.py /path/to/airc /path/to/native-b
 
 This tests the heap initializer import, not the complete HolyC
 `TaskInit` or full HCRT startup.
+
+
+## Managed StrNew
+
+Bind the HolyC symbol `StrNew` to
+`aiwnios/runtime/GuestStrings.strNew:(JJ)J`. Enter a
+`GuestStrings.enter(heap)` scope inside the active `DataHeap` scope.
+The shim reads only a live allocation payload in that data heap or an
+explicitly registered, bounded Java-owned native segment. For example,
+register the `MemorySegment` returned by `Arena.allocateFrom("/Home")`
+with `scope.registerSource(segment)` and pass its address to guest code.
+Keep the segment owner live while it is in use. The registration does
+not adopt or free it.
+
+Interior pointers can be used, but the terminating NUL must fit in the
+remaining registered extent. The shim rejects stale and unregistered
+pointers; it does not search allocator headers or size-class padding.
+It copies bytes through the NUL, without decoding the bytes or invoking
+native `StrNew`. A null source allocates a one-byte empty string. The
+destination follows the usual `DataHeap` default, explicit heap, or
+registered task route. Allocation failure returns zero.
+
+Compare the managed import with the actual HolyC `StrNew` using:
+
+```sh
+python3 tests/backend/jvm/test_guest_strings.py /path/to/aiwnios /path/to/boot \
+  --jdk /path/to/jdk-27
+```

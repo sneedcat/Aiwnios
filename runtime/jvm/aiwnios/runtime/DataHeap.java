@@ -5,6 +5,8 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.NavigableMap;
+import java.util.TreeMap;
 
 /**
  * Thread-confined data-allocation host for trusted Aiwnios bytecode. Models
@@ -22,7 +24,7 @@ public final class DataHeap implements AutoCloseable {
     private static final ThreadLocal<Scope> current = new ThreadLocal<>();
     private final Arena controls;
     private final Map<Long, Heap> heaps = new HashMap<>();
-    private final Map<Long, Block> blocks = new HashMap<>();
+    private final NavigableMap<Long, Block> blocks = new TreeMap<>(Long::compareUnsigned);
     private final Map<Long, TaskBinding> tasks = new HashMap<>();
     private final Thread owner = Thread.currentThread();
     private final long limit;
@@ -75,6 +77,20 @@ public final class DataHeap implements AutoCloseable {
         checkOpen();
         return lookup(pointer).payload;
     }
+
+    // Checked remaining extent for an interior pointer. No allocator prefix
+    // or unused capacity from a size class is part of the readable payload.
+    MemorySegment allocationTail(long pointer) {
+        checkOpen();
+        var entry = blocks.floorEntry(pointer);
+        if (entry == null) return null;
+        MemorySegment payload = entry.getValue().payload;
+        long offset = pointer - entry.getKey();
+        if (Long.compareUnsigned(offset, payload.byteSize()) >= 0) return null;
+        return payload.asSlice(offset);
+    }
+
+    static DataHeap currentOwner() { return active().owner; }
 
     /**
      * Allow the ordinary CTask* route for a live guest allocation in this

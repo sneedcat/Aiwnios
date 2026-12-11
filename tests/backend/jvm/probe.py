@@ -204,7 +204,7 @@ def bootstrap(binary, root, env):
     return log
 
 def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, task_init=False,
-        second_task=False, live=None, compiler_tables=False, compiler_init=False, bundle=None, keyboard=False, mouse=False, kmain=False):
+        second_task=False, live=None, compiler_tables=False, compiler_init=False, bundle=None, keyboard=False, mouse=False, kmain=False, prompt=False):
     binary = binary.resolve(strict=True)
     env = {k:v for k,v in os.environ.items() if not k.startswith("AIWN_")}
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", AIWN_BLOCK_BACKEND="1",
@@ -448,6 +448,12 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                 sources.extend((ROOT/"examples/holyc-jvm/embedded/HolyCCompiler.java",
                                 Path(__file__).parent/"HcrtLiveCompiler.java"))
             subprocess.run([javac, "-d", out, *sources], check=True, timeout=45)
+            input_command = None
+            if prompt:
+                from prompt_start import SMOKE_COMMAND, SMOKE_PROOF, prepare
+                prepare(binary, root, out, air, jdk)
+                input_command = SMOKE_COMMAND
+                boot_opts.append("-Dhcrt.prompt=true")
             # Native access is off unless the live-compiler experiment explicitly requests it.
             if second_task or compiler_init:
                 access = ["--enable-native-access=ALL-UNNAMED", "-Xcheck:jni"] if live else ["--illegal-native-access=deny"]
@@ -456,7 +462,8 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                 extra = [p.resolve(strict=True) for p in live] if live else []
                 runtime_env = {k: v for k, v in env.items() if not k.startswith("AIWN_HCRT_")}
                 started = subprocess.run([java, *boot_opts, *access, "-Xverify:all", "-cp", out, main, *args, *extra],
-                                         capture_output=True, text=True, timeout=45, env=runtime_env)
+                                         capture_output=True, text=True, timeout=45, env=runtime_env,
+                                         input=input_command)
                 if started.returncode:
                     raise ValueError(f"JVM second task failed:\n{started.stdout}{started.stderr}")
                 print(started.stdout, end="")
@@ -477,6 +484,8 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                     kernel = re.findall(r"^boot-kmain [^\r\n]+$", started.stdout, re.M)
                     if kernel != native_kernel:
                         raise ValueError(f"Native/JVM KMain mismatch: {native_kernel!r} != {kernel!r}")
+                if prompt and re.findall(r"^boot-prompt [^\r\n]+$", started.stdout, re.M) != [SMOKE_PROOF]:
+                    raise ValueError("The live JVM prompt did not execute the supplied HolyC command")
                 if second_task and sorted(jvm_task) != sorted(native_task):
                     raise ValueError(f"Native/JVM child task mismatch: {native_task!r} != {jvm_task!r}")
                 if live and not re.search(r"^live-child: ", started.stdout, re.M):
@@ -539,7 +548,10 @@ if __name__ == "__main__":
     parser.add_argument("--keyboard", action="store_true", help="bind the original KBCb guest callback and verify live guest FIFO input")
     parser.add_argument("--bundle", type=Path, help="write the verified JVM-only boot to a new executable .jar")
     parser.add_argument("--kmain", action="store_true", help="execute original KMain against Java platform services")
+    parser.add_argument("--prompt", action="store_true", help="run one live HolyC prompt command after --kmain")
     args=parser.parse_args()
+    if args.prompt and (not args.kmain or args.live_compiler or len(args.jdk or []) > 1):
+        parser.error("--prompt requires --kmain and at most one --jdk, without --live-compiler")
     if args.kmain and not args.mouse:
         parser.error("--kmain needs --mouse")
     if args.mouse and not args.keyboard:
@@ -569,6 +581,6 @@ if __name__ == "__main__":
         else:
             heap_source = args.heap_source.resolve(strict=True) if args.heap_source else None
             run(args.run,args.jdk,args.managed,args.air_runtime.resolve(strict=True),
-                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler,args.compiler_tables,args.compiler_init,args.bundle,args.keyboard,args.mouse,args.kmain)
+                heap_source,args.capture_heap,args.tables,args.strings,args.task_init,args.second_task,args.live_compiler,args.compiler_tables,args.compiler_init,args.bundle,args.keyboard,args.mouse,args.kmain,args.prompt)
     except (OSError,ValueError,struct.error,subprocess.SubprocessError) as e:
         raise SystemExit(str(e))

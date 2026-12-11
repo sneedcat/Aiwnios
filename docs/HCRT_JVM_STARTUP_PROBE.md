@@ -406,3 +406,16 @@ The resulting archive requires only Java. The ordered-prefix count does not
 include `KMain` or later x64-specific startup records. This is a kernel
 bring-up proof, not a complete interactive system: the original terminal task,
 guest message routing, and the optional registry operation are not active yet.
+
+Add `--prompt` to the build command to include the [live HolyC command
+compiler](HOLYC_JVM_PROMPT.md). Pass `--prompt` to the resulting archive to
+enter the original `CmdLinePmt` / `ExeCmdLine` after `KMain`. For example:
+
+```sh
+printf '21*2+9;\n' |
+    java --illegal-native-access=deny -Xverify:all -jar AiwniosKMain.jar --prompt
+# boot-prompt 51
+```
+
+It compiles one signed integer statement supplied on stdin and returns. Without
+the archive's `--prompt` argument, startup runs without reading stdin.

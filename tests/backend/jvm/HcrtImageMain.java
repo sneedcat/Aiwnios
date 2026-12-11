@@ -13,7 +13,11 @@ public final class HcrtImageMain {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 0) throw new IllegalArgumentException("Boot image takes no arguments");
+        boolean prompt = args.length == 1 && args[0].equals("--prompt");
+        if (args.length != 0 && !prompt) throw new IllegalArgumentException("Only --prompt is accepted");
+        if (prompt && HcrtImageMain.class.getResource("/boot/prompt") == null)
+            throw new IllegalArgumentException("This image has no compiled HolyC prompt");
+        System.setProperty("hcrt.prompt", Boolean.toString(prompt));
         String[] entry = new String(read("arguments"), StandardCharsets.UTF_8).split("\n");
         if (entry.length != 18 && entry.length != 19)
             throw new IllegalStateException("Boot image requires the captured startup entry list");

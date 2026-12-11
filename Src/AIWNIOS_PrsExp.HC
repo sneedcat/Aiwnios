@@ -2166,7 +2166,7 @@ Bool LexConstFold(CCmpCtrl *cc,I64 *_val,I64 *_type)
         break;
       case IC_UNARY_MINUS:
 	if(sp<1) return FALSE;
-	if(ty[sp-1]) { af=stk[sp-1](F64); stk[sp-1]=-af(I64); }
+	if(ty[sp-1]) { af=stk[sp-1](F64); stk[sp-1]=(-af)(I64); }
 	else stk[sp-1]=-stk[sp-1];
 	break;
       case IC_COM:

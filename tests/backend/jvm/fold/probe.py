@@ -52,7 +52,7 @@ def compare(work,binary,boot,jdk):
         (native/name).symlink_to(boot/name)
     shutil.copyfile(HERE/'Native.HC',native/'Native.HC')
     cases=[b'1+2*3',b'(1+2)*3',b'0x1234^255',b'!0',b'~2',b'1==3',b'6>=6',
-           b'2<<4',b'(-19)/4',b'(-19)%4',b'42',b'0.125',b'-0.5',b"'AB'",
+           b'2<<4',b'(-19)/4',b'(-19)%4',b'42',b'0.125',b'-0.5',b'-1.25',b'-0.0',b"'AB'",
            b'"hello"',b'""',b'1/0',b'1+1.5',b'3`2',
            b'+'.join(str(i).encode() for i in range(250))]
     rows=[b'DumpSource("'+c.replace(b'\\',b'\\\\').replace(b'"',b'\\"')
@@ -65,6 +65,12 @@ def compare(work,binary,boot,jdk):
     expected=[l for l in ref.splitlines() if l.startswith(b'result ')]
     if len(expected)!=len(cases):
         raise ValueError(f'native parser did not produce all cases: {ref[-2500:]!r}')
+    for source,bits in ((b'-0.5',0xbfe0000000000000),
+                        (b'-1.25',0xbff4000000000000),
+                        (b'-0.0',0x8000000000000000)):
+        result=expected[cases.index(source)].split()
+        if result[1]!=b'1' or (int(result[3]) & 0xffffffffffffffff)!=bits:
+            raise ValueError(f'Native F64 sign fold defeated for {source!r}: {result!r}')
     separate=work/'runtime-only'
     separate.mkdir()
     stream=separate/'fold.cir.tsv'

@@ -5,6 +5,9 @@ I64 GraphicsBytes(I64 field) {
   case 2: return sizeof(gr_palette_std);
   case 3: return 64*sizeof(CCPU);
   case 4: return sizeof(CTask);
+  case 5: return sizeof(CMsStateGlbls);
+  case 6: return sizeof(CD3I64);
+  case 7: return sizeof(CMusicGlbls);
   }
   return 0;
 }
@@ -82,4 +85,25 @@ I64 GraphicsJobsCheck() {
     count++;
   Free(words);
   return count;
+}
+
+U0 GraphicsInitOldMouse() {
+  old_ms.pos.x=old_ms.pos.y=-1000;
+  old_ms.pos_text.x=old_ms.pos_text.y=-1000;
+  old_ms.presnap.x=old_ms.presnap.y=-1000;
+  old_ms.scale.x=old_ms.scale.y=old_ms.scale.z=1.0;
+  old_ms.timestamp=cnts.jiffies;
+  old_ms.dbl_time=0.350;
+  old_ms.show=TRUE;
+}
+
+I64 GraphicsDrainJobs(I64 *words) {
+  I64 n=0, flags=0, code;
+  while (code=ScanMsg(words,words+1)) {
+    n++;
+    if (code==MSG_KEY_DOWN && words[0]=='x') flags|=1;
+    if (code==MSG_KEY_UP && words[0]=='x') flags|=2;
+    if (code==MSG_MS_MOVE && 100<=words[0]<=200 && 100<=words[1]<=200) flags|=4;
+  }
+  return (flags<<32)|n;
 }

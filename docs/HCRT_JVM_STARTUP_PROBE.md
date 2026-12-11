@@ -475,21 +475,28 @@ The probe also launches a separate managed `Window Mgr` task using the
 original `TaskInit` and guest task queues. It runs the startup body used by
 `WinMgrTask` and the same frame routine used by `WinMgrSleep`, checks that
 the child owns the drawing state and presents the same original frame,
-then reaps it. This checkpoint does not run the permanent input/menu/job
-loop or DolDoc applications, and does not start native multicore, screen
-recording or nonempty ODE services. The fixture fails if it reaches an
-unbound service rather than substituting a Java drawing implementation.
+then reaps it. The bounded headless run does not enter the desktop event
+loop. Neither mode starts the outer `WinMgrTask` menu and window-control
+loop, DolDoc applications, multicore, screen recording or nonempty ODE
+services. The fixture fails if it reaches an unbound service rather than
+substituting a Java implementation for guest graphics.
 
 Use `java --illegal-native-access=deny -Xverify:all -jar AiwniosGraphics.jar
 --guest-desktop` to open a plain Java framebuffer view of the scheduled HolyC
-window manager's sample. The guest redraws while the window is open. Press
-Ctrl+Alt+F to see the original guest font change; close the window to reap
-the manager. There is no Java terminal toolbar in this view. The optional
-`GraphicsWindowOracle.java` runs under Xvfb, sends an actual physical key
-event with AWT Robot, and requires the visible Swing surface to transition
-between the exact known RGB checksums of the independently generated native
-frames. On systems where the default EGL tries a physical GPU under Xvfb, use
-Mesa software rendering and disable Xvfb's GLX extension.
+window manager's sample. The scheduled guest redraws and yields through
+`WinMgrSleep`, collecting keyboard and pointer input through the original
+`KbdMsgsQue` and `WinQueIPMsgs` paths. The original guest `TaskMsg` delivers
+both to the focused Adam task. Press Ctrl+Alt+F to see the original guest
+font change; close the window to reap the manager. There is no Java
+terminal toolbar in this view.
+
+The optional `GraphicsWindowOracle.java` runs under Xvfb, sends physical
+keyboard and pointer events via AWT Robot, and verifies both original
+key-down/up and pointer-movement jobs in the focused task. It also checks
+that the visible Swing surface transitions between the exact RGB checksums
+of the independently generated native frames. On systems where the default
+EGL tries a physical GPU under Xvfb, use Mesa software rendering and disable
+Xvfb's GLX extension.
 
 The probe additionally posts a paired message using the normal guest
 `TaskMsg` path and consumes it with `ScanMsg` and `JobsHndlr`. It verifies

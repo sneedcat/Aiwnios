@@ -1,3 +1,5 @@
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.awt.Rectangle;
 import java.awt.Robot;
 import java.awt.Window;
@@ -50,9 +52,18 @@ public final class GraphicsWindowOracle {
 
     public static void main(String[] args) throws Exception {
         var failure=new AtomicReference<Throwable>();
+        var captured=new ByteArrayOutputStream();
+        var output=System.out;
         var app=Thread.ofPlatform().daemon().start(()->{
-            try { HcrtImageMain.main(new String[]{"--guest-desktop"}); }
+            try (var capture=new PrintStream(captured)) {
+                System.setOut(capture);
+                HcrtImageMain.main(new String[]{"--guest-desktop"});
+            }
             catch(Throwable error) { failure.set(error); }
+            finally {
+                System.setOut(output);
+                output.print(captured);
+            }
         });
         var window=new AtomicReference<JFrame>();
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
@@ -79,6 +90,7 @@ public final class GraphicsWindowOracle {
             BufferedImage first;
             long time=System.nanoTime()+TimeUnit.SECONDS.toNanos(12);
             do {
+                if(failure.get()!=null) throw new AssertionError("Guest desktop task failed",failure.get());
                 first=paint(frame);
                 if(System.nanoTime()-time>=0) throw new AssertionError("No visible HolyC framebuffer");
                 Thread.sleep(20);
@@ -87,6 +99,8 @@ public final class GraphicsWindowOracle {
             robot.mouseMove(area.x+150,area.y+150);
             robot.mousePress(InputEvent.BUTTON1_DOWN_MASK);
             robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);
+            robot.keyPress(KeyEvent.VK_X);
+            robot.keyRelease(KeyEvent.VK_X);
             robot.keyPress(KeyEvent.VK_CONTROL);
             robot.keyPress(KeyEvent.VK_ALT);
             robot.keyPress(KeyEvent.VK_F);
@@ -96,15 +110,21 @@ public final class GraphicsWindowOracle {
             time=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
             long after;
             do {
+                if(failure.get()!=null) throw new AssertionError("Guest desktop task failed",failure.get());
                 after=checksum(paint(frame));
                 if(System.nanoTime()-time>=0) throw new AssertionError("Real key did not change the guest frame");
                 Thread.sleep(20);
             } while (after!=AUXILIARY);
-            System.out.printf("guest-graphics-window 640x480 keyboard changed pixels: %08x -> %08x%n",before,after);
+            output.printf("guest-graphics-window 640x480 keyboard changed pixels: %08x -> %08x%n",before,after);
         } finally {
             SwingUtilities.invokeAndWait(()->frame.dispatchEvent(new WindowEvent(frame,WindowEvent.WINDOW_CLOSING)));
         }
         app.join(15000);
         if(app.isAlive() || failure.get()!=null) throw new AssertionError("Guest UI did not close cleanly",failure.get());
+        String line=captured.toString().lines().filter(s->s.startsWith("boot-graphics-input-jobs "))
+            .findFirst().orElseThrow(()->new AssertionError("Original window pump produced no guest Jobs report"));
+        String[] parts=line.split(" ");
+        if (Long.parseLong(parts[1])<3 || Long.parseLong(parts[2])!=7)
+            throw new AssertionError("WinMgrSleep did not route the real X down/up and mouse movement: "+line);
     }
 }

@@ -64,6 +64,11 @@ public final class HcrtMouse implements AutoCloseable {
         Thread.onSpinWait();
     }
 
+    public static void applyPosition(long x,long y,long z,long left,long right) throws Exception {
+        current().guest.getMethod("MsUpdate",long.class,long.class,long.class,long.class,long.class)
+            .invoke(null,x,y,z,left,right);
+    }
+
     public static long mouse() { return current().state.address(); }
     public static long last() { return current().last.address(); }
     public static long grid() { return current().grid.address(); }
@@ -78,6 +83,18 @@ public final class HcrtMouse implements AutoCloseable {
                 return segment.asSlice(address-segment.address(),size);
         }
         throw new IndexOutOfBoundsException("Mouse memory operation outside live globals");
+    }
+
+    /** Bound source or target for the original WinQueIPMsgs state copies. */
+    static MemorySegment stateTail(long address) {
+        var scope=ACTIVE.get();
+        if (scope==null) return null;
+        for (var segment : new MemorySegment[]{scope.state,scope.last}) {
+            long offset=address-segment.address();
+            if (Long.compareUnsigned(offset,segment.byteSize())<0)
+                return segment.asSlice(offset);
+        }
+        return null;
     }
 
     public static long memSet(long dst,long value,long size) {

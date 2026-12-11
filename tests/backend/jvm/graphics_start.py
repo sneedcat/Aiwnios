@@ -13,7 +13,8 @@ DISPLAY = "aiwnios/runtime/GuestDisplay"
 DATA = {
     "gr": "graphics", "gr_palette_std": "stdPalette", "gr_cur_palette": "currentPalette",
     "sys_winmgr_task": "manager", "sys_task_being_scrn_updated": "drawingTask",
-    "winmgr": "winmgr", "ode_alloced_factor": "odeFactor", "fp_set_std_palette": "setStdPalette",
+    "winmgr": "winmgr", "old_ms": "oldMouse", "jvm_single_ms": "clickOrigin",
+    "music": "music", "ode_alloced_factor": "odeFactor", "fp_set_std_palette": "setStdPalette",
 }
 CODE = {"PaletteSetStd": 0, "DCTransform": 4, "DCLighting": 5, "SCRoutine": 1}
 
@@ -43,6 +44,12 @@ extern U0 SpawnCore(U0(*fp)(I64),CCPU *,I64);
 extern CTask *adam_task;
 extern U0 DrawWindowNew();
 extern I64 __GetTicksHP();
+extern I64 __GetTicks();
+extern CMsStateGlbls old_ms;
+extern CD3I64 jvm_single_ms;
+extern U0 CheckForKBData();
+extern U0 JvmUnsupportedMedia();
+
 extern U0 WinMgrStart();
 extern I64 WinMgrRenderFrame();
 extern I64 JvmGraphicsExecute(U8 *);
@@ -85,6 +92,16 @@ def prepare(binary, root, out, env):
                         b"      tmpc->res=JvmGraphicsExecute(tmpc->aux_str);")
     if jobs.count(b"try") or b"JvmGraphicsExecute" not in jobs:
         raise ValueError("Original job exception boundaries changed")
+    pointer = body("WinMgr.HC",b"I64 WinQueIPMsgs(",b"U0 WinCalcIdles(")
+    # Give the function-local static its own bounded cell in the live JVM image.
+    pointer = pointer.replace(b"  static CD3I64 single_ms={0,0,0};\n",b"").replace(b"single_ms",b"jvm_single_ms")
+    wm_sleep = body("WinMgr.HC",b"I64 WinMgrSleep(",b"CDoc *WinCursorPosSet(")
+    # Idle media contributes no output. Reject active media instead of skipping it.
+    a = wm_sleep.index(b"    if (scrncast.record")
+    b = wm_sleep.index(b"    winmgr.updates++;",a)
+    wm_sleep = wm_sleep[:a]+(
+        b"    if (scrncast.record || scrncast.dc || music.cur_song || music.cur_song_task) JvmUnsupportedMedia();\n"
+    )+wm_sleep[b:]
     code.write_bytes(b"\n".join([
         DECLS,graphics,pal_init,
         body("FULL_PACKAGE.HC",b"U0 InitCPUs(",b"\nInitCPUs;"),
@@ -102,7 +119,8 @@ def prepare(binary, root, out, env):
         b"extern F64 JvmGraphicsSeconds(); extern U0 GraphicsFixtureSetup();",
         b"U0 GraphicsInitManager(CTask *root) {"
         b"winmgr.fps=WINMGR_FPS;winmgr.ideal_refresh_tS=winmgr.last_refresh_tS=JvmGraphicsSeconds;"
-        b"winmgr.t=CAlloc(sizeof(CWinMgrTimingGlbls));ode_alloced_factor=0.75;"
+        b"winmgr.t=CAlloc(sizeof(CWinMgrTimingGlbls));"
+        b"winmgr.t->last_calc_idle_time=winmgr.last_refresh_tS;ode_alloced_factor=0.75;"
         b"GraphicsFixtureSetup;}",
         b"U0 GraphicsOpen() { DrawWindowNew; }",
 
@@ -120,7 +138,13 @@ def prepare(binary, root, out, env):
         body("Display.HC",b"U0 WinDerivedValsUpdate(",b"Bool WinInside("),
         body("Win.HC",b"public U0 WinScrollNull(",b"U0 DrawMs("),
         body("Win.HC",b"public Bool WinHorz(",b"public U0 WinTileHorz("),
-        body("WinMgr.HC",b"I64 WinMgrRenderFrame(",b"I64 WinMgrSleep("),
+        pointer,wm_sleep,
+        body("WinMgr.HC",b"U0 WinCalcIdles(",b"I64 WinMgrSleep("),
+        body("Win.HC",b"U0 WinMsUpdate(",b"I64 WinOnTopWindows("),
+        body("Keyboard.HC",b"I64 KbdMsgsQue(",b"I64 KbdMsEvtTime("),
+        body("KDataTypes.HC",b"U0 FifoI64Flush(",b"I64 FifoI64Cnt("),
+        body("CtrlsA.HC",b"Bool CtrlInsideRect(",b"U0 DrawCtrls("),
+        body("KMisc.HC",b"U0 SleepUntil(",b"U0 Sleep("),
         body("WinMgr.HC",b"U0 WinMgrStart(",b"U0 WinMgrTask("),
         body("KMisc.HC",b"F64 tS(",b"Bool Blink("),
         body("KTask.HC",b"U0 TaskDerivedValsUpdate(",b"I64 ExeCmdLine("),
@@ -129,6 +153,7 @@ def prepare(binary, root, out, env):
         body("KMath.HC",b"I64 ClampI64(",b"#ifdef BOOTSTRAP"),
         body("KMath.HC",b"I64 SqrI64(",b"public U0 R2P("),
         body("KMathB.HC",b"F64 Clamp(",b"U64 ClampU64("),
+        body("KMathB.HC",b"F64 Max(",b"/*F64 Pow10I64("),
         body("KMathB.HC",b"I64 AbsI64(",b"\n}").split(b"\n}",1)[0]+b"\n}",
         body("KMathB.HC",b"#define LIN_CONGRUE_A",b"I32 RandI32("),
         body("KHashA.HC",b"I64 HashStr(",b"CHash **HashBucketFind("),
@@ -147,12 +172,14 @@ def prepare(binary, root, out, env):
         "Mat4x4MulXYZ","DCTransform","Mat4x4IdentEqu","Mat4x4NormSqr65536","DCLighting",
         "DCFill","DCRst","DCAlias","DCNew","DCDel","GrRopEquU8NoClipping","GrPlot0",
         "TextChar","TextLenStr","TextBorder","TextRect","DrawCtrls","WinDerivedValsUpdate",
-        "WinScrollNull","WinScrollRestore","WinHorz","WinVert","WinMgrRenderFrame","WinMgrStart","tS","TaskDerivedValsUpdate","Blink","BreakLock","ClampI64","Clamp",
-        "SqrI64","DistSqrI64","AbsI64","RandU16","HashStr","HashMix","HashIdx","HashFind",
+        "WinScrollNull","WinScrollRestore","WinHorz","WinVert","WinMgrRenderFrame","WinMgrStart",
+        "WinMgrSleep","WinCalcIdles","WinQueIPMsgs","WinMsUpdate","WinRefocus",
+        "KbdMsgsQue","FifoI64Flush","CtrlInsideRect","CtrlInside","SleepUntil","GrScaleZoom","tS","TaskDerivedValsUpdate","Blink","BreakLock","ClampI64","Clamp",
+        "Max","SqrI64","DistSqrI64","AbsI64","RandU16","HashStr","HashMix","HashIdx","HashFind",
         "HashSingleTableFind","HashAdd","HashTableNew","HashLstAdd","HashDefineLstAdd","TaskValidate",
         "ODEsUpdate","GrUpdateTaskODEs","GrUpdateTaskWin","GrUpdateTasks","GrFixZoomScale","GrZoomInScrn",
         "GrUpdateTextBG","GrUpdateTextFG","DCBlotColor8","GrUpdateScrn",
-        "GraphicsBytes","GraphicsInspect","GraphicsWriteSample","GraphicsSpawnedSetup","GraphicsSpawnedCleanup",
+        "GraphicsBytes","GraphicsInspect","GraphicsWriteSample","GraphicsSpawnedSetup","GraphicsSpawnedCleanup","GraphicsInitOldMouse","GraphicsDrainJobs",
     ]
     imports = {
         "CAlloc":f"{HEAP}.calloc:(JJ)J","MAlloc":f"{HEAP}.malloc:(JJ)J",
@@ -166,7 +193,13 @@ def prepare(binary, root, out, env):
         "Exit":f"{HOST}.unsupportedExit:()V",
         "JvmGraphicsExecute":f"{HOST}.unsupportedCommand:(J)J",
         "JvmGraphicsSpin":f"{HOST}.pause:()V","JvmGraphicsSeconds":f"{HOST}.seconds:()D",
-        "DrawWindowNew":f"{DISPLAY}.drawWindowNew:()V","__GetTicksHP":"aiwnios/runtime/GuestHostIO.ticksMicros:()J",
+        "DrawWindowNew":f"{DISPLAY}.drawWindowNew:()V","__GetTicks":"aiwnios/runtime/GuestHostIO.ticksMillis:()J",
+        "CheckForKBData":"aiwnios/runtime/HcrtKeyboard.checkForKbData:()V",
+        "ScanCode2Char":"aiwnios/runtime/HcrtKeyboard.decode:(J)J",
+        "FifoI64Rem":"aiwnios/runtime/HcrtKeyboard.fifoRemove:(JJ)J@2",
+        "MsUpdate":"aiwnios/runtime/HcrtMouse.applyPosition:(JJJJJ)V",
+        "JvmUnsupportedMedia":f"{HOST}.unsupportedMedia:()V",
+        "__GetTicksHP":"aiwnios/runtime/GuestHostIO.ticksMicros:()J",
         "SpawnCore":f"{HOST}.unsupportedCpu:(JJJ)V","throw":f"{HOST}.fail:(JJ)V",
         "IsCmdLineMode2":f"{HOST}.isCmdLineMode2:()J",
         "TermSize":f"{HOST}.termSize:(JJ)V@3","GrUpdateTextModeText":f"{HOST}.textMode:()V",
@@ -179,15 +212,18 @@ def prepare(binary, root, out, env):
     data = {n:f"{HOST}.{m}:()J" for n,m in DATA.items()}
     data.update(sys_semas="aiwnios/runtime/HcrtKernel.semas:()J",
                 scrncast="aiwnios/runtime/HcrtKernel.screencast:()J",
+                ms="aiwnios/runtime/HcrtMouse.mouse:()J",ms_last="aiwnios/runtime/HcrtMouse.last:()J",
+                ms_hard="aiwnios/runtime/HcrtMouse.hardware:()J",
+                kbd="aiwnios/runtime/HcrtKeyboard.keyboard:()J",
                 fp_update_ctrls="aiwnios/runtime/HcrtKernel.ctrls:()J",
                 cnts=f"{HOST}.counts:()J",sys_focus_task=f"{HOST}.focus:()J",
-                text=f"{TASK}.text:()J",adam_task="aiwnios/runtime/HcrtCompilerStartup.adamField:()J",
+                text=f"{TASK}.text:()J",adam_task=f"{HOST}.adamField:()J",
                 target_fps=f"{HOST}.targetFps:()J",cpu_structs=f"{HOST}.cpu:()J")
     callbacks = {n:f"{HOST}.{n}:()J" for n in CODE}
     opts = [word for flag, imports in (("--import",imports),("--data-import",data),("--code-address",callbacks))
             for n,m in imports.items() for word in (flag,f"{n}={m}")]
     subprocess.run([sys.executable, ROOT/"tools/holyc-to-jvm.py", "--unsafe","--module",
-                    "--managed-indirect","DrawCtrls,GrUpdateTaskWin,GrUpdateScrn,TaskDerivedValsUpdate,JobRunOne",*opts,
+                    "--managed-indirect","DrawCtrls,GrUpdateTaskWin,GrUpdateScrn,TaskDerivedValsUpdate,JobRunOne,CtrlInside",*opts,
                     binary,root,code,",".join(methods),out/"HcrtCompiledGraphics.class"],
                    env=env,check=True,timeout=60)
 

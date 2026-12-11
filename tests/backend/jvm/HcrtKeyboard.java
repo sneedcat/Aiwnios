@@ -14,6 +14,7 @@ import java.util.Map;
 public final class HcrtKeyboard implements AutoCloseable {
     private static final String DEFAULT_KEYS = "aAz-09", SIGNATURE = "JJ:J";
     private static final ThreadLocal<HcrtKeyboard> ACTIVE = new ThreadLocal<>();
+    private static final ThreadLocal<Long> CARRIER = new ThreadLocal<>();
     private final Arena arena = Arena.ofShared();
     private final GuestDisplay display;
     private final Class<?> guest;
@@ -53,20 +54,35 @@ public final class HcrtKeyboard implements AutoCloseable {
 
     private static HcrtKeyboard current() {
         var scope = ACTIVE.get();
-        if (scope == null || scope.task != TaskContext.load(0, 0xf0))
+        Long owner=CARRIER.get();
+        if (scope == null || (owner==null?scope.task:owner) != TaskContext.load(0, 0xf0))
             throw new IllegalStateException("Inactive keyboard scope");
         return scope;
     }
 
-    /** Only the scheduled Adam input pump may borrow the registered keyboard. */
-    AutoCloseable enterWorker() {
-        if (ACTIVE.get()!=null || task!=TaskContext.load(0,0xf0))
-            throw new IllegalStateException("Keyboard worker needs Adam context");
+    /** Borrow the registered platform keyboard on a specific scheduled task. */
+    AutoCloseable enterWorker() { return enterWorker(task); }
+    AutoCloseable enterWorker(long owner) {
+        if (ACTIVE.get()!=null || CARRIER.get()!=null || owner==0 || owner!=TaskContext.load(0,0xf0))
+            throw new IllegalStateException("Keyboard worker needs its live task context");
+        CARRIER.set(owner);
         ACTIVE.set(this);
         return () -> {
-            if (ACTIVE.get()!=this) throw new IllegalStateException("Mismatched keyboard worker");
+            if (ACTIVE.get()!=this || CARRIER.get()!=owner)
+                throw new IllegalStateException("Mismatched keyboard worker");
             ACTIVE.remove();
+            CARRIER.remove();
         };
+    }
+
+    public static void checkForKbData() throws Exception {
+        var keyboard=current();
+        NativeMemory.store(keyboard.call("KeyboardJiffies"),GuestHostIO.ticksMillis(),Long.BYTES);
+        keyboard.pump();
+    }
+
+    public static long decode(long scan) throws Exception {
+        return (long)current().guest.getMethod("ScanCode2Char",long.class).invoke(null,scan);
     }
 
     public long keyScan(char key, boolean ctrlAlt) throws Exception {

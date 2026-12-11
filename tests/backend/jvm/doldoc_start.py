@@ -9,6 +9,7 @@ from taskinit_full import ROOT, body
 HOST = "aiwnios/runtime/HcrtDolDoc"
 HEAP = "aiwnios/runtime/DataHeap"
 DOCS = Path(__file__).with_name("DolDocChecks.HC")
+STYLE = Path(__file__).with_name("DolDocStyle.HC")
 
 def export(binary, root, out, env):
     code = out/"DolDoc.HC"
@@ -39,36 +40,59 @@ def export(binary, root, out, env):
     recalc=body("DocRecalc.HC",b"I64 DocWordWrapDel(")
     index=recalc.index(b"public Bool DocRecalc(")
     main=recalc[index:]
-    main=main.replace(b"i,ii,j,k,x,x0,y,y0",b"i,ii,j,x0,y0")
-    main=main.replace(b"col2,best_col=0,best_d",b"col2,best_d").replace(b",*best_doc_e,",b",").replace(b",buf[STR_LEN]",b"")
-    main=re.sub(rb'(?<![\w>\.])\b(best_doc_e|best_col|x|y|k|buf)\b',rb'jvm_state->\1',main)
-    # Keep the original text, line, and tab logic. Full rich layout exceeds
-    # the JVM method limit; traversing any omitted entry is an explicit error.
-    cases=main.index(b"      case DOCT_HEX_ED:")
-    after_hex=main.index(b"      case DOCT_NEW_LINE:",cases)
-    main=main[:cases]+main[after_hex:]
-    other=main.index(b"      case DOCT_PAGE_BREAK:")
-    end=main.index(b"      default:",main.index(b"      case DOCT_TYPES_NUM-1:",other))
-    tail=main.index(b"\n    }",end)
-    main=main[:other]+b"      default: JvmUnsupportedDocLayout; break;"+main[tail:]
-    # The validated normal calculation neither scrolls nor paints a cursor.
-    cursor=main.index(b"    if (recalc_flags&RECALCF_HAS_CURSOR) {",
-                      main.index(b"    doc->line=doc->y+1;"))
-    merge=main.index(b"  if (!same_win) {",main.index(b"  //LOOK HERE",cursor))
-    main=main[:cursor]+b"  }\n"+main[merge:]
+    decl_start=main.index(b"  I64 i,ii")
+    decl_end=main.index(b"  if (!doc",decl_start)
+    fields={
+        b"I64":b"i ii j k x x0 y y0 D d2 col col2 best_col best_d xx yy zz num_entries i_jif cur_u8_attr"
+               b" tmp_u32_attr cursor_y left_margin right_margin y_plot_top y_plot_bottom top left bottom right"
+               b" width height scroll_x scroll_y pix_top pix_left",
+        b"CDocEntry *":b"doc_e doc_e2 best_doc_e next_clear_found added_cursor",
+        b"CDocBin *":b"tmpb", b"CDocSettings *":b"s",
+        b"Bool":b"del_doc_e skipped_update tree_collapsed same_win more find_cursor blink_flag full_refresh unlock clear_holds",
+        b"CTask *":b"win_task mem_task", b"CDC *":b"dc", b"U8 *":b"bptr ptr",
+        b"U8":b"ch", b"U32 *":b"u32_ptr hl", b"I32 *":b"depth_buf", b"CWinScroll *":b"vss hss",
+        b"CHashDefineStr *":b"tmph",
+    }
+    declarations=b" ".join(t+b" "+name+b";" for t,names in fields.items() for name in names.split())
+    state=b"class CJvmDocRecalcScratch { "+declarations+b" U8 buf[STR_LEN]; };\n"
+    main=main[:decl_start]+b"  F64 cur_time=tS;\n"+main[decl_end:]
+    add_after=b"  if (!doc || doc->doc_signature!=DOC_SIGNATURE_VAL) return FALSE;"
+    main=main.replace(add_after,add_after+b"""
+  CJvmDocRecalcScratch *jvm_state=CAlloc(sizeof(CJvmDocRecalcScratch));
+  if (!jvm_state) JvmUnsupportedDocLayout;
+  best_d=I64_MAX;
+  cursor_y=I64_MIN;
+  full_refresh=TRUE;
+""",1)
+    main=main.replace(b"        return FALSE; //Bail-out",b"        {Free(jvm_state);return FALSE;} //Bail-out")
+    main=main.replace(b"\treturn FALSE; //Bail-out",b"\t{Free(jvm_state);return FALSE;} //Bail-out")
+    main=main.replace(b"    DocUnlock(doc);\n    return FALSE;",b"    DocUnlock(doc);\n    Free(jvm_state);\n    return FALSE;",1)
     main=main.replace(b"  win_task=doc->win_task;",b"""  if (!(doc->flags & (DOCF_PLAIN_TEXT|DOCF_PLAIN_TEXT_TABS)) ||
       !(doc->flags & DOCF_NO_CURSOR) ||
       (recalc_flags!=RECALCt_NORMAL && recalc_flags!=RECALCt_TO_SCRN))
     JvmUnsupportedDocLayout;
   win_task=doc->win_task;""",1)
-    main=main.replace(b"  win_task=doc->win_task;",b"  CJvmDocRecalcScratch *jvm_state=CAlloc(sizeof(CJvmDocRecalcScratch));\n  win_task=doc->win_task;",1)
+    local=list(name for names in fields.values() for name in names.split())+[b"buf"]
+    # Do not rewrite member names, literals or comments when binding locals.
+    tokens=rb"""//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"""
+    local_refs=rb'(?<!->)(?<![\w\.])\b('+b"|".join(local)+rb')\b'
+    main=re.sub(tokens+local_refs,lambda m:b"jvm_state->"+m[1] if m[1] else m[0],main)
     main=main.replace(b"  return TRUE;",b"  Free(jvm_state);\n  return TRUE;")
-    main=main.replace(b'MStrPrint("<%d>",doc_e->bin_num)',b'JvmUnsupportedDocString')
+    main=main.replace(b'MStrPrint("<%d>",jvm_state->doc_e->bin_num)',b'JvmUnsupportedDocString')
     main=re.sub(rb'StrPrint\(jvm_state->buf,"[^"]+",[^;\n]+\);',b'JvmUnsupportedDocLayout;',main)
     if b"StrPrint(" in main or b"return TRUE;" not in main:
         raise ValueError("Unexpected rich formatter or return")
-    recalc=(recalc[:index]+b"class CJvmDocRecalcScratch { I64 x,y,k,best_col; CDocEntry *best_doc_e; U8 buf[STR_LEN]; };\n"+
-            main)
+    # Keep the entire original type switch and its internal labels in its
+    # own direct method; both halves use the same bounded temporary state.
+    start=main.index(b"    switch (jvm_state->doc_e->type_u8)")
+    finish=main.index(b"\n    if (jvm_state->doc_e->de_flags & DOCEF_HAS_BORDER)",start)
+    item=b"U0 JvmDocRecalcItem(CDoc *doc,I64 recalc_flags,F64 cur_time,CJvmDocRecalcScratch *jvm_state) {\n"
+    item+=main[start:finish]+b"\n}\n"
+    main=main[:start]+b"    JvmDocRecalcItem(doc,recalc_flags,cur_time,jvm_state);\n"+main[finish:]
+    finish=main.index(b"  if (jvm_state->full_refresh) {\n    if (doc->cur_entry==doc")
+    tail=b"Bool JvmDocRecalcTail(CDoc *doc,I64 recalc_flags,CJvmDocRecalcScratch *jvm_state) {\n"+main[finish:]
+    main=main[:finish]+b"  return JvmDocRecalcTail(doc,recalc_flags,jvm_state);\n}\n"
+    recalc=recalc[:index]+state+item+tail+main
     doc_globs = body("MakeDoc.HC",b"public class CDolDocGlbls",b"MemSet(&doldoc").replace(
         b"} doldoc;",b"};\nextern CDolDocGlbls doldoc;")
     gr_globs=(ROOT/"Src/GrGlbls.HC").read_bytes().replace(b"} gr;",b"};\nextern CGrGlbls gr;")
@@ -103,16 +127,16 @@ def export(binary, root, out, env):
         body("DocDblBuf.HC",b"public CDoc *DocPut(",b"public CDoc *DocDisplay("),
         body("DocForm.HC",b"U0 DocFormFwd(",b"U0 DocDataFmt("),
         body("DocRecalcLib.HC",b"public U0 DocTop(",b"public U0 DocCenter("),
-        DOCS.read_bytes(),
+        DOCS.read_bytes(),STYLE.read_bytes(),
     ]))
     methods = [
         "QueIns","QueInsRev","QueRem","QueInit","LBEqu","DocLock","DocUnlock","IsEditableText",
         "DocEntryNewBase","DocEntryNewTag","DocEntryDel","DocUndoDel","DocRemSoftNewLines","DocInsEntry",
         "DocRst","DocDel","DocNew","DocPutS","DocWrite","DocSave","DocPut","DocFormFwd","DocFormBwd",
-        "DocTop","EdLeftClickLink","DocRecalc","DocWordWrapDel","DocRecalcXY","DocSplitTag","DocWordWrapAdd","DocTmpAttr",
+        "DocTop","EdLeftClickLink","DocRecalc","JvmDocRecalcItem","JvmDocRecalcTail","DocWordWrapDel","DocRecalcXY","DocSplitTag","DocWordWrapAdd","DocTmpAttr",
         "JvmDocLayout","JvmDocExercise","JvmDocBitmaps","JvmDocDefaults","StrUtil","BreakLock",
         "DocPutKey","ChkDollarBufSize","EdCharIns","DocCaptureUndo","JvmDocEntryNewChar",
-        "JvmDocAttach","JvmDocDetach","JvmDocPaint","JvmDocMessage","TextLenAttr","TextLenAttrStr",
+        "JvmDocAttach","JvmDocDetach","JvmDocPaint","JvmDocMessage","TextLenAttr","TextLenAttrStr","JvmDocStyleGeometry",
     ]
     imports={
         "CAlloc":f"{HEAP}.calloc:(JJ)J","MAlloc":f"{HEAP}.malloc:(JJ)J",
@@ -147,7 +171,7 @@ def export(binary, root, out, env):
                     for name,(arity,result) in unbound.items()})
     imports.update({
         "MAllocIdent":f"{HOST}.cloneAllocation:(JJ)J",
-        "StrOcc":f"{HOST}.occurrences:(JJ)J",
+        "AStrNew":f"{HOST}.unsupported1J:(J)J","StrOcc":f"{HOST}.occurrences:(JJ)J",
         "Spaces2Tabs":f"{HOST}.unsupported2J:(JJ)J","JvmDocMin":"java/lang/Math.min:(JJ)J",
         "WinToTop":"HcrtCompiledGraphics.WinToTop:(JJ)J",
         "TextLenStr":"HcrtCompiledGraphics.TextLenStr:(JJJJJJ)J",
@@ -175,7 +199,7 @@ def export(binary, root, out, env):
 
 def reference(binary,root,env):
     script=root/"DolDocNativeOracle.HC"
-    script.write_bytes(Path(__file__).with_name(script.name).read_bytes())
+    script.write_bytes(STYLE.read_bytes()+Path(__file__).with_name(script.name).read_bytes())
     run=subprocess.run([binary,"-F","-dc",script.name],cwd=root,env=env,capture_output=True,
                        encoding="utf-8",check=True,timeout=60)
     if "Native DolDoc writes 2" not in run.stdout.splitlines():
@@ -189,4 +213,8 @@ def reference(binary,root,env):
         if data!=expected:
             raise ValueError(f"Unexpected native DocWrite content: {data!r}")
         checked.append(f"boot-doldoc-{kind} {len(data)} {hashlib.sha256(data).hexdigest()}")
+    style=re.findall(r"^Native DolDoc style ([0-9A-F]{16})$",run.stdout,re.M)
+    if len(style)!=1 or style[0]=="0000000000000000":
+        raise ValueError(f"Native styled layout was not verified: {run.stdout[-2000:]}")
+    checked.append(f"boot-doldoc-style {style[0]}")
     return checked

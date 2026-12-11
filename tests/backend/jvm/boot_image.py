@@ -63,7 +63,7 @@ def emit(java, output, classes, args, startup_flags, checked):
                              check=True, timeout=60, text=True, capture_output=True, input=input_command)
         if prompt and not terminal:
             verify_smoke(run.stdout)
-        proof = r"^(?:boot-(?:def|cmp|misc|key|keyboard|mouse|mouse-sdl|kmain|prompt|terminal|graphics|graphics-frame|graphics-manager|graphics-jobs|graphics-menu|doldoc-write|doldoc-key)|task-(?:second|yield|spawn)|JVM HCRT initializers:) [^\r\n]+$"
+        proof = r"^(?:boot-(?:def|cmp|misc|key|keyboard|mouse|mouse-sdl|kmain|prompt|terminal|graphics|graphics-frame|graphics-manager|graphics-jobs|graphics-menu|doldoc-write|doldoc-key|doldoc-style)|task-(?:second|yield|spawn)|JVM HCRT initializers:) [^\r\n]+$"
         if re.findall(proof, run.stdout, re.M) != re.findall(proof, checked, re.M):
             raise ValueError("Standalone boot differs from the checked JVM transcript")
         os.link(staged, output)

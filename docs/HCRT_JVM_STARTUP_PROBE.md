@@ -537,7 +537,10 @@ boot checkpoint, not a persistent editor for host files.
 The separate `GraphicsDocumentWindowOracle.java` Robotic Xvfb test
 types into the document, verifies the changed guest pixels, then saves
 through physical Alt+Down. Its complete saved file matches the native
-oracle for that edit. Rich entries and unbound editor commands remain
-outside the checkpoint. Full DocRecalc exceeds the JVM method-size limit;
-the restricted emitter retains its original plain text, tab, and newline
-logic, and rejects unsupported layout requests.
+oracle for that edit. Full DocRecalc is too big for one JVM method; the
+image emits its original entry switch and finalization separately, using
+one bounded context per calculation. A separate native/JVM data oracle
+also checks the original foreground, cursor-movement, tab, and newline
+geometry. The live editor still accepts only its bound plaintext mode:
+rich document parsing, full editor commands and other layout modes
+remain outside this checkpoint.

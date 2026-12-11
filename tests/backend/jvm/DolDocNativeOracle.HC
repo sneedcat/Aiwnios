@@ -16,4 +16,8 @@ U0 NativeDocSave(U8 *path,U8 *keys)
 NativeDocSave("T:/DolDocSaved.txt","(EDIT)");
 NativeDocSave("T:/DolDocEditor.txt","x");
 "Native DolDoc writes 2\n";
+U8 *head=StrNew("A"),*other=StrNew("B\tC\n");
+"Native DolDoc style %016X\n",JvmDocStyleGeometry(head,other);
+Free(other);
+Free(head);
 ExitAiwnios(0);

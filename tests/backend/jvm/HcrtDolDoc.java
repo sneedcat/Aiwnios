@@ -64,6 +64,12 @@ public final class HcrtDolDoc implements AutoCloseable {
                     System.out.printf("boot-doldoc-write %d %s%n",edited.length,digest(edited));
                     edited=doc.edit(destination,"x");
                     System.out.printf("boot-doldoc-key %d %s%n",edited.length,digest(edited));
+                    long a=doc.allocate("A"), b=doc.allocate("B\tC\n");
+                    try {
+                        long style=(long)doc.guest.getMethod("JvmDocStyleGeometry",long.class,long.class).invoke(null,a,b);
+                        if(style==0) throw new AssertionError("Guest styled layout failed");
+                        System.out.printf("boot-doldoc-style %016X%n",style);
+                    } finally {free(b); free(a);}
                 } finally { ACTIVE.remove(); }
             }
         } finally {

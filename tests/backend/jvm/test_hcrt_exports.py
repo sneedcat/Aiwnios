@@ -125,6 +125,19 @@ QUEUE_CASES = [
     ("1+;", "error"), ("51;", 51),
 ]
 
+# Native ExePutS2 discards a bare bit intrinsic's result. Consume its
+# value inside an expression so both backends must return the old bit.
+BIT_CASES = [
+    ("U8 bits[16];", None),
+    ("Bts(bits,10)+0;", 0), ("Bts(bits,10)+0;", 1), ("Bt(bits,10)+0;", 1),
+    ("LBtr(bits,10)+0;", 1), ("LBtc(bits,10)+0;", 0), ("LBEqu(bits,10,0);", 1),
+    ("Btc(bits,10)+0;", 0), ("Btr(bits,10)+0;", 1),
+    ("LBts(&bits[2],-8)+0;", 0), ("bits[1];", 1),
+    ("LBts(bits,127)+0;", 0), ("bits[15];", 128),
+    ("LBEqu(bits,127,7);", 1), ("LBtr(bits,127)+0;", 1), ("bits[15];", 0),
+    ("1+;", "error"), ("51;", 51),
+]
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jar", type=Path)
@@ -157,6 +170,8 @@ def main():
                          "memory-exports", MEMORY_CASES, b"session 27 1 51\ndefinitions 4")
         persistent_cases(args.native.resolve(), native, env, java, options,
                          "queue-exports", QUEUE_CASES, b"session 12 1 51\ndefinitions 11")
+        persistent_cases(args.native.resolve(), native, env, java, options,
+                         "bit-exports", BIT_CASES, b"session 16 1 51\ndefinitions 1")
 
 
 if __name__ == "__main__":

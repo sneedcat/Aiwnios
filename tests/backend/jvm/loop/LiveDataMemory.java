@@ -52,6 +52,42 @@ public final class LiveDataMemory {
     public static long MemSetU16(long dst,long value,long count) {return fillWords(dst,value,count,2);}
     public static long MemSetU32(long dst,long value,long count) {return fillWords(dst,value,count,4);}
     public static long MemSetU64(long dst,long value,long count) {return fillWords(dst,value,count,8);}
+    // A bit index is signed relative to a byte pointer, not masked to
+    // a machine word. Both ends must belong to the same live allocation.
+    // The heap monitor serializes the byte update with free and other
+    // bit operations even when two guest activities share an owner.
+    private enum BitOperation { TEST, SET, RESET, COMPLEMENT }
+    private static long bit(long base,long index,BitOperation operation) {
+        synchronized(DataHeap.currentOwner()) {
+            long delta=index>>3;
+            var bytes=range(base,1);
+            if(delta<0) {
+                var earlier=range(Math.addExact(base,delta),1);
+                if(earlier.byteSize()+delta!=bytes.byteSize())
+                    throw new IndexOutOfBoundsException("Bit index outside guest allocation");
+                bytes=earlier;
+                delta=0;
+            }
+            int mask=1<<((int)index&7);
+            int old=Byte.toUnsignedInt(bytes.get(ValueLayout.JAVA_BYTE,delta));
+            int next=switch(operation) {
+            case TEST -> old;
+            case SET -> old|mask;
+            case RESET -> old&~mask;
+            case COMPLEMENT -> old^mask;
+            };
+            if(next!=old) bytes.set(ValueLayout.JAVA_BYTE,delta,(byte)next);
+            return (old&mask)==0?0:1;
+        }
+    }
+    public static long Bt(long base,long index) {return bit(base,index,BitOperation.TEST);}
+    public static long Bts(long base,long index) {return bit(base,index,BitOperation.SET);}
+    public static long Btr(long base,long index) {return bit(base,index,BitOperation.RESET);}
+    public static long Btc(long base,long index) {return bit(base,index,BitOperation.COMPLEMENT);}
+    public static long LBEqu(long base,long index,long value) {
+        return bit(base,index,value==0?BitOperation.RESET:BitOperation.SET);
+    }
+
     // CQue stores { next, last }. Never pass unchecked, mutable embedded
     // links to a native-memory method. Resolve every affected node before
     // the first write, then operate on those same checked segments.

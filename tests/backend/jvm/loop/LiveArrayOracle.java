@@ -16,6 +16,11 @@ public final class LiveArrayOracle {
         LiveDataMemory.MemSet(array,0x53,32);
         rejected(()->LiveDataMemory.MemSet(array+30,0,3));
         rejected(()->LiveDataMemory.MemSet(array,0,-1));
+        rejected(()->LiveDataMemory.Bts(array,256));
+        rejected(()->LiveDataMemory.Btc(array,-1));
+        rejected(()->LiveDataMemory.Btr(array+2,-17));
+        rejected(()->LiveDataMemory.Bt(array,Long.MAX_VALUE));
+        rejected(()->LiveDataMemory.LBEqu(array,Long.MIN_VALUE,1));
         rejected(()->LiveDataMemory.MemSetU16(array+29,42,2));
         rejected(()->LiveDataMemory.MemSetU32(array+29,42,1));
         rejected(()->LiveDataMemory.MemSetU64(array,42,Long.MAX_VALUE));

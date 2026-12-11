@@ -38,7 +38,8 @@ public final class PromptHost {
     private record RecordType(String name,long size,List<Field> fields) {}
     private record Definition(AirWordClass.Function prototype,MethodHandle handle,Parameter returnType,
                               List<Parameter> parameters,Map<Integer,Long> defaults,long token) {}
-    private record Global(String name,long address,long raw,long extent,AirWordClass.Type type) {}
+    private record Global(String name,long address,Parameter parameter,long extent,long width,AirWordClass.Type type,
+                          Map<String,RecordType> records) {}
 
     /** Only explicit source diagnostics take the guest compiler recovery path. */
     private static final class SourceFailure extends IllegalArgumentException {
@@ -65,6 +66,7 @@ public final class PromptHost {
         final LinkedHashMap<String,RecordType> records=new LinkedHashMap<>();
         Set<String> externalRecordNames=Set.of();
         Global pendingGlobal;
+        long initializedElements;
         long cc,token;
         int reads,compiled,errors,sourceBytes,sourceTextBytes,sourceFiles,registryDepth;
         long literalBytes;
@@ -675,10 +677,10 @@ public final class PromptHost {
             } finally {DataHeap.free(signature);}
         }
         for(var global:s.globals.values())
-            bindSymbol(s,bind,global.name(),global.address(),-1-global.extent(),global.raw());
+            bindSymbol(s,bind,global.name(),global.address(),-1-global.extent(),resolveType(s,global.parameter()));
     }
 
-    public static long allocateGlobal(long nameAddress,long width,long extent,long raw,long f64) {
+    public static long allocateGlobal(long nameAddress,long width,long extent,long type,long f64) throws Throwable {
         Session s=current();
         if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
         if(s.pendingGlobal!=null) throw new IllegalStateException("Another prompt global is being initialized");
@@ -686,11 +688,16 @@ public final class PromptHost {
         if(s.platformFunctions.containsKey(name) || s.definitions.containsKey(name) || s.globals.containsKey(name))
             throw new SourceFailure("Prompt symbol already defined");
         if(s.globals.size()>=256) throw new SourceFailure("Too many globals in the terminal scope");
-        if(extent<0 || extent>256 || (width!=1 && width!=2 && width!=4 && width!=8) || (extent==0 && width!=8))
+        if(extent<0 || extent>256 || (width!=1 && width!=2 && width!=4 && width!=8))
             throw new IllegalStateException("Invalid HolyC primitive array storage");
+        var param=parameter(s,type);
+        var records=new LinkedHashMap<String,RecordType>();
+        if(param.depth()!=0) recordType(s,param,type,records);
         long address=DataHeap.calloc(width*Math.max(1,extent),s.durableHeap);
         if(address==0) throw new OutOfMemoryError("HolyC global data");
-        s.pendingGlobal=new Global(name,address,raw,extent,f64!=0 ? AirWordClass.Type.F64 : AirWordClass.Type.I64);
+        s.initializedElements=0;
+        s.pendingGlobal=new Global(name,address,param,extent,width,
+            f64!=0?AirWordClass.Type.F64:AirWordClass.Type.I64,records);
         return address;
     }
 
@@ -699,15 +706,39 @@ public final class PromptHost {
         if(s.cc!=cc || s.pendingGlobal==null) throw new IllegalStateException("Missing prompt global initializer");
         var global=s.pendingGlobal;
         if(initialized!=0) {
-            if(global.extent()!=0) throw new IllegalStateException("Unsupported managed array initializer");
+            long element=initialized==1?0:initialized-2;
+            if(element<0 || element>=Math.max(1,global.extent()) ||
+               (initialized==1)!=(global.extent()==0))
+                throw new IllegalStateException("Invalid managed initializer element");
             long count=(long)s.count.invokeExact(cc);
             if((long)s.valid.invokeExact(cc,count)==0) throw new IllegalStateException("Invalid global initializer CIR");
             var initializer=compileBody(s,"$PromptInitializer",0,List.of(),List.of(),global.type(),count,0).handle();
             long bits=global.type()==AirWordClass.Type.F64
                 ? Double.doubleToRawLongBits((double)initializer.invokeExact())
                 : (long)initializer.invokeExact();
-            s.heap.allocation(global.address()).set(LONG,0,bits);
+            var memory=s.heap.allocation(global.address());
+            long offset=global.width()*element;
+            switch((int)global.width()) {
+            case 1 -> memory.set(ValueLayout.JAVA_BYTE,offset,(byte)bits);
+            case 2 -> memory.set(ValueLayout.JAVA_SHORT_UNALIGNED,offset,(short)bits);
+            case 4 -> memory.set(ValueLayout.JAVA_INT_UNALIGNED,offset,(int)bits);
+            case 8 -> memory.set(LONG,offset,bits);
+            default -> throw new IllegalStateException("Unsupported managed initializer width");
+            }
+            if(initialized>1) {
+                s.initializedElements=element+1;
+                return;
+            }
+        } else if(s.initializedElements>0 && s.initializedElements<global.extent()) {
+            // HolyC repeats the last specified value through the remainder,
+            // unlike C's zero-fill rule. Copy the stored width and exact bits.
+            var memory=s.heap.allocation(global.address());
+            long width=global.width(), last=(s.initializedElements-1)*width;
+            for(long i=s.initializedElements;i<global.extent();i++)
+                MemorySegment.copy(memory,last,memory,i*width,width);
         }
+        s.initializedElements=0;
+        s.records.putAll(global.records());
         s.globals.put(global.name(),global);
         s.pendingGlobal=null;
     }

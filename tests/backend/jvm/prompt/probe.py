@@ -281,6 +281,21 @@ def void_functions(binary,native,env,argv,options):
                      b'session 6 2 93\ndefinitions 5')
 
 
+def initialized_arrays(binary,native,env,argv,options):
+    cases=[
+        ('I64 Numbers[4]={3,5}, Spare[2];',None),
+        ('Numbers[0]*100+Numbers[1]*10+Numbers[3]+Spare[1];',355),
+        ('U8 *Words[3]={"ab","cd"}, *Again[2];',None),
+        ('Words[1][1];',100), ('Words[2]==Words[1]&&Again[0]==0;',1),
+        ('U8 *Saved="end";',None), ('Saved[1];',110),
+        ('I16 Small[3]={-2,32767};',None), ('Small[0]+Small[1]+Small[2];',65532),
+        ('I64 TooMany[2]={1,2,3};','error'), ('I64 TooMany[2]={7};',None),
+        ('I64 Kept(){return Words[0][0]+TooMany[0];}',None), ('Kept;',104),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-array-initializers',cases,
+                     b'session 6 1 104\ndefinitions 8')
+
+
 def global_arrays(binary,native,env,argv,options):
     cases=[
         ('I64 Slots[16], Neighbor[16];',None), ('Slots[2];',0),
@@ -289,7 +304,7 @@ def global_arrays(binary,native,env,argv,options):
         ('I16 Words[8];',None), ('Words[3]=-2;',-2), ('Words[3];',-2),
         ('F64 Gains[4];',None), ('Gains[1]=0.125;',0.125), ('Gains[1];',0.125),
         ('I64 TooMany[257];','error'), ('I64 Nested[2][3];','error'),
-        ('I64 Initialized[2]={1,2};','error'),
+        ('I64 TooManyValues[2]={1,2,3};','error'),
         ('I64 Across(I64 n){return Slots[n]+Small[8]+Words[3];}',None), ('Across(2);',294),
     ]
     # The native strict AIR target currently traps on a global F64 array
@@ -495,6 +510,7 @@ def run(binary,boot,jdk,air,out):
     globals_cases(binary,native,env,argv,options)
     float_globals(binary,native,env,argv,options)
     global_arrays(binary,native,env,argv,options)
+    initialized_arrays(binary,native,env,argv,options)
     void_functions(binary,native,env,argv,options)
     pointer_parameters(binary,native,env,argv,options)
     platform_functions(binary,native,env,argv,options)

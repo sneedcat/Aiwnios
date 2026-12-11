@@ -13,7 +13,7 @@ U0 PromptBindSymbol(CCmpCtrl *cc,U8 *name,I64 slot,I64 nargs,I64 floats)
     global=CAlloc(sizeof(CHashGlblVar));
     global->str=StrNew(name);
     global->type=HTT_GLBL_VAR;
-    global->var_class=cmp.internal_types[floats-RT_I0];
+    global->var_class=floats;
     global->dim.total_cnt=1;
     if(extent) {
       global->dim.next=CAlloc(sizeof(CArrayDim));
@@ -56,7 +56,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
   U8 *name;
   CHashFun *fn;
   CMemberLst *arg;
-  I64 i,slot,level=cc->stmt_lvl,extent,raw;
+  I64 i,slot,level=cc->stmt_lvl,extent,raw,ptr,width;
   Bool initialized,is_float,is_void;
   while(TRUE) {
     decl=CAlloc(sizeof(ManagedDeclScratch));
@@ -68,12 +68,13 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
     raw=type->raw_type;
     extent=0;
     if(decl->dim.next) extent=decl->dim.total_cnt;
-    is_float=type==cmp.internal_types[RT_F64-RT_I0];
+    ptr=type->ptr_stars_cnt;
+    is_float=!ptr && type==cmp.internal_types[RT_F64-RT_I0];
     is_void=type==cmp.internal_types[RT_U0-RT_I0];
-    if(!name || decl->fun_ptr || decl->symbol || type->ptr_stars_cnt ||
+    if(!name || decl->fun_ptr || decl->symbol ||
        (saved_mode&255)!=PRS0_NULL || fsp_flags ||
-       (!is_float && !is_void && !(RT_I8<=raw<=RT_U64 && (extent || raw==RT_I64))))
-      LexExcept(cc,"Expected a plain scalar or fixed primitive array declaration");
+       (!ptr && !is_float && !is_void && !(RT_I8<=raw<=RT_U64)))
+      LexExcept(cc,"Expected a scalar, pointer or fixed primitive array declaration");
     if(HashFind(name,cc->htc.glbl_hash_table,HTG_TYPE_MASK))
       LexExcept(cc,"Prompt symbol already defined");
     Free(decl);
@@ -83,9 +84,30 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
     }
     if(is_void) LexExcept(cc,"A global data object cannot have type U0");
     initialized=cc->token=='=';
-    if(initialized && extent) LexExcept(cc,"Array initializers are not bound");
-    slot=PromptAllocateGlobal(name,type->size,extent,raw,is_float);
-    PromptBindSymbol(cc,name,slot,-1-extent,raw);
+    width=type->size;
+    if(ptr) width=8;
+    slot=PromptAllocateGlobal(name,width,extent,type,is_float);
+    PromptBindSymbol(cc,name,slot,-1-extent,type);
+    if(initialized && extent) {
+      if(Lex(cc)!='{') LexExcept(cc,"Expected a brace initializer for the fixed array");
+      Lex(cc);
+      i=0;
+      while(cc->token!='}') {
+        if(i>=extent) LexExcept(cc,"Too many fixed array initializer elements");
+        COCPush(cc);
+        COCInit(cc);
+        if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
+          LexExcept(cc,"Expected a scalar array initializer element");
+        RPNAddNew(cc,IC_RET,0,type,FALSE);
+        PromptInstallGlobal(cc,2+i++);
+        COCPop(cc);
+        CirOrderRebuild(cc,cc->coc.coc_ir_head);
+        if(cc->token==',') Lex(cc);
+        else if(cc->token!='}') LexExcept(cc,"Missing ',' or '}' after fixed array initializer");
+      }
+      Lex(cc);
+      initialized=FALSE;
+    }
     if(initialized) {
       COCPush(cc);
       COCInit(cc);

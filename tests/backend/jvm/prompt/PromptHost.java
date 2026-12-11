@@ -316,7 +316,7 @@ public final class PromptHost {
         if(Boolean.TRUE.equals(floating)) result=AirWordClass.Type.F64;
         AirWordClass.Function body;
         try {
-            body=CirLoopLowering.lower(symbol,0,List.of(),List.of(),result,cc,count,s.opcode,s.node,s.control,s.detail);
+            body=CirLoopLowering.lower(symbol,0,List.of(),List.of(),result,cc,count,s.opcode,s.node,s.control,s.detail,0);
         } catch(UnsupportedOperationException rejected) {
             throw new SourceFailure(rejected.getMessage());
         }

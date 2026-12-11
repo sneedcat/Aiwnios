@@ -44,6 +44,7 @@ public final class LiveExceptionOracle {
         long bytes=(long)layout.invokeExact(0L), code=(long)layout.invokeExact(1L), caught=(long)layout.invokeExact(2L);
         try(var heap=new DataHeap(4L<<20); var scope=heap.enter(heap.registerHeap())) {
             long task=DataHeap.calloc(bytes,0), peer=DataHeap.calloc(bytes,0);
+            answer(module,"FrameCatch",-1,4);
             try(var fs=TaskContext.enter(0xf0,task,0xf8,1)) {
                 if(module.invoke("CatchOther",-1)!=45 ||
                    heap.allocation(task).get(ValueLayout.JAVA_LONG_UNALIGNED,code)!=tag("other") ||

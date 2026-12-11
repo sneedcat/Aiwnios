@@ -84,3 +84,15 @@ I64 ReturnOuter(I64 n) {
   }
   return result;
 }
+I64 FrameCatch(I64 n) {
+  I64 saved[2];
+  saved[0]=17;
+  saved[1]=65;
+  try {
+    saved[1]=MayFail(n);
+  } catch {
+    PutExcept;
+    saved[0]+=2;
+  }
+  return saved[0]+saved[1];
+}

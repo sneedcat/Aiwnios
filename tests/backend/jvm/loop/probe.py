@@ -272,7 +272,7 @@ def compare_exceptions(work,binary,boot,jdk):
     for name in ('Src','Doc','God','HCRT2.BIN','HCRT2.DBG.Z'):
         (native/name).symlink_to(boot/name)
     source=(HERE/'Exceptions.HC').read_bytes()
-    checks={'Nested':(1,-1,-2,7),'Early':(9,-1,0),'Relay':(2,4),'CatchOther':(-1,3),'HostTrap':(2,),'ReturnOuter':(-1,4)}
+    checks={'Nested':(1,-1,-2,7),'Early':(9,-1,0),'Relay':(2,4),'CatchOther':(-1,3),'HostTrap':(2,),'ReturnOuter':(-1,4),'FrameCatch':(-1,4)}
     oracle=''.join(f'"exception {name} {arg} %d\\n",{name}({arg});\n'
                    for name,args in checks.items() for arg in args)
     (native/'NativeExceptions.HC').write_bytes(source+oracle.encode()+b'ExitAiwnios(0);\n')

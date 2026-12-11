@@ -1,0 +1,177 @@
+package aiwnios.runtime;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+
+/** The native boot hash table provides types, never targets. Only explicit
+ * managed capabilities and reviewed, dedicated AIR modules can supply code.
+ * In particular, never reflect over the entire boot image to find a name. */
+final class KernelExports {
+    record Type(String name, int depth, int raw, int flags, boolean zeroDefault) {
+        static Type parse(String value, boolean arg) {
+            var f = value.split(":", -1);
+            if (f.length != (arg ? 5 : 3))
+                throw new IllegalStateException("Malformed HCRT type " + value);
+            return new Type(f[0], Integer.parseInt(f[1]), Integer.parseInt(f[2]),
+                    arg ? Integer.parseInt(f[3]) : 0, arg && f[4].equals("1"));
+        }
+
+        Class<?> carrier() {
+            if (depth > 0) return long.class;
+            return switch (raw) {
+                case -1, -2 -> void.class;
+                case 10 -> double.class;
+                default -> long.class;
+            };
+        }
+    }
+
+    record Prototype(String name, long hashFlags, int flags, boolean hasCode, Type result, List<Type> args) {
+        MethodType descriptor() {
+            return MethodType.methodType(result.carrier(), args.stream().map(Type::carrier).toList());
+        }
+
+        Map<Integer, Long> defaults() {
+            var defaults = new LinkedHashMap<Integer, Long>();
+            for (int i = 0; i < args.size(); i++) {
+                var arg = args.get(i);
+                if ((arg.flags() & (2 | 4 | 8 | 16)) != 0 || (arg.flags() & 1) != 0 && !arg.zeroDefault())
+                    throw new IllegalStateException("HCRT export needs an explicit adapter: " + name);
+                if (arg.zeroDefault()) defaults.put(i, 0L);
+            }
+            return Map.copyOf(defaults);
+        }
+    }
+
+    record Target(Prototype signature, MethodHandle handle) {}
+
+    private static final Map<String, Prototype> FUNCTIONS = load();
+
+    private static Map<String, Prototype> load() {
+        var functions = new LinkedHashMap<String, Prototype>();
+        try (var in = KernelExports.class.getResourceAsStream("/hcrt-functions.tsv")) {
+            if (in == null) throw new IllegalStateException("Missing HCRT function ABI");
+            try (var lines = new BufferedReader(new InputStreamReader(in, StandardCharsets.US_ASCII))) {
+                if (!"AIWNIOS-HCRT-FUNCTIONS-1".equals(lines.readLine()))
+                    throw new IllegalStateException("Unexpected HCRT function ABI");
+                String line;
+                while ((line = lines.readLine()) != null) {
+                    var fields = line.split("\t", -1);
+                    if (fields.length < 6 || fields.length != Integer.parseInt(fields[3]) + 6 ||
+                        functions.size() >= 16384 || line.length() > 4096)
+                        throw new IllegalStateException("Invalid HCRT row");
+                    var args = new ArrayList<Type>();
+                    for (int i = 6; i < fields.length; i++) args.add(Type.parse(fields[i], true));
+                    var fn = new Prototype(fields[0], Long.parseLong(fields[1]), Integer.parseInt(fields[2]),
+                        fields[4].equals("1"), Type.parse(fields[5], false), List.copyOf(args));
+                    if (functions.putIfAbsent(fn.name(), fn) != null)
+                        throw new IllegalStateException("Duplicate HCRT function " + fn.name());
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot read HCRT function ABI", e);
+        }
+        return Map.copyOf(functions);
+    }
+
+    static Prototype signature(String name) {
+        var fn = FUNCTIONS.get(name);
+        // HTF_PRIVATE, HTF_UNRESOLVED, Ff_DOT_DOT_DOT and Ff_INTERRUPT.
+        if (fn == null || !fn.hasCode() || (fn.hashFlags() & 0x40800000) != 0 ||
+            (fn.flags() & 0x4100) != 0 || fn.args().size() > 16)
+            throw new IllegalStateException("Not a callable HCRT symbol: " + name);
+        return fn;
+    }
+
+    static Target target(String name, MethodHandle handle) {
+        var fn = signature(name);
+        if (!fn.descriptor().equals(handle.type()))
+            throw new IllegalStateException("HCRT descriptor mismatch for " + name + ": " +
+                                            handle.type() + ", expected " + fn.descriptor());
+        if (handle.type().returnType() == void.class)
+            handle = MethodHandles.filterReturnValue(handle, MethodHandles.constant(long.class, 0L));
+        return new Target(fn, handle);
+    }
+
+    private static long record(long size, long address) {
+        var tail = DataHeap.currentOwner().allocationTail(address);
+        if (tail == null || tail.byteSize() < size)
+            throw new IndexOutOfBoundsException("HCRT record outside owned guest storage");
+        return address;
+    }
+
+    private static MethodHandle vector(Prototype fn, MethodHandle handle) throws ReflectiveOperationException {
+        var check = MethodHandles.lookup().findStatic(KernelExports.class, "record",
+            MethodType.methodType(long.class, long.class, long.class));
+        for (int i = 0; i < fn.args().size(); i++) {
+            var arg = fn.args().get(i);
+            if (arg.depth() == 0) continue;
+            if (arg.depth() != 1 || !(arg.name().equals("CD3") || arg.name().equals("CD3I32")))
+                throw new IllegalStateException("Unexpected HCRT vector ABI: " + fn.name());
+            handle = MethodHandles.filterArguments(handle, i,
+                MethodHandles.insertArguments(check, 0, KernelTypes.recordBytes(arg.name())));
+        }
+        return handle;
+    }
+
+    static List<Target> desktop(ClassLoader loader, Class<?> raster) throws Throwable {
+        var targets = new TreeMap<String, Target>();
+        var lookup = MethodHandles.publicLookup();
+        var check = lookup.findStatic(Class.forName("aiwnios.runtime.HcrtMatrix", false, loader), "checked",
+                MethodType.methodType(MethodHandle.class, String.class, MethodHandle.class));
+        for (String owner : List.of("HcrtMatrixRotation", "HcrtMatrixProduct", "HcrtGameMath", "HcrtVectorMath")) {
+            for (var m : Class.forName(owner, false, loader).getDeclaredMethods()) {
+                var name = m.getName();
+                if (!Modifier.isPublic(m.getModifiers()) || !Modifier.isStatic(m.getModifiers()) ||
+                        name.equals("MatrixDCBytes")) continue;
+                var h = lookup.unreflect(m);
+                if (owner.startsWith("HcrtMatrix"))
+                    h = (MethodHandle) check.invokeExact(name, h);
+                else if (owner.equals("HcrtVectorMath"))
+                    h = vector(signature(name), h);
+                else {
+                    var fn = signature(name);
+                    if (fn.result().depth() != 0 || fn.args().stream().anyMatch(a -> a.depth() != 0))
+                        throw new IllegalStateException("Non-scalar method in the HCRT math module: " + name);
+                }
+                if (targets.putIfAbsent(name, target(name, h)) != null)
+                    throw new IllegalStateException("Duplicate HCRT export: " + name);
+            }
+        }
+        for (String name : List.of("RandI16", "RandU32", "RandI64", "RandU64", "Rand"))
+            targets.put(name, target(name, lookup.findStatic(raster, name, signature(name).descriptor())));
+        return List.copyOf(targets.values());
+    }
+
+    static List<Target> scalars() throws ReflectiveOperationException {
+        var result = new ArrayList<Target>();
+        var lookup = MethodHandles.publicLookup();
+        for (String name : List.of("Sin", "Cos", "Tan", "ASin", "ACos", "ATan", "Exp", "Log10",
+                                   "Ln", "Floor", "Ceil", "MinI64", "MaxI64")) {
+            String method = switch (name) {
+                case "Ln" -> "log";
+                case "MinI64" -> "min";
+                case "MaxI64" -> "max";
+                default -> name.toLowerCase(Locale.ROOT);
+            };
+            result.add(target(name, lookup.findStatic(Math.class, method, signature(name).descriptor())));
+        }
+        for (String name : List.of("ToF64", "ToI64")) {
+            var type = signature(name).descriptor();
+            result.add(target(name, MethodHandles.explicitCastArguments(MethodHandles.identity(type.returnType()), type)));
+        }
+        return List.copyOf(result);
+    }
+}

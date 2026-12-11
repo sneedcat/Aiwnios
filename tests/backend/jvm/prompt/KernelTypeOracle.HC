@@ -50,5 +50,38 @@ U0 JVMAllTypes()
     h=h->next;
   }
 }
+// Never export entry addresses or pointer-valued defaults.
+U0 JVMInspectType(CHashClass *c)
+{
+  CHashClass *base;
+  if (!c) { " -:0:0"; return; }
+  c=OptClassFwd(c);
+  base=c-c->ptr_stars_cnt;
+  " %s:%d:%d",base->str,c->ptr_stars_cnt,base->raw_type;
+}
+U0 JVMInspectFunctions()
+{
+  CHashTable *h=Fs->hash_table;
+  CHashFun *fn;
+  CMemberLst *m;
+  I64 slot,i;
+  while (h) {
+    for (slot=0;slot<=h->mask;slot++)
+      for (fn=h->body[slot];fn;fn=fn->next) {
+        if (fn->type&HTT_FUN && fn->str && HashFind(fn->str,Fs->hash_table,HTT_FUN)==fn) {
+          "hcrt-fn %s %d %d %d %d",fn->str,fn->type,fn->flags,fn->arg_cnt,!!fn->exe_addr;
+          JVMInspectType(fn->return_class);
+          m=fn->member_lst_and_root;
+          for (i=0;i<fn->arg_cnt && m;i++,m=m->next) {
+            JVMInspectType(m->member_class);
+            ":%d:%d",m->flags,!!(m->flags&MLF_DFT_AVAILABLE && !m->dft_val);
+          }
+          "\n";
+        }
+      }
+    h=h->next;
+  }
+}
 JVMAllTypes;
+JVMInspectFunctions;
 ExitAiwnios(0);

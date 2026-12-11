@@ -7,6 +7,35 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 RESOURCE = "kernel-types.tsv"
 
+def export_functions(work, lines):
+    """Describe the entries visible to HashFind, not just public source declarations.
+    name, hash flags, function flags, argc, has-target, return, args...
+    type = class:stars:raw[:member-flags:has-zero-default].
+    """
+    helpers = {b"JVMTypeOracle", b"JVMConstOracle", b"JVMAllTypes",
+               b"JVMInspectType", b"JVMInspectFunctions"}
+    name = rb"[A-Za-z_][A-Za-z_0-9]*"
+    result = name + rb":[0-9]+:-?[0-9]+"
+    argument = result + rb":[0-9]+:[01]"
+    functions = {}
+    for line in lines:
+        if not line.startswith(b"hcrt-fn "):
+            continue
+        _, symbol, flags, attrs, argc, target, ret, *args = line.split()
+        if symbol in helpers:
+            continue
+        if (not re.fullmatch(name, symbol) or symbol in functions or
+                not flags.isdigit() or not attrs.isdigit() or target not in (b"0", b"1") or
+                int(argc) != len(args) or not re.fullmatch(result, ret) or
+                any(not re.fullmatch(argument, a) for a in args)):
+            raise ValueError(f"Bad native function metadata: {line!r}")
+        functions[symbol] = b"\t".join((symbol, flags, attrs, argc, target, ret, *args))
+    if not {b"Mat4x4IdentEqu", b"GrCircle", b"Fs", b"SqrI64"} <= functions.keys():
+        raise ValueError("Incomplete native HCRT function inventory")
+    (work / "hcrt-functions.tsv").write_bytes(b"AIWNIOS-HCRT-FUNCTIONS-1\n" +
+            b"\n".join(functions[k] for k in sorted(functions)) + b"\n")
+
+
 def export(work, binary, boot):
     stage = work / "native-type-oracle"
     stage.mkdir()
@@ -20,6 +49,7 @@ def export(work, binary, boot):
                          stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=30)
     if run.returncode:
         raise ValueError(f"Native JVM type oracle failed: {run.stdout[-1500:]!r} {run.stderr[-1500:]!r}")
+    export_functions(work, run.stdout.splitlines())
     rows = []
     identifiers = re.compile(rb"[A-Za-z_][A-Za-z_0-9]*|-")
     literal_names = re.compile(rb"[A-Za-z_\x80-\xff][A-Za-z_0-9\x80-\xff]{0,143}")

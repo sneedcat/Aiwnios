@@ -173,3 +173,31 @@ strides. The same native differential oracle covers indexed unaligned
 word stores, byte truncation and the trailing field offsets. Local arrays,
 unsized/multidimensional arrays, and nonliteral extents remain outside this
 profile.
+
+## Inspect the boot image's HolyC exports
+
+At image-build time the native kernel walks the active hash tables, keeping
+one visible `HTT_FUN` per name. The image's `hcrt-functions.tsv` contains
+class names, pointer depths, raw type tags, argument flags and default
+availability, never code addresses. A declaration is not a callable binding.
+In particular, a startup method may require an active driver, a private
+memory layout or a callback that the interactive prompt cannot supply.
+
+For the desktop image built by `tools/build-jvm-image.py`, run:
+
+```sh
+python3 tools/audit-jvm-exports.py build/AiwniosGraphics.jar --jdk "$JDK" \
+    --require Mat4x4IdentEqu --require D3Unit --output build/hcrt-bindings.tsv
+python3 tests/backend/jvm/test_hcrt_exports.py build/AiwniosGraphics.jar \
+    --jdk "$JDK" --native "$AIWNIOS" --boot "$BOOT"
+```
+
+The first command launches an isolated, native-access-denied JVM and compares
+the prompt's successfully inserted functions to the bundled ABI. It separately
+lists same-named AIR methods, including ones **not** bound. The report checks
+method carriers and default positions; it does not prove behavior for every
+possible input. `--strict` fails if any non-private symbol is missing, including
+platform-only entries. The second command compares the original HolyC matrix,
+vector, allocation and scalar operations against native `ExePutS2`. `BOOT` is
+the matching native boot directory with `Src`, `Doc`, `God`, `HCRT2.BIN` and
+`HCRT2.DBG.Z`. Only the differential oracle needs this directory.

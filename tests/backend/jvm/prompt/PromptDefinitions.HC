@@ -47,6 +47,8 @@ U0 PromptBindSymbol(CCmpCtrl *cc,U8 *name,I64 slot,I64 nargs,I64 floats)
     fn->last_in_member_lst=&arg->next;
   }
   HashAdd(fn,cc->htc.glbl_hash_table);
+  if(HashFind(name,cc->htc.glbl_hash_table,HTT_FUN)!=fn)
+    LexExcept(cc,"Missing registered HolyC function");
 }
 
 // JVM projection of PrsGlblVarLst/PrsFun for managed declarations. The

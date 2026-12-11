@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Check real staged AIR image exports in the same prompt and against native ExePutS2."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from prompt.probe import persistent_cases
+
+HERE = Path(__file__).resolve().parent
+
+# Every pointer-returning operation is observed by identity or by guest data,
+# never by comparing JVM and native addresses. A new compiler heap is created
+# per line, so the *New cases also check cross-command allocation lifetime.
+CASES = [
+    ("I64 *a=Mat4x4IdentNew;", None),
+    ("I64 *b=Mat4x4New(a);", None),
+    ("I64 *c=Mat4x4MulMat4x4New(a,b);", None),
+    ("Mat4x4IdentEqu(a)==a;", 1),
+    ("Mat4x4RotX(a,0.)==a;", 1),
+    ("Mat4x4RotY(a,0.)==a;", 1),
+    ("Mat4x4RotZ(a,0.)==a;", 1),
+    ("a[5];", 1 << 32),
+    ("Mat4x4NormSqr65536(a);", 37838**2 + 2 * 37837**2),
+    ("Mat4x4Equ(b,a)==b;", 1),
+    ("Mat4x4TranslationEqu(b,5,-4,3)==b;", 1),
+    ("Mat4x4TranslationAdd(b,-1,1,1)==b;", 1),
+    ("Mat4x4MulMat4x4Equ(c,a,b)==c;", 1),
+    ("c[3];", 4 << 32),
+    ("Mat4x4Scale(c,0.5)==c;", 1),
+    ("c[7];", -(3 << 31)),
+    ("I64 x=2,y=-4,z=8;", None),
+    ("I64 Project(){Mat4x4MulXYZ(c,&x,&y,&z);return z;}", None),
+    ("Project;", 6),
+    ("x*100+y*10+z;", 276),
+    ("CDC context;", None),
+    ("I64 SetMatrix(){DCMat4x4Set(&context,a);return context.r_norm;}", None),
+    ("SetMatrix;", 4294979338),
+    ("context.r==a;", 1),
+    ("CD3 p,q;", None),
+    ("D3Equ(&p,3.,4.)==&p;", 1),
+    ("D3Copy(&q,&p)==&q;", 1),
+    ("D3NormSqr(&p);", 25.0),
+    ("D3DistSqr(&p,&q);", 0.0),
+    ("D3MulEqu(&q,2.)==&q;", 1),
+    ("D3Norm(D3Sub(&q,&q,&p));", 5.0),
+    ("CD3I32 v;", None),
+    ("v.x=4;", 4),
+    ("v.z=3;", 3),
+    ("D3I32NormSqr(&v);", 25),
+    ("ClampI64(5,7,9);", 7),
+    ("ToI64(-1.6);", -1),
+    ("FloorI64(-13,5);", -15),
+    ("DistSqrI64(4,3,7,5);", 13),
+    ("SignI64(-123);", -1),
+    ("ToF64(MaxI64(7,8));", 8.0),
+    ("I64 ReleaseMatrices(){Free(a);Free(b);Free(c);return 0;}", None),
+    ("ReleaseMatrices;", 0),
+    ("1+;", "error"),
+    ("SqrI64(7)+2;", 51),
+]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("jar", type=Path)
+    parser.add_argument("--native", type=Path, required=True)
+    parser.add_argument("--boot", type=Path, required=True)
+    parser.add_argument("--jdk", type=Path, required=True)
+    args = parser.parse_args()
+    jdk = args.jdk.resolve() / "bin"
+    with tempfile.TemporaryDirectory(prefix="aiwn-hcrt-exports-") as directory:
+        work = Path(directory)
+        native = work / "native"
+        native.mkdir()
+        for name in ("Src", "Doc", "God", "HCRT2.BIN", "HCRT2.DBG.Z"):
+            (native / name).symlink_to((args.boot / name).resolve())
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AIWN_")}
+        env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
+                   AIWN_BLOCK_BACKEND="1", AIWN_BLOCK_STRICT="1")
+        isolate = work / "runtime"
+        isolate.mkdir()
+        jar = args.jar.resolve()
+        subprocess.run([jdk / "javac", "--release", "24", "-cp", jar, "-d", isolate,
+                        HERE / "prompt/PromptOracle.java"], check=True, timeout=60)
+        java = [jdk / "java", "-Xverify:all", "--illegal-native-access=deny",
+                "-cp", os.pathsep.join(map(str, (isolate, jar))), "aiwnios.runtime.PromptOracle"]
+        options = dict(cwd=isolate, env={"PATH": "", "LC_ALL": "C"},
+                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        persistent_cases(args.native.resolve(), native, env, java, options,
+                         "matrix-exports", CASES, b"session 34 1 51\ndefinitions 13")
+
+
+if __name__ == "__main__":
+    main()

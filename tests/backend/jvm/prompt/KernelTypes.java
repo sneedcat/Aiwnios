@@ -26,6 +26,12 @@ final class KernelTypes {
     private static final class Image {
         static final Graph GRAPH=load();
     }
+    static long recordBytes(String name) {
+        var type=Image.GRAPH.types().get(name);
+        if(type==null || type.size()<=0) throw new IllegalStateException("Unknown HCRT layout: "+name);
+        return type.size();
+    }
+
     private static Graph load() {
         var types=new LinkedHashMap<String,Type>();
         var literals=new LinkedHashMap<String,String>();

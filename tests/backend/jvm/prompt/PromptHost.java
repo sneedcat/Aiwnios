@@ -61,6 +61,8 @@ public final class PromptHost {
         final LinkedHashMap<String,Definition> definitions=new LinkedHashMap<>();
         final ArrayList<ProgramLinker.Publication> code=new ArrayList<>();
         final ArrayList<Long> applicationTasks=new ArrayList<>();
+        final Set<Long> ownedBlocks=java.util.concurrent.ConcurrentHashMap.newKeySet();
+        boolean reportedExports;
         MethodHandle appSpawn,appKill,appRun;
         long voidType;
         final LinkedHashMap<String,Global> globals=new LinkedHashMap<>();
@@ -206,7 +208,7 @@ public final class PromptHost {
     private static void registerPlatform(Session s,String name,MethodHandle target,Parameter returnType,
                                          AirWordClass.Type result,List<Parameter> params,
                                          List<AirWordClass.Type> arguments,Map<Integer,Long> defaults) {
-        if(s.platformFunctions.containsKey(name) || s.platformFunctions.size()>=32 ||
+        if(s.platformFunctions.containsKey(name) || s.platformFunctions.size()>=CirLoopLowering.MODULE_SLOTS-24-1 ||
             params.size()!=arguments.size() || params.size()>16 ||
             defaults.keySet().stream().anyMatch(i->i<0 || i>=params.size()))
             throw new IllegalArgumentException("Invalid HolyC platform signature for "+name);
@@ -218,6 +220,51 @@ public final class PromptHost {
         s.platformFunctions.put(name,new Definition(prototype,target,returnType,params,defaults,0));
     }
 
+    private static Parameter parameter(KernelExports.Type type) {
+        return new Parameter(type.raw(),type.raw()==9?type.name():null,type.depth());
+    }
+
+    private static AirWordClass.Type carrier(KernelExports.Type type) {
+        return type.carrier()==double.class?AirWordClass.Type.F64:AirWordClass.Type.I64;
+    }
+
+    // AIR imports + at most 24 session definitions + the body must fit in
+    // AirWordClass's 4096-slot module. Only addresses allocated to HolyC
+    // callers may be released, not arbitrary task or compiler allocations.
+    private static long allocationHeap(Session s,long task) {
+        return task==0?s.durableHeap:task;
+    }
+
+    private static long rememberAllocation(Session s,long address) {
+        if(address!=0 && !s.ownedBlocks.add(address))
+            throw new IllegalStateException("Duplicate live HolyC allocation");
+        return address;
+    }
+
+    private static void freeAllocation(Session s,long address) {
+        if(address==0) return;
+        if(!s.ownedBlocks.remove(address))
+            throw new SourceFailure("Free requires a live application allocation");
+        DataHeap.free(address);
+    }
+
+    private static void registerExport(Session s,KernelExports.Target target) throws ReflectiveOperationException {
+        var fn=target.signature();
+        var handle=target.handle();
+        if(fn.name().equals("MAlloc") || fn.name().equals("CAlloc") ||
+             fn.name().startsWith("Mat4x4") && fn.name().endsWith("New")) {
+            var lookup=MethodHandles.lookup();
+            var unary=MethodType.methodType(long.class,Session.class,long.class);
+            var heap=lookup.findStatic(PromptHost.class,"allocationHeap",unary).bindTo(s);
+            var owned=lookup.findStatic(PromptHost.class,"rememberAllocation",unary).bindTo(s);
+            handle=MethodHandles.filterArguments(handle,fn.args().size()-1,heap);
+            handle=MethodHandles.filterReturnValue(handle,owned);
+        }
+        registerPlatform(s,fn.name(),handle,parameter(fn.result()),carrier(fn.result()),
+            fn.args().stream().map(PromptHost::parameter).toList(),
+            fn.args().stream().map(PromptHost::carrier).toList(),fn.defaults());
+    }
+
     private static void registerKernelContext(Session s) throws Throwable {
         try {
             Class.forName("HolyCKernelTypes",false,s.guest.getClassLoader());
@@ -225,6 +272,13 @@ public final class PromptHost {
             return;
         }
         var lookup=MethodHandles.lookup();
+        for(var target:KernelExports.scalars()) registerExport(s,target);
+        for(var name:List.of("MAlloc","CAlloc","MSize")) {
+            var method=lookup.findStatic(DataHeap.class,name.toLowerCase(Locale.ROOT),KernelExports.signature(name).descriptor());
+            registerExport(s,KernelExports.target(name,method));
+        }
+        registerExport(s,KernelExports.target("Free",lookup.findStatic(PromptHost.class,"freeAllocation",
+            MethodType.methodType(void.class,Session.class,long.class)).bindTo(s)));
         var result=MethodType.methodType(long.class);
         long pointer=(long)s.typeInfo.invokeExact(0L,20L);
         registerPlatform(s,"Fs",lookup.findStatic(PromptHost.class,"currentTask",result),
@@ -245,6 +299,7 @@ public final class PromptHost {
             return;
         }
         var lookup=MethodHandles.publicLookup();
+        for(var target:KernelExports.desktop(s.guest.getClassLoader(),raster)) registerExport(s,target);
         var method=lookup.findStatic(raster,"GrCircle",
                     MethodType.methodType(long.class,long.class,long.class,long.class,long.class,
                                           long.class,double.class,double.class));
@@ -753,6 +808,15 @@ public final class PromptHost {
                 }
                 bindSymbol(s,bind,f.name(),slot++,f.argc(),signature);
             } finally {DataHeap.free(signature);}
+        }
+        if(!s.reportedExports && Boolean.getBoolean("hcrt.verifyExports")) {
+            for(var e:s.platformFunctions.entrySet()) {
+                var f=e.getValue();
+                StringBuilder defaults=new StringBuilder();
+                for(int i=0;i<f.parameters().size();i++) defaults.append(f.defaults().containsKey(i)?'1':'0');
+                System.err.printf("hcrt-bound %s %s %s%n",e.getKey(),f.handle().type().descriptorString(),defaults);
+            }
+            s.reportedExports=true;
         }
         for(var global:s.globals.values()) {
             var shape=global.shape();

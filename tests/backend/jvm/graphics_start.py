@@ -328,6 +328,8 @@ def prepare(binary, root, out, env):
                    env=env,check=True,timeout=60)
     from circle_start import prepare as prepare_circle
     prepare_circle(binary,root,out,env)
+    from matrix_start import prepare as prepare_matrix
+    prepare_matrix(binary,root,out,env)
     from settings_start import prepare as prepare_settings
     prepare_settings(binary,root,out,env)
     from game_input_start import prepare as prepare_game_input
@@ -370,6 +372,12 @@ DCDel(circle_frame);
 "boot-graphics-settings %d\\n",GameSettingsCheck;
 "boot-graphics-random %d %d %d\\n",GameRandomCheck(1),GameRandomCheck(-37),GameRandomCheck(0x123456789abcdef0);
 "boot-graphics-math %016X %016X %016X %016X\\n",GameMathCheck(0),GameMathCheck(1),GameMathCheck(2),GameMathCheck(3);
+I64 matrix[16],mx=0x500000000,my=0x400000000,mz=-0x300000000;
+Mat4x4IdentEqu(matrix);
+Mat4x4RotX(matrix,pi/2); Mat4x4RotY(matrix,pi/4); Mat4x4RotZ(matrix,-pi/2);
+Mat4x4MulXYZ(matrix,&mx,&my,&mz);
+"boot-graphics-matrix %d %d %d %d %d %d\\n",matrix[0],matrix[5],matrix[10],mx,my,mz;
+
 for(i=0;i<9;i++) "boot-graphics %d %d\\n", i, GraphicsInspect(i);
 KBCb('f',Char2ScanCode('f')|SCF_ALT|SCF_CTRL);
 CheckForKBData;
@@ -410,9 +418,11 @@ ExitAiwnios(0);
         raise ValueError(f"Native task RNG did not produce three seeded results: {random!r}")
     math = re.findall(r"^boot-graphics-math (?:[0-9A-F]{16} ){3}[0-9A-F]{16}$",run.stdout,re.M)
     if len(math)!=1: raise ValueError("Native HolyC math returned no binary64 checks")
+    matrix = re.findall(r"^boot-graphics-matrix (?:-?\d+ ){5}-?\d+$",run.stdout,re.M)
+    if len(matrix)!=1: raise ValueError("Native HolyC matrix oracle did not run")
     settings = re.findall(r"^boot-graphics-settings \d+$",run.stdout,re.M)
     if settings!=["boot-graphics-settings 31"]:
         raise ValueError(f"Native nested HolyC settings did not restore all fields: {settings!r}")
     return [f"boot-graphics-frame {i} {hashlib.sha256(frame).hexdigest()}"
-            for i,frame in enumerate(frames)] + values + jobs + random + math + [f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}"] + settings + [
+            for i,frame in enumerate(frames)] + values + jobs + random + math + matrix + [f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}"] + settings + [
                             f"boot-graphics-menu {hashlib.sha256(menu).hexdigest()}"]

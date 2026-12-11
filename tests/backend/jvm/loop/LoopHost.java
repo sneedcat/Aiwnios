@@ -329,6 +329,7 @@ public final class LoopHost {
                 int target=call.target();
                 if(target>=CirLoopLowering.ANY_BUILTIN) {
                     int builtin=target-CirLoopLowering.ANY_BUILTIN;
+                    if(builtin>=slots.length) throw new IllegalArgumentException("Invalid guest exception service");
                     if(slots[builtin]<0) {
                         slots[builtin]=functions.size();
                         importSlots.add(slots[builtin]);

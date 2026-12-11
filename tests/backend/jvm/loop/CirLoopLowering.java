@@ -13,7 +13,9 @@ import static air.runtime.AirWordClass.Op.*;
 import static air.runtime.AirWordClass.Type.*;
 
 final class CirLoopLowering {
-    static final int ANY_BUILTIN=24, EXCEPTION_END=26;
+    // Positive KCAL slots and exception pseudo-calls must not overlap.
+    // AIR permits 4096 functions, including up to three exception services.
+    static final int ANY_BUILTIN=4096, EXCEPTION_END=ANY_BUILTIN+2, MODULE_SLOTS=ANY_BUILTIN-3;
     private static final java.lang.constant.ClassDesc EXCEPTION=GuestExceptions.Thrown.class.describeConstable().orElseThrow();
     private static final AirWordClass.Op[] OPS={
         IMM,NEG,BNOT,ZERO,ADD,SUB,MUL,SDIV,SMOD,AND,OR,XOR,SHL,SAR,EQ,NE,SLT,SLE,SGT,SGE
@@ -420,7 +422,7 @@ final class CirLoopLowering {
                 case IMM -> {
                     long meta=(long)detail.invokeExact(cc,i,6L);
                     if(meta==0x4B43414CL) { // HolyC KCAL: this is a bound function reference.
-                        if(bits==0 || bits>128 || bits< -2) throw new IllegalArgumentException("Invalid function slot");
+                        if(bits==0 || bits>MODULE_SLOTS || bits< -2) throw new IllegalArgumentException("Invalid function slot");
                         int target=bits>0 ? (int)bits-1 : ANY_BUILTIN-(int)bits-1;
                         expr.push(new Operand(-1,-1,target,0,I64,PTR,PTR,-1,operands.codeToken(target)));
                         continue;

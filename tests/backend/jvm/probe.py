@@ -456,6 +456,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 ROOT/"runtime/jvm/aiwnios/runtime/HcrtDisk.java",
                                 Path(__file__).parent/"HcrtKernel.java",
                                 Path(__file__).parent/"HcrtGraphics.java",Path(__file__).parent/"HcrtDolDoc.java",
+                                Path(__file__).parent/"HcrtMatrix.java",
                                 Path(__file__).parent/"lexer"/"HolyCLexHost.java",
                                 Path(__file__).parent/"HcrtTerminal.java",
                                 Path(__file__).parent/"HcrtSecondScheduler.java",
@@ -513,7 +514,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                     if kernel != native_kernel:
                         raise ValueError(f"Native/JVM KMain mismatch: {native_kernel!r} != {kernel!r}")
                 if graphics:
-                    rendered = re.findall(r"^boot-graphics(?:-frame|-jobs|-menu|-circle|-random|-settings|-math)? [^\r\n]+$",started.stdout,re.M)
+                    rendered = re.findall(r"^boot-graphics(?:-frame|-jobs|-menu|-circle|-random|-settings|-math|-matrix)? [^\r\n]+$",started.stdout,re.M)
                     if rendered != native_frames:
                         raise ValueError(f"Native/JVM graphics mismatch:\n{native_frames!r} != {rendered!r}")
                 if doldoc and re.findall(r"^boot-doldoc-(?:write|key|style|controls) [^\r\n]+$",started.stdout,re.M)!=native_doc:

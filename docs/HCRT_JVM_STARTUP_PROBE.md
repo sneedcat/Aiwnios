@@ -471,8 +471,11 @@ its guest palette. Native Aiwnios contributes only the offline compiler
 and differential oracle; the standalone JAR reruns both frames with native
 access denied.
 
-This checkpoint renders on Adam's task and stops after two frames. It does
-not run the permanent `WinMgrTask`/DolDoc application loop, or start native
-multicore, screen recording and ODE services. The JVM fixture fails if it
-reaches an unbound DolDoc or nonempty ODE path; it does not substitute a
-Java drawing implementation for those services.
+The probe also launches a separate managed `Window Mgr` task using the
+original `TaskInit` and guest task queues. It runs the startup body used by
+`WinMgrTask` and the same frame routine used by `WinMgrSleep`, checks that
+the child owns the drawing state and presents the same original frame,
+then reaps it. This checkpoint does not run the permanent input/menu/job
+loop or DolDoc applications, and does not start native multicore, screen
+recording or nonempty ODE services. The fixture fails if it reaches an
+unbound service rather than substituting a Java drawing implementation.

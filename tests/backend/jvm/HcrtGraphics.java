@@ -25,12 +25,13 @@ public final class HcrtGraphics implements AutoCloseable {
     private static final ValueLayout.OfByte BYTE=ValueLayout.JAVA_BYTE;
     private static final int WIDTH=640,HEIGHT=480;
     private static final ThreadLocal<HcrtGraphics> ACTIVE=new ThreadLocal<>();
-    private final Arena arena=Arena.ofConfined();
+    private final Arena arena=Arena.ofShared();
     private final Class<?> guest=Class.forName("HcrtCompiledGraphics");
     private final DataHeap heap=DataHeap.currentOwner();
     private final MemorySegment gr,winmgr,stdPalette,currentPalette,manager,drawTask,ode,setPalette;
     private final List<NativeCalls.Registration> registrations=new ArrayList<>();
-    private final long cpuBytes;
+    private final long cpuBytes, taskBytes;
+    private final long cpuAddress=HcrtKeyboard.cpu(), countAddress=HcrtKeyboard.counts(), focusCell=HcrtKeyboard.focus();
 
     private HcrtGraphics() throws Exception {
         try {
@@ -46,6 +47,7 @@ public final class HcrtGraphics implements AutoCloseable {
             ode=arena.allocate(8,8);
             setPalette=arena.allocate(8,8);
             cpuBytes=(long)bytes.invoke(null,3L);
+            taskBytes=(long)bytes.invoke(null,4L);
             if (cpuBytes!=64L*272) throw new IllegalStateException("Unexpected HolyC CPU ABI");
             register("PaletteSetStd",0);
             register("DCTransform",4);
@@ -103,6 +105,7 @@ public final class HcrtGraphics implements AutoCloseable {
                 for (long i=0;i<9;i++)
                     System.out.printf("boot-graphics %d %d%n",i,g.inspect(i));
                 if (g.inspect(11)!=1) throw new AssertionError("Graphics ran without original InitCPUs state");
+                g.verifyScheduled(task,environment,first);
             } finally { ACTIVE.remove(); }
         }
     }
@@ -124,9 +127,9 @@ public final class HcrtGraphics implements AutoCloseable {
     private String frame(GuestDisplay display) throws Exception {
         invoke("GraphicsWriteSample");
         long old=display.frameNumber();
-        long drawn=(long)guest.getMethod("GrUpdateScrn").invoke(null);
-        if (drawn!=1 || display.frameNumber()!=old+1)
-            throw new IllegalStateException("Original GrUpdateScrn did not present a frame");
+        guest.getMethod("WinMgrRenderFrame").invoke(null);
+        if (display.frameNumber()!=old+1 || inspect(13)!=0)
+            throw new IllegalStateException("Original window refresh did not present a frame");
         byte[] paletteIndices=heap.allocation(inspect(9)).asSlice(0L,WIDTH*HEIGHT).toArray(BYTE);
         int[] presented=((DataBufferInt)display.image().getRaster().getDataBuffer()).getData();
         for (int i=0;i<presented.length;i++) {
@@ -135,6 +138,77 @@ public final class HcrtGraphics implements AutoCloseable {
             if (rgb!=presented[i]) throw new AssertionError("Presented color differs at pixel "+i);
         }
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(paletteIndices));
+    }
+
+    /** Run the original WinMgr bootstrap and frame service as a real scheduled
+     * guest child, with the temporary fixture's task queue reaped on exit. */
+    private void verifyScheduled(HcrtTaskRuntime task,GuestEnvironment environment,String expected) throws Exception {
+        var scheduled=new ScheduledFrame(this,task,environment,HcrtKernel.boundKernel());
+        scheduled.run(expected);
+    }
+
+    private record ScheduledFrame(HcrtGraphics graphics,HcrtTaskRuntime task,
+                                  GuestEnvironment environment,HcrtKernel kernel) {
+        private static final long FS=0xf0;
+        private static final MethodType ENTRY=MethodType.methodType(void.class,long.class);
+
+        private static final class Verification {
+            final long adam;
+            long child;
+            int frames;
+            String hash;
+            Verification(long adam) { this.adam=adam; }
+        }
+
+        void run(String expected) throws Exception {
+            var check=new Verification(TaskContext.load(0,FS));
+            try {
+                var lookup=MethodHandles.lookup();
+                var root=MethodHandles.insertArguments(lookup.findVirtual(ScheduledFrame.class,"launch",
+                    ENTRY.insertParameterTypes(0,Verification.class)).bindTo(this),0,check);
+                var manager=MethodHandles.insertArguments(lookup.findVirtual(ScheduledFrame.class,"render",
+                    ENTRY.insertParameterTypes(0,Verification.class)).bindTo(this),0,check);
+                HcrtDynamicSpawn.runManaged(task,root,manager);
+                if (check.frames!=1 || !expected.equals(check.hash) ||
+                    TaskContext.load(0,FS)!=check.adam || graphics.manager.get(LONG,0)!=check.adam)
+                    throw new AssertionError("Scheduled WinMgr did not present and restore the expected guest view: "+check.hash);
+                System.out.printf("boot-graphics-manager %d %s%n",check.frames,check.hash);
+            } catch (Exception e) { throw e; }
+            catch (Error e) { throw e; }
+            catch (Throwable t) { throw new IllegalStateException("Scheduled window manager failed",t); }
+        }
+
+        private void launch(Verification check,long target) throws Throwable {
+            long taskName=DataHeap.calloc(11,check.adam);
+            if(taskName==0) throw new OutOfMemoryError("Window Mgr task name");
+            try {
+                task.data().allocation(taskName).setString(0,"Window Mgr");
+                check.child=HcrtDynamicSpawn.spawn(target,0,taskName,-1,check.adam,0,task.runnableFlag());
+                if (check.child==0 || check.child==check.adam)
+                    throw new IllegalStateException("Window manager needs a separate live task");
+                GuestScheduler.yieldTask();
+            } finally { DataHeap.free(taskName); }
+        }
+
+        private void render(Verification check,long ignored) throws Exception {
+            if (TaskContext.load(0,FS)!=check.child || ACTIVE.get()!=null)
+                throw new IllegalStateException("Window manager was not selected as its own task");
+            var io=environment.io().newTask(task.data(),'T');
+            try (var platform=environment.enter(io); var core=kernel.enterWorker()) {
+                ACTIVE.set(graphics);
+                try {
+                    long visible=(long)graphics.guest.getMethod("GraphicsSpawnedSetup",long.class).invoke(null,check.adam);
+                    try {
+                        if (graphics.inspect(12)!=1) throw new AssertionError("Original WinMgr startup did not bind the task");
+                        check.hash=graphics.frame(environment.display());
+                        check.frames++;
+                    } finally {
+                        graphics.guest.getMethod("GraphicsSpawnedCleanup",long.class,long.class)
+                            .invoke(null,check.adam,visible);
+                    }
+                } finally { ACTIVE.remove(); }
+            }
+        }
     }
 
     // Only graphics-owned storage and scoped DataHeap blocks can enter these host APIs.
@@ -177,15 +251,21 @@ public final class HcrtGraphics implements AutoCloseable {
     public static long SCRoutine() { return active().registrations.get(3).handle(); }
 
     // The ordered startup probe holds target_fps immediately before cnts.
-    public static long targetFps() { return HcrtKeyboard.counts()-Long.BYTES; }
+    public static long counts() { return active().countAddress; }
+    public static long cpu() { return active().cpuAddress; }
+    public static long focus() { return active().focusCell; }
+    public static long targetFps() { return counts()-Long.BYTES; }
     public static long defineList(long name,long data) throws Exception { return HcrtCompilerStartup.defineList(name,data); }
     public static long isValidPtr(long address) {
-        return address!=0 && active().heap.allocationTail(address)!=null ? 1 : 0;
+        var g=active();
+        if (address==0) return 0;
+        try { return g.heap.allocation(address).byteSize()>=g.taskBytes ? 1 : 0; }
+        catch(IllegalArgumentException notLive) { return 0; }
     }
     public static void free(long address) { if(address!=0) DataHeap.free(address); }
     public static long memSet(long dst,long value,long size) {
         var g=active();
-        if (dst==HcrtKeyboard.cpu() && size==g.cpuBytes && value==0) {
+        if (dst==g.cpuAddress && size==g.cpuBytes && value==0) {
             for (long at=0;at<size;at+=8) NativeMemory.store(dst+at,0,8);
         } else g.required(dst,size).fill((byte)value);
         return dst;

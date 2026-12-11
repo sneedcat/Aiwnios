@@ -4,6 +4,7 @@ I64 GraphicsBytes(I64 field) {
   case 1: return sizeof(CWinMgrGlbls);
   case 2: return sizeof(gr_palette_std);
   case 3: return 64*sizeof(CCPU);
+  case 4: return sizeof(CTask);
   }
   return 0;
 }
@@ -22,6 +23,10 @@ I64 GraphicsInspect(I64 field) {
   case 9: return gr.scrn_image->body;
   case 10: return winmgr.updates;
   case 11: return TaskValidate(Fs) && Fs->gs==Gs && Gs->seth_task==Fs;
+  case 12: return TaskValidate(Fs) && Fs==sys_winmgr_task && Fs->gs==Gs && Fs->parent_task!=Fs &&
+    Bt(&Fs->display_flags,DISPLAYf_NO_BORDER) && Bt(&Fs->display_flags,DISPLAYf_SHOW) &&
+    gr.dc->win_task==Fs && scrncast.dc2_alias!=NULL;
+  case 13: return Bt(&sys_semas[SEMA_REFRESH_IN_PROGRESS],0);
   }
   return 0;
 }
@@ -43,4 +48,19 @@ U0 GraphicsFixtureSetup() {
   gr.dc->win_task=Fs;
   Fs->win_inhibit&=~WIF_SELF_CTRLS;
   WinZBufUpdate;
+}
+
+I64 GraphicsSpawnedSetup(CTask *root) {
+  Bool visible=LBtr(&root->display_flags,DISPLAYf_SHOW);
+  sys_winmgr_task=Fs;
+  WinMgrStart;
+  return visible;
+}
+
+U0 GraphicsSpawnedCleanup(CTask *root,Bool visible) {
+  DCDel(scrncast.dc2_alias);
+  scrncast.dc2_alias=NULL;
+  gr.dc->win_task=root;
+  sys_winmgr_task=root;
+  if (visible) LBts(&root->display_flags,DISPLAYf_SHOW);
 }

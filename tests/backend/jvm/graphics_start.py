@@ -42,6 +42,10 @@ U0 SCRoutine(I64 unused) { JvmUnsupportedOde(unused); }
 extern U0 SpawnCore(U0(*fp)(I64),CCPU *,I64);
 extern CTask *adam_task;
 extern U0 DrawWindowNew();
+extern I64 __GetTicksHP();
+extern U0 WinMgrStart();
+extern I64 WinMgrRenderFrame();
+
 
 """
 
@@ -103,6 +107,9 @@ def prepare(binary, root, out, env):
         body("Display.HC",b"U0 WinDerivedValsUpdate(",b"Bool WinInside("),
         body("Win.HC",b"public U0 WinScrollNull(",b"U0 DrawMs("),
         body("Win.HC",b"public Bool WinHorz(",b"public U0 WinTileHorz("),
+        body("WinMgr.HC",b"I64 WinMgrRenderFrame(",b"I64 WinMgrSleep("),
+        body("WinMgr.HC",b"U0 WinMgrStart(",b"U0 WinMgrTask("),
+        body("KMisc.HC",b"F64 tS(",b"Bool Blink("),
         body("KTask.HC",b"U0 TaskDerivedValsUpdate(",b"I64 ExeCmdLine("),
         body("KMisc.HC",b"Bool Blink(",b"U0 SleepUntil("),
         body("KExcept.HC",b"Bool BreakLock(",b"\n//BreakUnlock"),
@@ -126,12 +133,12 @@ def prepare(binary, root, out, env):
         "Mat4x4MulXYZ","DCTransform","Mat4x4IdentEqu","Mat4x4NormSqr65536","DCLighting",
         "DCFill","DCRst","DCAlias","DCNew","DCDel","GrRopEquU8NoClipping","GrPlot0",
         "TextChar","TextLenStr","TextBorder","TextRect","DrawCtrls","WinDerivedValsUpdate",
-        "WinScrollNull","WinScrollRestore","WinHorz","WinVert","TaskDerivedValsUpdate","Blink","BreakLock","ClampI64","Clamp",
+        "WinScrollNull","WinScrollRestore","WinHorz","WinVert","WinMgrRenderFrame","WinMgrStart","tS","TaskDerivedValsUpdate","Blink","BreakLock","ClampI64","Clamp",
         "SqrI64","DistSqrI64","AbsI64","RandU16","HashStr","HashMix","HashIdx","HashFind",
         "HashSingleTableFind","HashAdd","HashTableNew","HashLstAdd","HashDefineLstAdd","TaskValidate",
         "ODEsUpdate","GrUpdateTaskODEs","GrUpdateTaskWin","GrUpdateTasks","GrFixZoomScale","GrZoomInScrn",
         "GrUpdateTextBG","GrUpdateTextFG","DCBlotColor8","GrUpdateScrn",
-        "GraphicsBytes","GraphicsInspect","GraphicsWriteSample",
+        "GraphicsBytes","GraphicsInspect","GraphicsWriteSample","GraphicsSpawnedSetup","GraphicsSpawnedCleanup",
     ]
     imports = {
         "CAlloc":f"{HEAP}.calloc:(JJ)J","MAlloc":f"{HEAP}.malloc:(JJ)J",
@@ -141,7 +148,7 @@ def prepare(binary, root, out, env):
         "StrNew":"aiwnios/runtime/GuestStrings.strNew:(JJ)J",
         "DefineLstLoad":f"{HOST}.defineList:(JJ)J","BreakUnlock":f"{TASK}.breakUnlock:(J)J",
         "JvmGraphicsSpin":f"{HOST}.pause:()V","JvmGraphicsSeconds":f"{HOST}.seconds:()D",
-        "DrawWindowNew":f"{DISPLAY}.drawWindowNew:()V",
+        "DrawWindowNew":f"{DISPLAY}.drawWindowNew:()V","__GetTicksHP":"aiwnios/runtime/GuestHostIO.ticksMicros:()J",
         "SpawnCore":f"{HOST}.unsupportedCpu:(JJJ)V","throw":f"{HOST}.fail:(JJ)V",
         "IsCmdLineMode2":f"{HOST}.isCmdLineMode2:()J",
         "TermSize":f"{HOST}.termSize:(JJ)V@3","GrUpdateTextModeText":f"{HOST}.textMode:()V",
@@ -153,10 +160,11 @@ def prepare(binary, root, out, env):
     }
     data = {n:f"{HOST}.{m}:()J" for n,m in DATA.items()}
     data.update(sys_semas="aiwnios/runtime/HcrtKernel.semas:()J",
+                scrncast="aiwnios/runtime/HcrtKernel.screencast:()J",
                 fp_update_ctrls="aiwnios/runtime/HcrtKernel.ctrls:()J",
-                cnts="aiwnios/runtime/HcrtKeyboard.counts:()J",sys_focus_task="aiwnios/runtime/HcrtKeyboard.focus:()J",
+                cnts=f"{HOST}.counts:()J",sys_focus_task=f"{HOST}.focus:()J",
                 text=f"{TASK}.text:()J",adam_task="aiwnios/runtime/HcrtCompilerStartup.adamField:()J",
-                target_fps=f"{HOST}.targetFps:()J",cpu_structs="aiwnios/runtime/HcrtKeyboard.cpu:()J")
+                target_fps=f"{HOST}.targetFps:()J",cpu_structs=f"{HOST}.cpu:()J")
     callbacks = {n:f"{HOST}.{n}:()J" for n in CODE}
     opts = [word for flag, imports in (("--import",imports),("--data-import",data),("--code-address",callbacks))
             for n,m in imports.items() for word in (flag,f"{n}={m}")]
@@ -169,7 +177,9 @@ def prepare(binary, root, out, env):
 def reference(binary, root, env):
     import hashlib
     script = root / "GraphicsOracle.HC"
-    script.write_bytes(Path(__file__).with_name("GraphicsKernelChecks.HC").read_bytes() + b'''
+    script.write_bytes(body("WinMgr.HC",b"U0 WinMgrStart(",b"U0 WinMgrTask(")+
+        body("WinMgr.HC",b"I64 WinMgrRenderFrame(",b"I64 WinMgrSleep(")+
+        Path(__file__).with_name("GraphicsKernelChecks.HC").read_bytes() + b'''
 InitCPUs;
 GrInit1;
 GrInit2;
@@ -178,12 +188,12 @@ GraphicsFixtureSetup;
 DrawWindowNew;
 PaletteSetStd;
 GraphicsWriteSample;
-GrUpdateScrn;
+WinMgrRenderFrame;
 FileWrite("GraphicsFrameA.bin",gr.scrn_image->body,640*480);
 KBCb('f',Char2ScanCode('f')|SCF_ALT|SCF_CTRL);
 CheckForKBData;
 GraphicsWriteSample;
-GrUpdateScrn;
+WinMgrRenderFrame;
 FileWrite("GraphicsFrameB.bin",gr.scrn_image->body,640*480);
 I64 i;
 for(i=0;i<9;i++) "boot-graphics %d %d\\n", i, GraphicsInspect(i);

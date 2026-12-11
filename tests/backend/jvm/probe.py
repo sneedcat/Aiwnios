@@ -310,7 +310,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                     from taskinit_full import emit_module
                     module_env = {k: v for k, v in env.items() if not k.startswith("AIWN_HCRT_")}
                     emit_module(binary, root, out / "HcrtCompiledTask.class", module_env,
-                                "aiwnios/runtime/HcrtTaskRuntime", scheduler=second_task)
+                                "aiwnios/runtime/HcrtTaskRuntime", scheduler=second_task or graphics)
                     if second_task:
                         args.append("second-task")
                         here = Path(__file__).parent

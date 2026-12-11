@@ -149,7 +149,7 @@ class HcrtStaticStartup {
         String liveBoot = args.length == 21 ? args[20] : null;
         Path manifest = Path.of(args[14]);
         try (var data = new StaticData(1 << 20); var blobs = Arena.ofConfined()) {
-            HcrtHeapStartup.run(Arrays.copyOf(args, 14), secondTask || System.getProperty("hcrt.terminal")!=null, (bootCell, counts) ->
+            HcrtHeapStartup.run(Arrays.copyOf(args, 14), secondTask || System.getProperty("hcrt.terminal")!=null || Boolean.getBoolean("hcrt.graphics"), (bootCell, counts) ->
                     HcrtLiteralStartup.runTables(manifest, bytes -> blobs.allocateFrom(java.lang.foreign.ValueLayout.JAVA_BYTE, bytes),
                         (rest, storage, afterCompiler, afterKeyboard, afterMouse) ->
                             setTask(data, bootCell, args[15], args[16], counts, taskRecord,

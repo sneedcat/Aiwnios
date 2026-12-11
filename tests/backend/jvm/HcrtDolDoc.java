@@ -193,8 +193,10 @@ public final class HcrtDolDoc implements AutoCloseable {
             if(document!=0) host.guest.getMethod("JvmDocPaint",long.class,long.class).invoke(null,task,document);
         }
 
+        boolean owns(long address) {return address!=0 && address==document;}
+
         long recalc(long address,long flags) throws Exception {
-            if(address==0 || address!=document) throw new IllegalStateException("Unknown visible DolDoc");
+            if(!owns(address)) throw new IllegalStateException("Unknown visible DolDoc");
             return (long)host.guest.getMethod("DocRecalc",long.class,long.class).invoke(null,address,flags);
         }
 
@@ -355,6 +357,15 @@ public final class HcrtDolDoc implements AutoCloseable {
             if(document==0) return;
             try(var scope=enter()) {
                 host.guest.getMethod("JvmDocPaint",long.class,long.class).invoke(null,task,document);
+            }
+        }
+
+        boolean owns(long address) {return address!=0 && address==document;}
+
+        long recalc(long address,long flags) throws Exception {
+            if(!owns(address)) throw new IllegalStateException("Unknown visible shell DolDoc");
+            try(var scope=enter()) {
+                return (long)host.guest.getMethod("DocRecalc",long.class,long.class).invoke(null,address,flags);
             }
         }
 

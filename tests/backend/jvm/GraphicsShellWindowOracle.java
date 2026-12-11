@@ -26,6 +26,16 @@ public final class GraphicsShellWindowOracle {
     private static final long NINE=0x001c30607c66663cL, DASH=0x000000007e000000L;
     private static final long ONE=0x007e181818181c18L, ZERO=0x003c666e7e76663cL;
 
+    private static final long SEVEN=0x000c0c0c1830607eL, TWO=0x007e0c183060663cL;
+    private static final long CAPITAL_C=0x003c66060606663cL;
+
+    private static void press(Robot keyboard,int... keys) {
+        for(int key:keys) {
+            keyboard.keyPress(key);
+            keyboard.keyRelease(key);
+        }
+    }
+
     private static long glyph(BufferedImage image,int col,int row) {
         long shape=0;
         int background=image.getRGB(col*8,row*8);
@@ -45,6 +55,14 @@ public final class GraphicsShellWindowOracle {
             if(matches) return true;
         }
         return false;
+    }
+
+    private static boolean welcomeVisible(BufferedImage image) {
+        if(image.getWidth()!=640||image.getHeight()!=480) return false;
+        int glyphPixels=0;
+        for(int y=8;y<28;y++) for(int x=180;x<460;x++)
+            if(image.getRGB(x,y)!=image.getRGB(0,y)) glyphPixels++;
+        return glyphPixels>40;
     }
 
     private static BufferedImage paint(JFrame frame) throws Exception {
@@ -72,6 +90,8 @@ public final class GraphicsShellWindowOracle {
     }
 
     public static void main(String[] args) throws Exception {
+        boolean combined=args.length>0 && args[0].equals("--combined");
+        String screenshot=args.length>(combined?1:0)?args[combined?1:0]:null;
         System.setProperty("hcrt.graphicsShellVerify","true");
         var failure=new AtomicReference<Throwable>();
         var output=System.out;
@@ -79,7 +99,7 @@ public final class GraphicsShellWindowOracle {
         var app=Thread.ofPlatform().daemon().start(()->{
             try(var capture=new PrintStream(captured)) {
                 System.setOut(capture);
-                HcrtImageMain.main(new String[]{"--guest-desktop-shell"});
+                HcrtImageMain.main(new String[]{combined?"--guest-desktop-complete":"--guest-desktop-shell"});
             } catch(Throwable t) {failure.set(t);}
             finally {System.setOut(output); output.print(captured);}
         });
@@ -96,7 +116,7 @@ public final class GraphicsShellWindowOracle {
         JFrame frame=window.get();
         if(frame==null) throw new AssertionError("Verified shell window did not appear",failure.get());
         try {
-            var first=await(frame,failure,img->contains(img,PROMPT),
+            var first=await(frame,failure,img->contains(img,PROMPT) && (!combined || welcomeVisible(img)),
                 "Original CmdLinePmt glyph not drawn in the guest framebuffer");
             if(contains(first,EQ,EIGHT,FIVE)) throw new AssertionError("Fixture answer already visible");
             var bounds=new AtomicReference<Rectangle>();
@@ -111,21 +131,28 @@ public final class GraphicsShellWindowOracle {
             keyboard.mouseMove(area.x+250,area.y+45);
             keyboard.mousePress(InputEvent.BUTTON1_DOWN_MASK);
             keyboard.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);
-            for(int key:new int[]{KeyEvent.VK_9,KeyEvent.VK_5,KeyEvent.VK_MINUS,KeyEvent.VK_1,KeyEvent.VK_0,
-                                  KeyEvent.VK_9,KeyEvent.VK_BACK_SPACE,KeyEvent.VK_SEMICOLON}) {
-                keyboard.keyPress(key);
-                keyboard.keyRelease(key);
-            }
+            press(keyboard,KeyEvent.VK_9,KeyEvent.VK_5,KeyEvent.VK_MINUS,KeyEvent.VK_1,KeyEvent.VK_0,
+                KeyEvent.VK_9,KeyEvent.VK_BACK_SPACE,KeyEvent.VK_SEMICOLON);
             await(frame,failure,img->contains(img,NINE,FIVE,DASH,ONE,ZERO),
                   "Physical keyboard input not echoed in the guest DolDoc");
-            keyboard.keyPress(KeyEvent.VK_ENTER);
-            keyboard.keyRelease(KeyEvent.VK_ENTER);
-            var image=await(frame,failure,img->contains(img,EQ,EIGHT,FIVE),
+            press(keyboard,KeyEvent.VK_ENTER);
+            await(frame,failure,img->contains(img,EQ,EIGHT,FIVE) && (!combined || welcomeVisible(img)),
                 "Expected =85 glyphs were not drawn in the guest framebuffer");
-            if(args.length!=0) ImageIO.write(image,"png",Path.of(args[0]).toFile());
+            press(keyboard,KeyEvent.VK_1,KeyEvent.VK_SPACE);
+            keyboard.keyPress(KeyEvent.VK_SHIFT);
+            press(keyboard,KeyEvent.VK_EQUALS);
+            keyboard.keyRelease(KeyEvent.VK_SHIFT);
+            press(keyboard,KeyEvent.VK_SPACE,KeyEvent.VK_SEMICOLON,KeyEvent.VK_ENTER);
+            await(frame,failure,img->contains(img,CAPITAL_C),
+                "Original guest compiler did not draw its error");
+            press(keyboard,KeyEvent.VK_9,KeyEvent.VK_9,KeyEvent.VK_MINUS,KeyEvent.VK_2,
+                KeyEvent.VK_7,KeyEvent.VK_SEMICOLON,KeyEvent.VK_ENTER);
+            var image=await(frame,failure,img->contains(img,EQ,SEVEN,TWO) && (!combined || welcomeVisible(img)),
+                "Expected =72 glyphs after recovery in the same guest task");
+            if(screenshot!=null) ImageIO.write(image,"png",Path.of(screenshot).toFile());
         } catch(Throwable failureOnScreen) {
-            if(args.length!=0) {
-                try {ImageIO.write(paint(frame),"png",Path.of(args[0]+".failed.png").toFile());}
+            if(screenshot!=null) {
+                try {ImageIO.write(paint(frame),"png",Path.of(screenshot+".failed.png").toFile());}
                 catch(Exception screenshotFailure) {failureOnScreen.addSuppressed(screenshotFailure);}
             }
             throw failureOnScreen;
@@ -138,8 +165,13 @@ public final class GraphicsShellWindowOracle {
         String proof=captured.toString(StandardCharsets.UTF_8).lines().filter(s->s.startsWith(prefix))
             .findFirst().orElseThrow(()->new AssertionError("Guest DolDoc not verified"));
         String transcript=new String(Base64.getDecoder().decode(proof.substring(prefix.length())),StandardCharsets.UTF_8);
-        if(!transcript.matches(">95-10;\\n[0-9.]+s ans=0x00000055=85\\n>\\n"))
+        if(!transcript.matches(">95-10;\\n[0-9.]+s ans=0x00000055=85\\n"
+                +">1 \\+ ;\\nCompiler: HolyC parser rejected source\\n"
+                +">99-27;\\n[0-9.]+s ans=0x00000048=72\\n>\\n"))
             throw new AssertionError("Unexpected contents in the live guest DolDoc: "+transcript);
-        output.println("guest-shell-window physical 95-10; -> original HolyC answer 85 in visible guest pixels");
+        if(combined && !captured.toString(StandardCharsets.UTF_8).contains("boot-doldoc-open 17 3 3F68CE431B80E93B"))
+            throw new AssertionError("Original formatted document was not verified in the shell process");
+        if(combined) output.println("guest-desktop-complete welcome pixels and shell answer in the same framebuffer");
+        output.println("guest-shell-window physical 95-10; -> original HolyC answer 85, diagnostic, then answer 72 in visible guest pixels");
     }
 }

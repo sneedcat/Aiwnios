@@ -13,7 +13,8 @@ FLAGS = (
     "--compiler-init", "--keyboard", "--mouse", "--second-task", "--kmain",
 )
 MODES = {
-    "desktop": (("--graphics", "--doldoc"), "--guest-desktop-doldoc"),
+    "desktop": (("--graphics", "--doldoc", "--welcome", "--guest-shell"), "--guest-desktop-complete"),
+    "editor": (("--graphics", "--doldoc"), "--guest-desktop-doldoc"),
     "prompt": (("--prompt", "--terminal"), "--prompt"),
 }
 

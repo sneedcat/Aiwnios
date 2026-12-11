@@ -292,12 +292,15 @@ Aiwnios executable configured with `AIWN_JVM_HCRT_PROBE=ON` and a JDK 24+
 python3 tools/build-jvm-image.py --native /path/to/aiwnios \
     --jdk /path/to/jdk --output build/AiwniosGraphics.jar
 java --illegal-native-access=deny -Xverify:all \
-    -jar build/AiwniosGraphics.jar --guest-desktop-doldoc
+    -jar build/AiwniosGraphics.jar --guest-desktop-complete
 ```
 
-The desktop uses the original HolyC window manager. The editor test profile
-writes to a temporary guest drive, not over host documents. For a terminal-only
-image, build with `--mode prompt` and run the JAR with `--prompt`.
+The desktop uses the original HolyC window manager and displays the bundled
+`Start.DD` with the interactive HolyC shell. The welcome document is read-only.
+The standalone shell (`--guest-desktop-shell`) and plaintext editor
+(`--guest-desktop-doldoc`) can also be started from this image. The editor's
+writes go to a temporary guest drive. For a terminal-only image, build with
+`--mode prompt` and run the JAR with `--prompt`.
 See [live compiler examples and limitations](docs/HOLYC_JVM_LIVE_COMPILER.md).
 
 ## Internals & Documentation

@@ -57,7 +57,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
   CHashFun *fn;
   CMemberLst *arg;
   I64 i,slot,level=cc->stmt_lvl,extent,raw,ptr,width;
-  Bool initialized,is_float,is_void;
+  Bool initialized,is_float,is_void,is_record;
   while(TRUE) {
     decl=CAlloc(sizeof(ManagedDeclScratch));
     decl->klass=saved_tmpc;
@@ -71,10 +71,11 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
     ptr=type->ptr_stars_cnt;
     is_float=!ptr && type==cmp.internal_types[RT_F64-RT_I0];
     is_void=type==cmp.internal_types[RT_U0-RT_I0];
+    is_record=!ptr && raw==RT_PTR && type->type&HTT_CLASS;
     if(!name || decl->fun_ptr || decl->symbol ||
        (saved_mode&255)!=PRS0_NULL || fsp_flags ||
-       (!ptr && !is_float && !is_void && !(RT_I8<=raw<=RT_U64)))
-      LexExcept(cc,"Expected a scalar, pointer or fixed primitive array declaration");
+       (!ptr && !is_record && !is_float && !is_void && !(RT_I8<=raw<=RT_U64)))
+      LexExcept(cc,"Expected a scalar, pointer, record or fixed array declaration");
     if(HashFind(name,cc->htc.glbl_hash_table,HTG_TYPE_MASK))
       LexExcept(cc,"Prompt symbol already defined");
     Free(decl);
@@ -84,6 +85,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
     }
     if(is_void) LexExcept(cc,"A global data object cannot have type U0");
     initialized=cc->token=='=';
+    if(initialized && is_record) LexExcept(cc,"Record value initializers are not bound");
     width=type->size;
     if(ptr) width=8;
     slot=PromptAllocateGlobal(name,width,extent,type,is_float);

@@ -83,6 +83,7 @@ IMPORTS={
     'PromptFunctionSlot':f'{HOST}.functionSlot:(J)J',
     'PromptInstallFunction':f'{HOST}.installFunction:(JJ)V',
     'PromptAllocateGlobal':f'{HOST}.allocateGlobal:(JJJJJ)J',
+    'PromptArrayExtent':f'{HOST}.arrayExtent:(J)J',
     'PromptInstallGlobal':f'{HOST}.installGlobal:(JJ)V',
     'CmpCtrlNew':f'{HOST}.newContext:(JJJ)J',
     'CmpCtrlDel':f'{HOST}.deleteContext:(J)V',

@@ -85,6 +85,9 @@ public final class GuestScheduler {
         new GuestScheduler(owner, fsOffset, gsOffset, cpu).runAll(List.copyOf(roots));
     }
 
+    /** The configured CPU count of this single-CPU managed scheduler. */
+    public static long cpuCount() { return 1; }
+
     /** JVM import for HolyC U0 Yield(). A solitary runnable task continues. */
     public static void yieldTask() {
         var worker = active();

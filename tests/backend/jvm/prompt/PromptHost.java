@@ -121,6 +121,9 @@ public final class PromptHost {
                     List.of(str,str,new Parameter(bool,null,0)),List.of(word,word,word),Map.of(2,0L));
                 registerPlatform(this,"RegExe",exe,new Parameter(i64,null,0),word,
                     List.of(str),List.of(word),Map.of());
+                registerPlatform(this,"mp_cnt",lookup.findStatic(GuestScheduler.class,"cpuCount",
+                    MethodType.methodType(long.class)),new Parameter(i64,null,0),word,
+                    List.of(),List.of(),Map.of());
 
             } catch(ReflectiveOperationException e) {throw e;}
             catch(Throwable failure) {throw new IllegalStateException("Could not register managed HolyC platform math",failure);}
@@ -749,6 +752,16 @@ public final class PromptHost {
             bindSymbol(s,bind,global.name(),global.address(),-1-global.extent(),resolveType(s,global.parameter()));
     }
 
+    public static long arrayExtent(long cc) throws Throwable {
+        Session s=current();
+        if(s.cc!=cc || s.pendingGlobal!=null)
+            throw new IllegalStateException("Unexpected global array extent context");
+        long count=(long)s.count.invokeExact(cc);
+        if((long)s.valid.invokeExact(cc,count)==0) throw new IllegalStateException("Invalid global extent CIR");
+        var extent=compileBody(s,"$PromptExtent",0,List.of(),List.of(),AirWordClass.Type.I64,count,0).handle();
+        return (long)extent.invokeExact();
+    }
+
     public static long allocateGlobal(long nameAddress,long width,long extent,long type,long f64) throws Throwable {
         Session s=current();
         if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
@@ -757,11 +770,13 @@ public final class PromptHost {
         if(s.platformFunctions.containsKey(name) || s.definitions.containsKey(name) || s.globals.containsKey(name))
             throw new SourceFailure("Prompt symbol already defined");
         if(s.globals.size()>=256) throw new SourceFailure("Too many globals in the terminal scope");
-        if(extent<0 || extent>256 || (width!=1 && width!=2 && width!=4 && width!=8))
-            throw new IllegalStateException("Invalid HolyC primitive array storage");
         var param=parameter(s,type);
+        boolean record=param.name()!=null && param.depth()==0;
+        if(extent<0 || extent>256 || width<1 || width>65536 ||
+           (!record && width!=1 && width!=2 && width!=4 && width!=8))
+            throw new IllegalStateException("Invalid HolyC global array storage");
         var records=new LinkedHashMap<String,RecordType>();
-        if(param.depth()!=0) recordType(s,param,type,records);
+        if(param.name()!=null) recordType(s,param,type,records);
         long address=DataHeap.calloc(width*Math.max(1,extent),s.durableHeap);
         if(address==0) throw new OutOfMemoryError("HolyC global data");
         s.initializedElements=0;

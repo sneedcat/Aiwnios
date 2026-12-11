@@ -1,3 +1,7 @@
+#ifdef JVM_SOURCE_FILES
+extern I64 PromptArrayExtent(CCmpCtrl *cc);
+#endif
+
 U0 ManagedArrayDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim) {
   // The actual HolyC lexer supplies the constant token. Use the same
   // CArrayDim representation as PrsArrayDims for a fixed first dimension.
@@ -12,10 +16,26 @@ U0 ManagedArrayDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim) {
     )
     LexExcept(cc,"Array extent needs a local or a record member");
   Lex(cc);
-  if(cc->token!=TK_I64 || cc->cur_i64<1 || cc->cur_i64>256)
-    LexExcept(cc,"Expected a fixed array extent between 1 and 256");
-  I64 n=cc->cur_i64;
-  if(Lex(cc)!=']') LexExcept(cc,"Expected ']' after fixed array extent");
+  I64 n;
+#ifdef JVM_SOURCE_FILES
+  if(mode.u8[1]==PRS1B_NULL && mode.u8[0]==PRS0_NULL) {
+    COCPush(cc);
+    COCInit(cc);
+    if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
+      LexExcept(cc,"Expected a HolyC global array extent");
+    RPNAddNew(cc,IC_RET,0,cmp.internal_types[RT_I64-RT_I0],FALSE);
+    n=PromptArrayExtent(cc);
+    COCPop(cc);
+    CirOrderRebuild(cc,cc->coc.coc_ir_head);
+  } else
+#endif
+  {
+    if(cc->token!=TK_I64) LexExcept(cc,"Expected a fixed array extent between 1 and 256");
+    n=cc->cur_i64;
+    Lex(cc);
+  }
+  if(n<1 || n>256) LexExcept(cc,"Expected a fixed array extent between 1 and 256");
+  if(cc->token!=']') LexExcept(cc,"Expected ']' after fixed array extent");
   if(Lex(cc)=='[') LexExcept(cc,"Only one fixed array dimension is supported");
   CArrayDim *extent=CAlloc(sizeof(CArrayDim));
   extent->cnt=n;

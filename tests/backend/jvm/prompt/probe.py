@@ -308,6 +308,18 @@ def void_functions(binary,native,env,argv,options):
                      b'session 6 2 93\ndefinitions 5')
 
 
+def evaluated_arrays(binary,native,env,argv,options):
+    cases=[
+        ('I64 Width(I64 n){return n+1;}',None),
+        ('I64 Sized[Width(2)]={3,7};',None), ('Sized[2];',7),
+        ('class DynamicRecordCase{I64 first,second;}; DynamicRecordCase Cells[Width(1)];',None),
+        ('I64 Measured(){Cells[1].first=84;Cells[0].second=7;return Cells[1].first+Cells[0].second;}',None),
+        ('Measured;',91), ('Cells[1].second;',0), ('I64 Impossible[Width(-1)];','error'),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-evaluated-array-extents',cases,
+                     b'session 3 1 0\ndefinitions 4')
+
+
 def initialized_arrays(binary,native,env,argv,options):
     cases=[
         ('I64 Numbers[4]={3,5}, Spare[2];',None),
@@ -538,6 +550,7 @@ def run(binary,boot,jdk,air,out):
     float_globals(binary,native,env,argv,options)
     global_arrays(binary,native,env,argv,options)
     initialized_arrays(binary,native,env,argv,options)
+    evaluated_arrays(binary,native,env,argv,options)
     void_functions(binary,native,env,argv,options)
     pointer_parameters(binary,native,env,argv,options)
     platform_functions(binary,native,env,argv,options)

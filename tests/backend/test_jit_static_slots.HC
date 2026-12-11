@@ -7,14 +7,15 @@ I64 StaticSlotA(I64 step) {
 }
 
 I64 StaticSlotB(I64 step) {
-  static I64 s;
+  static I64 s=-11;
+  static I64 offset=70;
   s += step;
-  return s;
+  return s+offset;
 }
 
 I64 a1=StaticSlotA(3), b1=StaticSlotB(2);
 I64 a2=StaticSlotA(3), b2=StaticSlotB(2);
-if (a1!=3 || a2!=6 || b1!=2 || b2!=4) {
+if (a1!=3 || a2!=6 || b1!=61 || b2!=63) {
   "FAIL static slots: A %d %d, B %d %d\n",a1,a2,b1,b2;
   ExitAiwnios(1);
 }

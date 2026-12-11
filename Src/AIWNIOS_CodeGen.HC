@@ -593,6 +593,12 @@ skip_convert:;
     // Assign offsets and retain the old offsets for CIR frame references.
     mlst=cc->htc.fun->member_lst_and_root;
     for(idx=0;idx!=member_cnt;idx++,mlst=mlst->next) {
+      // Static references already contain their declaration-time data offset.
+      // A frame home would overwrite it and put initializers in the wrong slot.
+      if(mlst->flags&MLF_STATIC) {
+        foff_lookup[idx].i32[0]=I32_MIN;
+        goto found_offset;
+      }
 //If spilled(to stack REG_NONE) reuse location  for same vairable
       if(mlst->reg==REG_NONE&&StrOcc(mlst->str,'.')) {
 	StrScan(mlst->str,"%s.",&name_ptr);

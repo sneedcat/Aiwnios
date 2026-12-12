@@ -32,7 +32,7 @@ def main():
         alsa = work / "asound.conf"
         alsa.write_text('pcm.default { type null hint { show on description "Aiwnios test" } }\n')
         registry = work / "session" / "registry.bin"
-        for phase in ("save", "restore"):
+        for phase in ("clock", "save", "restore"):
             command = ["xvfb-run", "-a", "-n", "191", "-s",
                                   "-screen 0 1280x960x24 -extension GLX -nolisten tcp -noreset",
                                   "env", "PATH=", f"ALSA_CONFIG_PATH={alsa}", jdk / "java",

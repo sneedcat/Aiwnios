@@ -13,11 +13,9 @@ public final class LiveDataMemory {
             throw new IndexOutOfBoundsException("Live HolyC access is outside a guest allocation");
         return tail;
     }
-    private static MemorySegment scalarRange(long addr,int width) {
-        var owner=DataHeap.currentOwner();
-        var span=owner.allocationTail(addr);
-        if(span==null) span=owner.scalarTail(addr);
-        if(span==null || span.byteSize()<width)
+    private static MemorySegment writable(long addr) {
+        var span=DataHeap.currentOwner().scalarStorage(addr);
+        if(span==null)
             throw new IndexOutOfBoundsException("Live HolyC store is outside writable guest storage");
         return span;
     }
@@ -160,30 +158,33 @@ public final class LiveDataMemory {
         return Double.longBitsToDouble(load(addr,8));
     }
     public static void storeF64(long addr,double value) {
-        scalarRange(addr,Double.BYTES).set(ValueLayout.JAVA_DOUBLE_UNALIGNED,0,value);
+        var block=writable(addr);
+        block.set(ValueLayout.JAVA_DOUBLE_UNALIGNED,addr-block.address(),value);
     }
     public static long load(long addr,int mode) {
         var owner=DataHeap.currentOwner();
-        var tail=owner.allocationTail(addr);
-        if(tail==null) tail=owner.scalarTail(addr);
-        if(tail==null) return owner.readStatic(addr,mode);
+        var block=owner.scalarStorage(addr);
+        if(block==null) return owner.readStatic(addr,mode);
+        long offset=addr-block.address();
         return switch(mode) {
-        case 1 -> Byte.toUnsignedLong(tail.get(ValueLayout.JAVA_BYTE,0));
-        case 2 -> Short.toUnsignedLong(tail.get(ValueLayout.JAVA_SHORT_UNALIGNED,0));
-        case 4 -> Integer.toUnsignedLong(tail.get(ValueLayout.JAVA_INT_UNALIGNED,0));
-        case 8 -> tail.get(ValueLayout.JAVA_LONG_UNALIGNED,0);
-        case 0x11 -> tail.get(ValueLayout.JAVA_BYTE,0);
-        case 0x12 -> tail.get(ValueLayout.JAVA_SHORT_UNALIGNED,0);
-        case 0x14 -> tail.get(ValueLayout.JAVA_INT_UNALIGNED,0);
+        case 1 -> Byte.toUnsignedLong(block.get(ValueLayout.JAVA_BYTE,offset));
+        case 2 -> Short.toUnsignedLong(block.get(ValueLayout.JAVA_SHORT_UNALIGNED,offset));
+        case 4 -> Integer.toUnsignedLong(block.get(ValueLayout.JAVA_INT_UNALIGNED,offset));
+        case 8 -> block.get(ValueLayout.JAVA_LONG_UNALIGNED,offset);
+        case 0x11 -> block.get(ValueLayout.JAVA_BYTE,offset);
+        case 0x12 -> block.get(ValueLayout.JAVA_SHORT_UNALIGNED,offset);
+        case 0x14 -> block.get(ValueLayout.JAVA_INT_UNALIGNED,offset);
         default -> throw new IllegalArgumentException("Unsupported HolyC load width");
         };
     }
     public static void store(long addr,long bits,int width) {
+        var block=writable(addr);
+        long offset=addr-block.address();
         switch(width) {
-        case 1 -> scalarRange(addr,1).set(ValueLayout.JAVA_BYTE,0,(byte)bits);
-        case 2 -> scalarRange(addr,2).set(ValueLayout.JAVA_SHORT_UNALIGNED,0,(short)bits);
-        case 4 -> scalarRange(addr,4).set(ValueLayout.JAVA_INT_UNALIGNED,0,(int)bits);
-        case 8 -> scalarRange(addr,8).set(ValueLayout.JAVA_LONG_UNALIGNED,0,bits);
+        case 1 -> block.set(ValueLayout.JAVA_BYTE,offset,(byte)bits);
+        case 2 -> block.set(ValueLayout.JAVA_SHORT_UNALIGNED,offset,(short)bits);
+        case 4 -> block.set(ValueLayout.JAVA_INT_UNALIGNED,offset,(int)bits);
+        case 8 -> block.set(ValueLayout.JAVA_LONG_UNALIGNED,offset,bits);
         default -> throw new IllegalArgumentException("Unsupported HolyC store width");
         }
     }

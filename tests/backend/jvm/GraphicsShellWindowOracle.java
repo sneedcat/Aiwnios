@@ -152,6 +152,17 @@ public final class GraphicsShellWindowOracle {
         return new Scene(sky,signature);
     }
 
+    private static void checkJiffies(JFrame frame,AtomicReference<Throwable> failure,
+                                     Robot keyboard) throws Exception {
+        // Talons polls a 25 ms deadline inside a draw, before Refresh.
+        // Bound the loop by the independent host-backed clock on regression.
+        type(keyboard,"I64 JiffyCheck(){I64 t=cnts.jiffies;F64 end=tS+0.25;"
+            +"while(tS<end && cnts.jiffies-t<25){}return 85*(cnts.jiffies-t>=25);}");
+        type(keyboard,"JiffyCheck;");
+        await(frame,failure,img->contains(img,EQ,EIGHT,FIVE),
+            "cnts.jiffies did not advance inside a non-yielding draw",8);
+    }
+
     private static void playTalons(JFrame frame,AtomicReference<Throwable> failure,
                                    Robot keyboard,BufferedImage first,PrintStream output,String screenshot)
             throws Exception {
@@ -300,12 +311,13 @@ public final class GraphicsShellWindowOracle {
     public static void main(String[] args) throws Exception {
         boolean collision=args.length>0 && args[0].equals("--collision");
         boolean talons=args.length>0 && args[0].equals("--talons");
+        boolean clock=args.length>0 && args[0].equals("--talons-clock");
         boolean save=args.length>0 && args[0].equals("--talons-save");
         boolean restore=args.length>0 && args[0].equals("--talons-restore");
         boolean restart=save || args.length>0 && args[0].equals("--talons-restart");
         boolean audio=args.length>0 && args[0].equals("--audio");
         boolean grPrint=args.length>0 && args[0].equals("--grprint");
-        boolean combined=grPrint || audio || collision || talons || restart || restore || args.length>0 && args[0].equals("--combined");
+        boolean combined=clock || grPrint || audio || collision || talons || restart || restore || args.length>0 && args[0].equals("--combined");
         String screenshot=args.length>(combined?1:0)?args[combined?1:0]:null;
         System.setProperty("hcrt.graphicsShellVerify","true");
         var failure=new AtomicReference<Throwable>();
@@ -349,6 +361,7 @@ public final class GraphicsShellWindowOracle {
             if(collision) playCollision(frame,failure,keyboard,first,output,screenshot);
             else if(grPrint) playGrPrint(frame,failure,keyboard);
             else if(audio) playAudio(frame,failure,keyboard);
+            else if(clock) checkJiffies(frame,failure,keyboard);
             else if(restore) restoreTalonsScore(frame,failure,keyboard);
             else if(restart) restartTalons(frame,failure,keyboard,first,output,save);
             else if(talons) playTalons(frame,failure,keyboard,first,output,screenshot);
@@ -403,6 +416,10 @@ public final class GraphicsShellWindowOracle {
                     !transcript.contains("Compiler: Invalid HolyC score") || !transcript.contains("=51\n"))
                 throw new AssertionError("HolyC audio did not return to its original shell: "+transcript);
         }
+        else if(clock) {
+            if(transcript.contains("Compiler:") || !transcript.contains("=85\n"))
+                throw new AssertionError("Guest deadline did not advance: "+transcript);
+        }
         else if(restore) {
             if(transcript.contains("Compiler:") || !transcript.contains("=51\n"))
                 throw new AssertionError("Talons score was not restored: "+transcript);
@@ -421,6 +438,7 @@ public final class GraphicsShellWindowOracle {
         if(collision) output.println("stock-collision physical Escape restored the shell; answer 51");
         else if(grPrint) output.println("GrPrint drew literal and mixed-argument text, and recovered from a malformed call");
         else if(audio) output.println("stock HolyC Beep, Play, mute state and invalid-score recovery verified");
+        else if(clock) output.println("stock-talons 25 ms deadline advanced without Refresh");
         else if(restore) output.println("stock-talons score restored in a fresh JVM");
         else if(restart) output.println("stock-talons restart passed");
         else if(talons) output.println("stock-talons physical Right updated roll; Escape restored shell; answer 51");

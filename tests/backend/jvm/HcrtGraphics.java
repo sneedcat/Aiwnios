@@ -331,8 +331,7 @@ public final class HcrtGraphics implements AutoCloseable {
                                 while (!window.closeRequested() && !check.finished) {
                                     environment.display().drainInput(128);
                                     observeJobs(check,(long)drain.invoke(null,words));
-                                    Thread.sleep(25);
-                                    GuestScheduler.yieldTask();
+                                    GuestScheduler.sleepMillis(25);
                                 }
                                 observeJobs(check,(long)drain.invoke(null,words));
                             } finally { DataHeap.free(words); }
@@ -476,13 +475,23 @@ public final class HcrtGraphics implements AutoCloseable {
         active().devices.fill(dc,color);
     }
 
+    private long readCounts(long address,int mode) {
+        // A guest may poll cnts.jiffies for a render deadline without yielding
+        // to the keyboard pump. Refresh the first I64, including subword reads.
+        if(address==countAddress && (mode&15)==Long.BYTES)
+            return GuestHostIO.ticksMillis();
+        if(address-countAddress<Long.BYTES)
+            NativeMemory.store(countAddress,GuestHostIO.ticksMillis(),Long.BYTES);
+        return NativeMemory.load(address,mode);
+    }
+
     public static java.util.Map<String,Long> promptGlobals() throws Exception {
         if(ACTIVE.get()==null) return java.util.Map.of();
         var g=active();
         if(g.reads.isEmpty()) {
             var bytes=g.guest.getMethod("GraphicsBytes",long.class);
             g.reads.add(g.heap.publishReadOnly(g.winmgr.address(),g.winmgr.byteSize(),NativeMemory::load));
-            g.reads.add(g.heap.publishReadOnly(g.countAddress,(long)bytes.invoke(null,9L),NativeMemory::load));
+            g.reads.add(g.heap.publishReadOnly(g.countAddress,(long)bytes.invoke(null,9L),g::readCounts));
             // Gs points at the current CCPU in the 64-entry boot array.
             g.reads.add(g.heap.publishReadOnly(g.cpuAddress,g.cpuBytes/64,NativeMemory::load));
             g.reads.add(g.heap.publishScalars(g.music));

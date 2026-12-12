@@ -226,12 +226,16 @@ public final class DataHeap implements AutoCloseable {
         return () -> { synchronized(DataHeap.this) { writableScalars.remove(address,segment); } };
     }
 
-    synchronized MemorySegment scalarTail(long address) {
-        checkOpen();
+    /** Return the enclosing live region, not a new MemorySegment slice for
+     * every scalar access. The caller must pass the original byte offset to
+     * MemorySegment.get/set so its scope and full-width bounds are enforced. */
+    synchronized MemorySegment scalarStorage(long address) {
+        var block=containing(address);
+        if(block!=null) return block;
         var entry=writableScalars.floorEntry(address);
         if(entry==null || Long.compareUnsigned(address-entry.getKey(),entry.getValue().byteSize())>=0)
             return null;
-        return entry.getValue().asSlice(address-entry.getKey());
+        return entry.getValue();
     }
 
     synchronized long readStatic(long address,int mode) {

@@ -39,11 +39,34 @@ public final class StorageExportOracle {
         }
     }
 
+    private static void interiorScalars() {
+        long base=DataHeap.calloc(17,0);
+        try {
+            LiveDataMemory.store(base+1,0x80ff,2);
+            if(LiveDataMemory.load(base+1,2)!=0x80ff || LiveDataMemory.load(base+1,0x12)!=-32513)
+                throw new AssertionError("Unaligned signed or unsigned scalar read");
+            LiveDataMemory.storeF64(base+9,3.5);
+            if(LiveDataMemory.loadF64(base+9)!=3.5) throw new AssertionError("F64 at payload end");
+            try {
+                LiveDataMemory.store(base+10,0,8);
+                throw new AssertionError("Truncated interior store");
+            } catch(IndexOutOfBoundsException expected) {}
+            if(LiveDataMemory.loadF64(base+9)!=3.5) throw new AssertionError("Rejected store changed payload");
+        } finally { DataHeap.free(base); }
+        try {
+            LiveDataMemory.load(base+1,2);
+            throw new AssertionError("Interior access after Free");
+        } catch(IndexOutOfBoundsException expected) {}
+    }
+
     private static void writableGlobals(DataHeap heap,long allocation) throws Exception {
         try(var arena=java.lang.foreign.Arena.ofConfined()) {
             var bytes=arena.allocate(16,8);
             long addr=bytes.address();
             try(var scope=heap.publishScalars(bytes)) {
+                LiveDataMemory.store(addr+3,0xFEDC,2);
+                if(LiveDataMemory.load(addr+3,2)!=0xFEDC || bytes.get(java.lang.foreign.ValueLayout.JAVA_SHORT_UNALIGNED,3)!=(short)0xFEDC)
+                    throw new AssertionError("Writable global offset was lost");
                 LiveDataMemory.store(addr,83,1);
                 LiveDataMemory.storeF64(addr+8,2.25);
                 if(LiveDataMemory.load(addr,1)!=83 || LiveDataMemory.loadF64(addr+8)!=2.25)
@@ -71,6 +94,7 @@ public final class StorageExportOracle {
             methods.put(entry.signature().name(), entry.handle());
         try (var heap = new DataHeap(256L * 1024); var scope = heap.enter(heap.registerHeap())) {
             long left = DataHeap.calloc(8, 0), right = DataHeap.calloc(8, 0);
+            interiorScalars();
             readOnlyGlobals(heap);
             writableGlobals(heap,left);
             LiveDataMemory.store(left, 51, 8);

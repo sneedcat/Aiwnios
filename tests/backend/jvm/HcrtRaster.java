@@ -49,6 +49,25 @@ public final class HcrtRaster {
      * here. The managed callback sees heap-owned slots, not the AIR raw frame.
      * Already managed guest pointers retain address identity. */
     public static void borrowTransform(long target,long dc,long x,long y,long z) {
+        // The common case is three distinct words in one or more live AIR
+        // frames. Borrow a single checked guest block and address it directly
+        // rather than looking the same temporary up for each coordinate.
+        if(x!=y && x!=z && y!=z && NativeMemory.frameBytesRemaining(x)>=8 &&
+                NativeMemory.frameBytesRemaining(y)>=8 && NativeMemory.frameBytesRemaining(z)>=8) {
+            long base=DataHeap.enterFrame(24);
+            if(base==0) throw new OutOfMemoryError("HolyC coordinate borrow");
+            try {
+                var cells=DataHeap.currentOwner().allocation(base);
+                cells.set(LONG,0,NativeMemory.load(x,8));
+                cells.set(LONG,8,NativeMemory.load(y,8));
+                cells.set(LONG,16,NativeMemory.load(z,8));
+                NativeCalls.invokeManaged(target,new long[]{dc,base,base+8,base+16},"JJJJ:J");
+                NativeMemory.store(x,bounded(cells.get(LONG,0),1L<<24),8);
+                NativeMemory.store(y,bounded(cells.get(LONG,8),1L<<24),8);
+                NativeMemory.store(z,bounded(cells.get(LONG,16),1L<<20),8);
+            } finally {DataHeap.leaveFrame(base);}
+            return;
+        }
         long[] source={x,y,z}, addresses={x,y,z}, values={read(x),read(y),read(z)};
         long cells=0;
         try {
@@ -76,8 +95,13 @@ public final class HcrtRaster {
     }
 
     public static void borrowLighting(long target,long dc,long a,long b,long c,long color) {
-        long[] source={a,b,c}, points={a,b,c};
         int bytes=Math.toIntExact(Layout.ABI[20]);
+        var owner=DataHeap.currentOwner();
+        if(owner.containsRange(a,bytes) && owner.containsRange(b,bytes) && owner.containsRange(c,bytes)) {
+            NativeCalls.invokeManaged(target,new long[]{dc,a,b,c,color},"JJJJJ:J");
+            return;
+        }
+        long[] source={a,b,c}, points={a,b,c};
         long copy=0;
         try {
             for(int i=0;i<3;i++) {

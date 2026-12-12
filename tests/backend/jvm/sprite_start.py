@@ -15,6 +15,10 @@ SUPPORTED = ("COLOR", "DITHER_COLOR", "THICK", "TRANSFORM_ON", "TRANSFORM_OFF",
              "SHIFT", "PT", "LINE", "POLYLINE", "BITMAP", "RECT", "MESH", "SHIFTABLE_MESH")
 
 
+TRANSFORM = ("COLOR", "DITHER_COLOR", "THICK", "TRANSFORM_ON", "TRANSFORM_OFF",
+             "SHIFT", "PT", "LINE", "POLYLINE", "MESH", "SHIFTABLE_MESH")
+
+
 def stock_bitmaps():
     # The fixture reads the unmodified game's native DolDoc binary payloads.
     source = (ROOT / "Demo/Games/Talons.HC").read_bytes()
@@ -39,7 +43,8 @@ def prepare(binary, root, out, env):
 
     def emit(owner, source, methods, imports):
         code = out / (owner + ".HC")
-        code.write_bytes(gfx + b"\n" + body("Gr.HH", b"public class CSprite\n") + b"\n" + source)
+        code.write_bytes(gfx + b"\n#define GR_SCALE (1<<32)\n"
+                         + body("Gr.HH", b"public class CSprite\n") + b"\n" + source)
         args = [word for name, binding in imports.items() for word in ("--import", f"{name}={binding}")]
         subprocess.run([sys.executable, ROOT / "tools/holyc-to-jvm.py", "--module", "--unsafe",
                         "--data-import", f"gr={HOST}.graphics:()J", *args,
@@ -52,6 +57,7 @@ def prepare(binary, root, out, env):
         raise ValueError("Unexpected native sprite ABI table")
     cases = b"\n".join(b"case "+op+b": return sizeof("+kind+b");" for kind,op in rows)
     enabled = b"\n".join(b"case SPT_"+op.encode()+b": return 1;" for op in SUPPORTED if op not in ("BITMAP","POLYLINE","MESH","SHIFTABLE_MESH"))
+    transform = b"\n".join(b"case SPT_"+op.encode()+b": return 1;" for op in TRANSFORM)
     emit("HcrtSpriteLayout", b"""
 I64 SpriteElementBase(I64 type) {
   switch(type) {
@@ -66,6 +72,12 @@ I64 SpriteMode(I64 type) {
     case SPT_MESH: return 4;
     case SPT_SHIFTABLE_MESH: return 5;
 """ + enabled + b"""
+  }
+  return 0;
+}
+I64 SpriteTransformable(I64 type) {
+  switch(type) {
+""" + transform + b"""
   }
   return 0;
 }
@@ -85,7 +97,7 @@ I64 SpriteAbi(I64 field) {
   }
   return -1;
 }
-""", "SpriteElementBase,SpriteMode,SpriteAbi", {})
+""", "SpriteElementBase,SpriteMode,SpriteTransformable,SpriteAbi", {})
 
     plot = body("GrSpritePlot.HC", b"public U0 Sprite3(", b"public U0 Sprite3Mat4x4B(")
     first, rest = plot.split(b"    switch (tmpg->type&SPG_TYPE_MASK) {\n", 1)
@@ -111,4 +123,42 @@ I64 SpriteAbi(I64 field) {
             "GrRect3": "HcrtRasterRectangle.GrRect3:(JJJJJJ)J",
             "Gr3Mesh": "HcrtRasterMesh.Gr3Mesh:(JJJJJ)J",
             "SpriteElemSize": f"{BRIDGE}.elementSize:(J)J",
+         })
+
+    queue = body("SpriteEd.HC", b"CSprite *Sprite2SpriteQue(", b"U0 SpriteEdUpdate(")
+    queue = queue.replace(b"sprite_elem_base_sizes[SPT_END]", b"sizeof(CSpriteBase)")
+    transform_que = body("SpriteEd.HC", b"U0 SpriteTransformQue(", b"I64 SpriteQueSelCnt(")
+    first, rest = transform_que.split(b"      switch (tmpg->type&SPG_TYPE_MASK) {\n", 1)
+    handlers, last = rest.rsplit(b"      }\n", 1)
+    # Keep the original transform for every covered element, including
+    # its intentional LINE-to-PT fallthrough. The guard checks this set.
+    selected = []
+    for entry in re.split(rb"(?=\tcase SPT_\w+:)",handlers):
+        name = re.match(rb"\tcase SPT_(\w+):",entry)
+        if name and name[1].decode() in TRANSFORM:
+            selected.append(entry)
+    transform_que = first + b"      switch (tmpg->type&SPG_TYPE_MASK) {\n" + b"".join(selected) + b"      }\n" + last
+    sprite_size = body("SpriteNew.HC", b"public I64 SpriteSize(", b"I64 SpriteTypeMask(")
+    sprite_size = sprite_size.replace(b"sprite_elem_base_sizes[SPT_END]", b"sizeof(CSpriteBase)")
+    edits = b"\n".join((
+        sprite_size,
+        (ROOT / "Src/CQue.HC").read_bytes(),
+        body("KMisc.HC", b"Bool LBEqu(", b"U16 EndianU16("),
+        queue,
+        transform_que,
+        body("SpriteEd.HC", b"I64 SpriteQueSelAll(", b"Bool SpriteEdText("),
+        body("KDataTypes.HC", b"U0 QueDel(", b"CQue *QueCopy("),
+        body("SpriteEd.HC", b"public U8 *SpriteTransform("),
+        body("GrSpritePlot.HC", b"public U8 *SpriteInterpolate("),
+    ))
+    emit("HcrtSpriteEdit", edits,
+         "SpriteSize,Sprite2SpriteQue,SpriteQue2Sprite,SpriteTransformQue,SpriteQueSelAll,QueDel,SpriteTransform,SpriteInterpolate,QueInit,QueIns,QueRem,LBEqu", {
+            "MemCpy": f"{BRIDGE}.copy:(JJJ)J",
+            "CAlloc": "aiwnios/runtime/DataHeap.calloc:(JJ)J",
+            "MAlloc": "aiwnios/runtime/DataHeap.malloc:(JJ)J",
+            "Free": f"{HOST}.free:(J)V",
+            "Mat4x4MulXYZ": "HcrtMatrixProduct.Mat4x4MulXYZ:(JJJJ)V@e",
+            "Mat4x4NormSqr65536": "HcrtMatrixProduct.Mat4x4NormSqr65536:(J)J",
+            "SpriteElemSize": f"{BRIDGE}.elementSize:(J)J",
+            "throw": f"{BRIDGE}.fail:(JJ)V",
          })

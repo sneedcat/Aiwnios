@@ -15,7 +15,8 @@ public final class HcrtSprite {
     private HcrtSprite() {}
 
     private static final class Layout {
-        static final MethodHandle BASE=method("SpriteElementBase"), MODE=method("SpriteMode"), ABI=method("SpriteAbi");
+        static final MethodHandle BASE=method("SpriteElementBase"), MODE=method("SpriteMode"), ABI=method("SpriteAbi"),
+                                  CAN_TRANSFORM=method("SpriteTransformable");
         static final long TYPE_MASK=get(ABI,0), WIDTH=get(ABI,1), HEIGHT=get(ABI,2),
                           COUNT=get(ABI,3), POINT_BYTES=get(ABI,4), HEADER=get(ABI,5),
                           VERTEX=get(ABI,7), TRIANGLE=get(ABI,8),
@@ -93,6 +94,60 @@ public final class HcrtSprite {
             if((Byte.toUnsignedInt(bytes.get(BYTE,offset))&Layout.TYPE_MASK)==0) return data;
             offset+=count;
         }
+    }
+
+    public static void fail(long reason,long noLog) {
+        GuestExceptions.raise(reason,noLog);
+    }
+
+    private static long spriteSize(MethodHandle generated,long sprite) throws Throwable {
+        return (long)generated.invokeExact(validated(sprite));
+    }
+
+    private static long transform(MethodHandle generated,long sprite,long matrix) throws Throwable {
+        var bytes=allocationTail(validated(sprite));
+        for(long offset=0;;) {
+            long type=Byte.toUnsignedInt(bytes.get(BYTE,offset))&Layout.TYPE_MASK;
+            if(type==0) break;
+            if(Layout.get(Layout.CAN_TRANSFORM,type)==0)
+                throw malformed("matrix transform does not yet support element "+type);
+            offset+=size(bytes,offset,true);
+        }
+        if(allocationTail(matrix).byteSize()<128) throw malformed("truncated transform matrix");
+        long result=(long)generated.invokeExact(sprite,matrix);
+        try { return validated(result); }
+        catch(RuntimeException invalid) { DataHeap.free(result); throw invalid; }
+    }
+
+    private static long interpolate(MethodHandle generated,double factor,long first,long second) throws Throwable {
+        if(!Double.isFinite(factor) || factor<0 || factor>1) throw malformed("interpolation outside [0,1]");
+        var a=allocationTail(validated(first));
+        var b=allocationTail(validated(second));
+        for(long offset=0;;) {
+            long na=size(a,offset,true), nb=size(b,offset,true);
+            long type=Byte.toUnsignedInt(a.get(BYTE,offset))&Layout.TYPE_MASK;
+            long other=Byte.toUnsignedInt(b.get(BYTE,offset))&Layout.TYPE_MASK;
+            if(type!=other || na!=nb) throw malformed("incompatible interpolation operands");
+            if(type==0) break;
+            long mode=Layout.get(Layout.MODE,type);
+            if(mode==4 || mode==5) {
+                long n=offset+(mode==4?Layout.VERTEX:Layout.SHIFTED_VERTEX);
+                if(a.get(INT,n)!=b.get(INT,n)) throw malformed("incompatible mesh vertex layout");
+            }
+            offset+=na;
+        }
+        return (long)generated.invokeExact(factor,first,second);
+    }
+
+    public static MethodHandle checkedEdit(String name,MethodHandle method) throws ReflectiveOperationException {
+        var wrapper=switch(name) {
+            case "SpriteSize" -> "spriteSize";
+            case "SpriteTransform" -> "transform";
+            case "SpriteInterpolate" -> "interpolate";
+            default -> throw new IllegalArgumentException("Unreviewed HolyC sprite operation "+name);
+        };
+        return MethodHandles.lookup().findStatic(HcrtSprite.class,wrapper,
+            method.type().insertParameterTypes(0,MethodHandle.class)).bindTo(method);
     }
 
     public static long copy(long dst,long src,long size) {

@@ -249,6 +249,19 @@ public final class PromptHost {
         DataHeap.free(address);
     }
 
+    private static long spriteTransform(Session s,MethodHandle transform,long source,long matrix) throws Throwable {
+        try(var scope=s.heap.enter(s.durableHeap)) {
+            return rememberAllocation(s,(long)transform.invokeExact(source,matrix));
+        }
+    }
+
+    private static long spriteInterpolate(Session s,MethodHandle interpolate,double factor,long first,long second)
+                                         throws Throwable {
+        try(var scope=s.heap.enter(s.durableHeap)) {
+            return rememberAllocation(s,(long)interpolate.invokeExact(factor,first,second));
+        }
+    }
+
     private static void registerExport(Session s,KernelExports.Target target) throws ReflectiveOperationException {
         var fn=target.signature();
         var handle=target.handle();
@@ -260,6 +273,11 @@ public final class PromptHost {
             var owned=lookup.findStatic(PromptHost.class,"rememberAllocation",unary).bindTo(s);
             handle=MethodHandles.filterArguments(handle,fn.args().size()-1,heap);
             handle=MethodHandles.filterReturnValue(handle,owned);
+        } else if(fn.name().equals("SpriteTransform") || fn.name().equals("SpriteInterpolate")) {
+            var method=fn.name().equals("SpriteTransform")?"spriteTransform":"spriteInterpolate";
+            var wrapper=MethodHandles.lookup().findStatic(PromptHost.class,method,
+                handle.type().insertParameterTypes(0,Session.class,MethodHandle.class));
+            handle=MethodHandles.insertArguments(wrapper,0,s,handle);
         }
         registerPlatform(s,fn.name(),handle,parameter(fn.result()),carrier(fn.result()),
             fn.args().stream().map(PromptHost::parameter).toList(),

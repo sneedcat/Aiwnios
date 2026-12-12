@@ -232,6 +232,16 @@ final class KernelExports {
             catch(RuntimeException | Error ex) {throw ex;}
             catch(Throwable ex) {throw new IllegalStateException("Could not validate sprite binding "+name,ex);}
         }
+        var edit=Class.forName("HcrtSpriteEdit",false,loader);
+        var editGuard=lookup.findStatic(Class.forName("aiwnios.runtime.HcrtSprite",false,loader),"checkedEdit",
+            MethodType.methodType(MethodHandle.class,String.class,MethodHandle.class));
+        for(String name:List.of("SpriteSize","SpriteTransform","SpriteInterpolate")) {
+            var method=lookup.findStatic(edit,name,signature(name).descriptor());
+            try {result.add(target(name,(MethodHandle)editGuard.invokeExact(name,method)));}
+            catch(ReflectiveOperationException ex) {throw ex;}
+            catch(RuntimeException | Error ex) {throw ex;}
+            catch(Throwable ex) {throw new IllegalStateException("Could not validate sprite edit binding "+name,ex);}
+        }
         return List.copyOf(result);
     }
 

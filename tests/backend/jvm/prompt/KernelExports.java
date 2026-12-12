@@ -95,11 +95,14 @@ final class KernelExports {
         return Map.copyOf(functions);
     }
 
-    static Prototype signature(String name) {
+    static Prototype signature(String name) { return signature(name,false); }
+
+    static Prototype signature(String name,boolean variadic) {
         var fn = FUNCTIONS.get(name);
         // HTF_PRIVATE, HTF_UNRESOLVED, Ff_DOT_DOT_DOT and Ff_INTERRUPT.
         if (fn == null || !fn.hasCode() || (fn.hashFlags() & 0x40800000) != 0 ||
-            (fn.flags() & 0x4100) != 0 || fn.args().size() > 16)
+            (fn.flags() & 0x100) != 0 || ((fn.flags() & 0x4000)!=0)!=variadic ||
+            fn.args().size() > 16)
             throw new IllegalStateException("Not a callable HCRT symbol: " + name);
         return fn;
     }

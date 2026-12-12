@@ -198,6 +198,9 @@ CALLBACK_CASES = [
     ("JvmCheckTransform;", 120412),
     ("I64 JvmComma(){I64 x=8;return *(x=41,&x);}", None),
     ("JvmComma;", 41),
+    ("I64 JvmShortAssign(I64 skip){I64 value;if(skip || !(value=7)) return 33;return value;}", None),
+    ("JvmShortAssign(0);", 7),
+    ("JvmShortAssign(1);", 33),
     ("51;", 51),
 ]
 
@@ -249,17 +252,19 @@ def main():
                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if args.callback:
             persistent_cases(args.native.resolve(), native, env, java, options,
-                             "callback-exports", CALLBACK_CASES, b"session 3 0 51\ndefinitions 5")
+                             "callback-exports", CALLBACK_CASES, b"session 5 0 51\ndefinitions 6")
             denied = subprocess.run([*java, "--session"],
                 input=(b"I64 Leak(){I64 x=1;return (0,&x)(I64);}\n"
+                       b"I64 Uninit(I64 skip){I64 x;if(skip || (x=7)) return x;return 0;}\n"
                        b"U0 F(){CDC dc;I64 x=0,y=0,z=0;dc.transform=NULL;"
                        b"(*dc.transform)(&dc,&x,&y,&z);return;}\nF;\n51;\n"),
                 timeout=20, **{k: v for k,v in options.items() if k!="stdin"})
             messages=(b"A local address cannot escape its frame",
+                      b"Read of potentially uninitialized HolyC local",
                       b"Invalid, stale, or wrong-signature guest callback", b"=51")
             if denied.returncode or not all(message in denied.stdout for message in messages):
                 raise ValueError(f"Local escape/recovery regression: {denied.stdout!r} {denied.stderr[-800:]!r}")
-            print("Escaping addresses and invalid callback tokens rejected; prompt recovered.")
+            print("Escaping addresses, uninitialized locals and invalid callback tokens rejected; prompt recovered.")
             return
         if args.automatic:
             verify_frame_guard(args.native.resolve(), args.boot.resolve(), work)

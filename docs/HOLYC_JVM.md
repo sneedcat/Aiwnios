@@ -135,6 +135,20 @@ and a private ALSA capture sink and does not play audio on your speakers:
 python3 tests/backend/jvm/test_audio_output.py AiwniosGraphics.jar --jdk /path/to/jdk
 ```
 
+## Formatted desktop text
+
+Live HolyC can call `GrPrint(dc,x,y,fmt,...)`. The JVM preserves the typed
+variadic arguments, formats bounded scalar fields, and draws through the
+original HolyC `GrPutS` renderer. The supported conversions are
+`%d`, `%x`, `%X`, `%o`, `%f`, `%e`, `%E`, `%g`, `%G`, `%c`, `%s`
+and `%%`, with numeric field width and precision where applicable. This is
+not the full `StrPrintJoin` format language. Other conversions produce a
+guest diagnostic instead of silently ignoring the format.
+
+The `--grprint` case in `GraphicsShellWindowOracle.java` enters literal
+and mixed string/float/integer calls through the desktop, then compares
+their PAL8 framebuffer with the native result.
+
 ## Regression test
 
 On Linux with a JDK 22+ and native C compiler:

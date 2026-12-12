@@ -277,6 +277,7 @@ I64 LoopOpcode(I64 n) {
   case 30: return IC_MOD_EQU;
   case 31: return IC_TO_BOOL;
   case 32: return IC_COMMA;
+  case 33: return IC_VARGS;
   }
   return -1;
 }

@@ -143,6 +143,9 @@ final class CirLoopLowering {
         default int indirectSlot(List<Type> arguments, Type result) throws Throwable {
             throw new UnsupportedOperationException("Managed indirect calls are unavailable in this compiler session");
         }
+        default int variadicSlot(int callee,List<Type> fixed,List<Type> extras,Type result) throws Throwable {
+            throw new UnsupportedOperationException("Managed variadic calls are unavailable in this compiler session");
+        }
         default long stringLiteral(long source,long bytes) {
             throw new UnsupportedOperationException("This compiler session has no literal storage");
         }
@@ -211,7 +214,7 @@ final class CirLoopLowering {
         update.put((long)control.invokeExact(13L),SUB);
         update.put((long)control.invokeExact(14L),SUB);
         long postInc=(long)control.invokeExact(12L), postDec=(long)control.invokeExact(14L);
-        long toBool=(long)control.invokeExact(31L), comma=(long)control.invokeExact(32L);
+        long toBool=(long)control.invokeExact(31L), comma=(long)control.invokeExact(32L), vargs=(long)control.invokeExact(33L);
         // The linear CIR still references the real roots. A statement call
         // has effects but, unlike an expression, no consumer of its result.
         var used=new java.util.HashSet<Long>();
@@ -313,6 +316,7 @@ final class CirLoopLowering {
         if(frameBytes>65536) throw new UnsupportedOperationException("Addressable locals exceed the live frame budget");
         var slots=new ArrayList<>(types);
         var labels=new HashMap<Long,Integer>();
+        var logicalMerges=new HashMap<Integer,Integer>();
         var handlers=new HashMap<Long,Long>();
         var excluded=new BitSet();
         int returnStart=-1;
@@ -320,6 +324,7 @@ final class CirLoopLowering {
         var pending=new ArrayList<Pending>();
         var values=new ArrayList<AirWordClass.Value>();
         var calls=new ArrayList<AirWordClass.Call>();
+        var extraWords=new HashMap<Operand,List<Operand>>();
         // Copy user arguments into their mutable virtual variables.
         for(int i=0;i<argc;i++) {
             int arg=add(values,ARG,0,0,i);
@@ -354,6 +359,7 @@ final class CirLoopLowering {
                 pending.add(new Pending(values,AirWordClass.Exit.JUMP,0,result.label));
                 if(labels.put(result.label,pending.size())!=null)
                     throw new IllegalArgumentException("Duplicate synthetic short-circuit label");
+                logicalMerges.put(pending.size(),result.slot);
                 values=new ArrayList<>();
                 expr.push(new Operand(-1,-1,-1,0,I64,WORD,WORD,result.slot));
             } else if(op==comma) {
@@ -519,6 +525,15 @@ final class CirLoopLowering {
                 store(values,target,updated);
                 if(used.contains((long)detail.invokeExact(cc,i,0L)))
                     expr.push(new Operand(op==postInc || op==postDec ? old : updated,target.type(),target.raw()));
+            } else if(op==vargs && vargs>=0) {
+                int n=Math.toIntExact((long)detail.invokeExact(cc,i,6L));
+                if(!typedAbi || n<0 || n>16 || expr.size()<n)
+                    throw new UnsupportedOperationException("Unsupported HolyC variadic argument count");
+                var extra=new Operand[n];
+                for(int j=n-1;j>=0;j--) extra[j]=expr.pop();
+                var marker=new Operand(-1,-1,-1,0,I64,WORD,WORD,-1,i+1);
+                extraWords.put(marker,List.of(extra));
+                expr.push(marker);
             } else if(op==call) {
                 int n=Math.toIntExact((long)detail.invokeExact(cc,i,6L));
                 if(n<0 || n>16 || expr.size()<n+1)
@@ -537,7 +552,16 @@ final class CirLoopLowering {
                     target=operands.indirectSlot(java.util.Arrays.stream(args).map(Operand::type).toList(),resultType);
                     inputs.add(load(values,callee));
                 }
-                for(Operand arg:args) inputs.add(load(values,arg));
+                var extras=n==0?null:extraWords.remove(args[n-1]);
+                if(extras!=null) {
+                    if(target<0 || n<2 || n-2+extras.size()>16)
+                        throw new UnsupportedOperationException("Unsupported indirect or oversized variadic call");
+                    var fixed=java.util.Arrays.asList(args).subList(0,n-2);
+                    target=operands.variadicSlot(target,fixed.stream().map(Operand::type).toList(),
+                        extras.stream().map(Operand::type).toList(),resultType);
+                    for(var arg:fixed) inputs.add(load(values,arg));
+                    for(var arg:extras) inputs.add(load(values,arg));
+                } else for(Operand arg:args) inputs.add(load(values,arg));
                 int result=add(values,CALL,0,0,calls.size());
                 if(target<ANY_BUILTIN && used.contains((long)detail.invokeExact(cc,i,0L)))
                     expr.push(new Operand(result,resultType,raw));
@@ -623,9 +647,48 @@ final class CirLoopLowering {
                 start=excluded.nextClearBit(stop);
             }
         }
+        forwardLogicalBranches(blocks,logicalMerges);
         verifyInitialized(blocks,slots.size(),ranges);
         return new AirWordClass.Function(name,argc,slots.size(),blocks,calls,
                                          returnType,types.subList(0,argc),slots,ranges);
+    }
+
+    /** A logical merge that only branches on its own boolean result does
+     * not need to merge the control paths first. Preserve definite assignment
+     * in e.g. if (skip || !(p = find())) ... else use(p). */
+    private static void forwardLogicalBranches(ArrayList<AirWordClass.Block> blocks,
+                                               HashMap<Integer,Integer> logicalMerges) {
+        for(var merge:logicalMerges.entrySet()) {
+            int join=merge.getKey(), slot=merge.getValue();
+            if(join>=blocks.size()) continue;
+            var test=blocks.get(join);
+            if(test.exit()!=AirWordClass.Exit.JZ && test.exit()!=AirWordClass.Exit.JNZ) continue;
+            var code=test.code();
+            if(code.isEmpty() || code.getFirst().op()!=VGET || code.getFirst().imm()!=slot ||
+               test.value()!=code.size()-1) continue;
+            int k=1;
+            for(;k<code.size();k++)
+                if(code.get(k).op()!=ZERO || code.get(k).a()!=k-1) break;
+            if(k!=code.size()) continue;
+            boolean targetOnTrue=(test.exit()==AirWordClass.Exit.JNZ) == ((k&1)!=0);
+            int yes=targetOnTrue?test.target():test.other(), no=targetOnTrue?test.other():test.target();
+            if(yes==join || no==join) continue;
+            for(int i=0;i<blocks.size();i++) {
+                var pred=blocks.get(i);
+                if(pred.code().isEmpty()) continue;
+                var assign=pred.code().getLast();
+                if(assign.op()!=VSET || assign.imm()!=slot) continue;
+                if(pred.exit()==AirWordClass.Exit.JUMP && pred.target()==join) {
+                    blocks.set(i,new AirWordClass.Block(pred.code(),AirWordClass.Exit.JNZ,assign.a(),yes,no));
+                } else if((pred.exit()==AirWordClass.Exit.JZ || pred.exit()==AirWordClass.Exit.JNZ) &&
+                          pred.value()==assign.a() && (pred.target()==join || pred.other()==join)) {
+                    boolean nonzero=pred.exit()==AirWordClass.Exit.JNZ;
+                    int target=pred.target()==join?(nonzero?yes:no):pred.target();
+                    int other=pred.other()==join?(nonzero?no:yes):pred.other();
+                    blocks.set(i,new AirWordClass.Block(pred.code(),pred.exit(),pred.value(),target,other));
+                }
+            }
+        }
     }
 
     /** A local must have been set along every reachable path before its read.

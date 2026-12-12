@@ -457,6 +457,21 @@ public final class HcrtGraphics implements AutoCloseable {
     public static long resetDeviceDepth(long dc) throws Throwable {
         return active().devices.resetDepth(dc);
     }
+    public static long grPrintText(long dc,long x,long y,byte[] rendered) throws Throwable {
+        if(x<-(1L<<20) || x>(1L<<20) || y<-(1L<<20) || y>(1L<<20))
+            throw new IllegalArgumentException("HolyC raster coordinates exceed supported extent");
+        var g=active();
+        dc=HcrtRaster.context(false,dc);
+        try(var scratch=Arena.ofConfined()) {
+            // GrPutS looks ahead for DolDoc offset commands using a U32 load.
+            var str=scratch.allocate(rendered.length+8L);
+            MemorySegment.copy(MemorySegment.ofArray(rendered),0,str,0,rendered.length);
+            var put=MethodHandles.publicLookup().findStatic(g.guest,"GrPutS",
+                MethodType.methodType(long.class,long.class,long.class,long.class,long.class));
+            return (long)put.invokeExact(dc,x,y,str.address());
+        }
+    }
+
     public static void fillDevice(long dc,long color) throws Throwable {
         active().devices.fill(dc,color);
     }

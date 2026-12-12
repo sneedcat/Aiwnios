@@ -57,6 +57,7 @@ public final class PromptHost {
         final long bitmap,durableHeap;
         final MethodHandle prompt,stop,node,opcode,control,detail,count,valid,answer,
             typeInfo,typeResolve,recordNew,recordMember;
+        final Map<String,MethodHandle> variadicTargets=new LinkedHashMap<>();
         final LinkedHashMap<String,Definition> platformFunctions=new LinkedHashMap<>();
         final LinkedHashMap<String,Definition> definitions=new LinkedHashMap<>();
         final ArrayList<ProgramLinker.Publication> code=new ArrayList<>();
@@ -154,7 +155,8 @@ public final class PromptHost {
         private final List<Definition> definitions;
         private final ArrayList<Long> pending=new ArrayList<>();
         private record Indirect(List<AirWordClass.Type> arguments, AirWordClass.Type result) {}
-        private final LinkedHashMap<Indirect,Definition> indirect=new LinkedHashMap<>();
+        private record Variadic(int callee,List<AirWordClass.Type> extras) {}
+        private final LinkedHashMap<Object,Definition> callAdapters=new LinkedHashMap<>();
         private long bytes;
         private boolean keep;
 
@@ -170,7 +172,7 @@ public final class PromptHost {
         @Override public int indirectSlot(List<AirWordClass.Type> arguments, AirWordClass.Type result) throws Throwable {
             var key=new Indirect(arguments,result);
             int i=0;
-            for(var prior:indirect.keySet()) {
+            for(var prior:callAdapters.keySet()) {
                 if(prior.equals(key)) return definitions.size()+i;
                 i++;
             }
@@ -199,7 +201,36 @@ public final class PromptHost {
             types.addAll(arguments);
             var prototype=new AirWordClass.Function("GuestIndirect"+i,types.size(),0,List.of(),List.of(),
                                                      result,types,List.of());
-            indirect.put(key,new Definition(prototype,dispatch,null,List.of(),Map.of(),0));
+            callAdapters.put(key,new Definition(prototype,dispatch,null,List.of(),Map.of(),0));
+            return definitions.size()+i;
+        }
+
+        @Override public int variadicSlot(int callee,List<AirWordClass.Type> fixed,
+                List<AirWordClass.Type> extras,AirWordClass.Type result) throws Throwable {
+            if(callee<0 || callee>=definitions.size()) throw new SourceFailure("Unknown variadic target");
+            var fn=definitions.get(callee).prototype();
+            var target=session.variadicTargets.get(fn.name());
+            if(target==null || !fn.arguments().equals(fixed) || fn.result()!=result)
+                throw new SourceFailure("Unbound variadic ABI for "+fn.name());
+            var key=new Variadic(callee,extras);
+            int i=0;
+            for(var prior:callAdapters.keySet()) {
+                if(prior.equals(key)) return definitions.size()+i;
+                i++;
+            }
+            if(definitions.size()+i+1>=CirLoopLowering.MODULE_SLOTS)
+                throw new SourceFailure("Too many JVM call signatures");
+            var handle=target.asCollector(long[].class,extras.size());
+            var toBits=MethodHandles.publicLookup().findStatic(Double.class,"doubleToRawLongBits",
+                MethodType.methodType(long.class,double.class));
+            for(int j=0;j<extras.size();j++)
+                if(extras.get(j)==AirWordClass.Type.F64)
+                    handle=MethodHandles.filterArguments(handle,fixed.size()+j,toBits);
+            var types=new ArrayList<>(fixed);
+            types.addAll(extras);
+            var prototype=new AirWordClass.Function("GuestVariadic"+i,types.size(),0,List.of(),List.of(),
+                                                     result,types,List.of());
+            callAdapters.put(key,new Definition(prototype,handle,null,List.of(),Map.of(),0));
             return definitions.size()+i;
         }
 
@@ -243,7 +274,7 @@ public final class PromptHost {
         try(var operands=new LiveOperands(s)) {
             var function=CirLoopLowering.lower(name,args,locals,types,result,
                 s.cc,count,s.opcode,s.node,s.control,s.detail,frame,operands);
-            var handle=emit(s,function,operands.indirect.values());
+            var handle=emit(s,function,operands.callAdapters.values());
             operands.publish();
             return new CompiledBody(function,handle);
         } catch(UnsupportedOperationException rejected) {
@@ -429,7 +460,7 @@ public final class PromptHost {
             registerExport(s,KernelExports.target(name,lookup.findStatic(graphics,pair.getValue(),
                 KernelExports.signature(name).descriptor())));
         }
-        for(var name:List.of("Snd","SndRst","Beep","SndTaskEndCB","MusicSettingsRst","Play")) {
+        for(var name:List.of("Snd","SndRst","Beep","SndTaskEndCB","MusicSettingsRst","Play","Refresh")) {
             var fn=KernelExports.signature(name);
             MethodHandle handle;
             if(name.equals("Play")) {
@@ -440,6 +471,15 @@ public final class PromptHost {
             } else handle=lookup.findStatic(settings,name,fn.descriptor());
             registerExport(s,KernelExports.target(name,handle));
         }
+        var grPrint=KernelExports.signature("GrPrint",true);
+        var put=lookup.findStatic(graphics,"grPrintText",
+            MethodType.methodType(long.class,long.class,long.class,long.class,byte[].class));
+        var adapter=MethodHandles.lookup().findStatic(PromptHost.class,"grPrint",
+            grPrint.descriptor().appendParameterTypes(long[].class)
+                .insertParameterTypes(0,Session.class,MethodHandle.class));
+        adapter=MethodHandles.insertArguments(adapter,0,s,put);
+        registerExport(s,new KernelExports.Target(grPrint,adapter.asCollector(long[].class,0)));
+        s.variadicTargets.put(grPrint.name(),adapter);
         var globals=(Map<?,?>)lookup.findStatic(graphics,"promptGlobals",MethodType.methodType(Map.class)).invokeExact();
         for(var item:Map.of("winmgr","CWinMgrGlbls","cnts","CCntsGlbls","music","CMusicGlbls").entrySet()) {
             Long address=(Long)globals.get(item.getKey());
@@ -502,6 +542,60 @@ public final class PromptHost {
         // Revoke neither until the children have unwound or already exited.
         if(s.appKill!=null) for(long task:s.applicationTasks.reversed()) {
             long ignored=(long)s.appKill.invokeExact(task,1L,0L);
+        }
+    }
+
+    /** Bridge common HolyC scalar printf fields to the guest glyph renderer. */
+    private static long grPrint(Session s,MethodHandle draw,long dc,long x,long y,long format,long[] args)
+            throws Throwable {
+        try {
+            var bytes=cString(s,format);
+            if(bytes.length>4096) throw new SourceFailure("GrPrint format is too long");
+            var spec=new String(bytes,0,bytes.length-1,StandardCharsets.ISO_8859_1);
+            var text=new StringBuilder();
+            int arg=0;
+            for(int i=0;i<spec.length();i++) {
+                char c=spec.charAt(i);
+                if(c!='%') {text.append(c); continue;}
+                int first=i++;
+                if(i==spec.length()) throw new SourceFailure("Incomplete GrPrint format");
+                if(spec.charAt(i)=='%') {text.append('%'); continue;}
+                if(spec.charAt(i)=='-') i++;
+                if(i<spec.length() && spec.charAt(i)=='0') i++;
+                long width=0,precision=0;
+                while(i<spec.length() && spec.charAt(i)>='0' && spec.charAt(i)<='9') {
+                    width=width*10+spec.charAt(i++)-'0';
+                    if(width>256) throw new SourceFailure("GrPrint field is too wide");
+                }
+                if(i<spec.length() && spec.charAt(i)=='.') {
+                    i++;
+                    while(i<spec.length() && spec.charAt(i)>='0' && spec.charAt(i)<='9') {
+                        precision=precision*10+spec.charAt(i++)-'0';
+                        if(precision>18) throw new SourceFailure("GrPrint precision is too large");
+                    }
+                }
+                if(i>=spec.length() || arg>=args.length)
+                    throw new SourceFailure("Missing GrPrint argument or conversion");
+                long bits=args[arg++];
+                Object value=switch(spec.charAt(i)) {
+                    case 'd','x','X','o' -> (Long)bits;
+                    case 'f','e','E','g','G' -> (Double)Double.longBitsToDouble(bits);
+                    case 'c' -> (Character)(char)(bits&255);
+                    case 's' -> {
+                        if(bits==0) yield "";
+                        var str=cString(s,bits);
+                        if(str.length>4096) throw new SourceFailure("GrPrint string is too long");
+                        yield new String(str,0,str.length-1,StandardCharsets.ISO_8859_1);
+                    }
+                    default -> throw new SourceFailure("Unsupported GrPrint format: %"+spec.charAt(i));
+                };
+                text.append(String.format(Locale.ROOT,spec.substring(first,i+1),value));
+                if(text.length()>8192) throw new SourceFailure("GrPrint output is too long");
+            }
+            return (long)draw.invokeExact(dc,x,y,text.toString().getBytes(StandardCharsets.ISO_8859_1));
+        } catch(IllegalArgumentException rejected) {
+            if(rejected instanceof SourceFailure failure) throw failure;
+            throw new SourceFailure("GrPrint: "+rejected.getMessage());
         }
     }
 
@@ -909,7 +1003,7 @@ public final class PromptHost {
         for(var definition:allFunctions(s)) {
             var f=definition.prototype();
             var params=definition.parameters();
-            long signature=DataHeap.calloc(Long.BYTES*(3L*params.size()+1L),0);
+            long signature=DataHeap.calloc(Long.BYTES*(3L*params.size()+2L),0);
             if(signature==0) throw new OutOfMemoryError("HolyC prompt function signature");
             try {
                 var layout=s.heap.allocation(signature);
@@ -922,6 +1016,7 @@ public final class PromptHost {
                         layout.setAtIndex(LONG,3L*i+3,defaultBits);
                     }
                 }
+                layout.setAtIndex(LONG,3L*params.size()+1L,s.variadicTargets.containsKey(f.name())?1L:0L);
                 boolean intrinsic=f.name().equals("ToBool") && s.platformFunctions.containsKey(f.name());
                 bindSymbol(s,bind,f.name(),intrinsic?0:slot,f.argc(),signature);
                 slot++;

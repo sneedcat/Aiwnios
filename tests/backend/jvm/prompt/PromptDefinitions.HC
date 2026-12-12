@@ -52,6 +52,8 @@ U0 PromptBindSymbol(CCmpCtrl *cc,U8 *name,I64 slot,I64 nargs,I64 floats)
     *fn->last_in_member_lst=arg;
     fn->last_in_member_lst=&arg->next;
   }
+  if(signature[3*nargs+1])
+    fn->flags|=1<<Ff_DOT_DOT_DOT;
   HashAdd(fn,cc->htc.glbl_hash_table);
   if(HashFind(name,cc->htc.glbl_hash_table,HTT_FUN)!=fn)
     LexExcept(cc,"Missing registered HolyC function");

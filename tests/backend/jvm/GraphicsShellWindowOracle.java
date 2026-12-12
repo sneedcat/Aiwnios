@@ -110,7 +110,7 @@ public final class GraphicsShellWindowOracle {
 
     private static void type(Robot keyboard,String input) {
         for(char ch:input.toCharArray()) {
-            boolean shift=Character.isUpperCase(ch)||ch=='#'||ch=='"'||ch==':'||ch=='!'||ch=='*'||ch=='+'||ch=='('||ch==')'||ch=='_';
+            boolean shift=Character.isUpperCase(ch)||ch=='#'||ch=='"'||ch==':'||ch=='!'||ch=='*'||ch=='+'||ch=='('||ch==')'||ch=='_'||ch=='%'||ch=='{'||ch=='}'||ch=='<'||ch=='>'||ch=='&';
             int key=switch(ch) {
                 case '#'->KeyEvent.VK_3;
                 case '"'->KeyEvent.VK_QUOTE;
@@ -121,6 +121,12 @@ public final class GraphicsShellWindowOracle {
                 case '('->KeyEvent.VK_9;
                 case ')'->KeyEvent.VK_0;
                 case '_'->KeyEvent.VK_MINUS;
+                case '%'->KeyEvent.VK_5;
+                case '{'->KeyEvent.VK_OPEN_BRACKET;
+                case '}'->KeyEvent.VK_CLOSE_BRACKET;
+                case '<'->KeyEvent.VK_COMMA;
+                case '>'->KeyEvent.VK_PERIOD;
+                case '&'->KeyEvent.VK_7;
                 default->KeyEvent.getExtendedKeyCodeForChar(ch);
             };
             if(shift) keyboard.keyPress(KeyEvent.VK_SHIFT);
@@ -232,11 +238,30 @@ public final class GraphicsShellWindowOracle {
             "The muted HolyC score did not advance exactly one note");
     }
 
+    private static void playGrPrint(JFrame frame,AtomicReference<Throwable> failure,
+                                    Robot keyboard) throws Exception {
+        keyboard.setAutoDelay(30);
+        type(keyboard,"CDC *gpd=DCNew(96,32); DCFill(gpd,0); gpd->color=15;");
+        type(keyboard,"GrPrint(gpd,0,0,\"Game Over\")+42;");
+        await(frame,failure,img->contains(img,EQ,FIVE,ONE),"GrPrint literal did not draw nine glyphs");
+        type(keyboard,"GrPrint(gpd,0,8,\"%s:%5.1f/%d\",\"Hud\",12.5,-7)+60;");
+        await(frame,failure,img->contains(img,EQ,SEVEN,TWO),"GrPrint lost its string, F64, or I64 argument");
+        // This is the PAL8 hash of the same two strings from unmodified
+        // native HCRT GrPrint on a 96x32 black device context.
+        type(keyboard,"I64 GPDHash(){I64 i,h=0;for(i=0;i<3072;i++)h=(h*31+gpd->body[i])&4294967295;return h;}");
+        type(keyboard,"GPDHash==2184357926;");
+        await(frame,failure,img->contains(img,EQ,ONE),"GrPrint framebuffer differs from native");
+        type(keyboard,"GrPrint(gpd,0,16,\"%s\");");
+        await(frame,failure,img->contains(img,CAPITAL_C),"GrPrint did not reject a missing format argument");
+        type(keyboard,"DCDel(gpd);");
+    }
+
     public static void main(String[] args) throws Exception {
         boolean collision=args.length>0 && args[0].equals("--collision");
         boolean talons=args.length>0 && args[0].equals("--talons");
         boolean audio=args.length>0 && args[0].equals("--audio");
-        boolean combined=audio || collision || talons || args.length>0 && args[0].equals("--combined");
+        boolean grPrint=args.length>0 && args[0].equals("--grprint");
+        boolean combined=grPrint || audio || collision || talons || args.length>0 && args[0].equals("--combined");
         String screenshot=args.length>(combined?1:0)?args[combined?1:0]:null;
         System.setProperty("hcrt.graphicsShellVerify","true");
         var failure=new AtomicReference<Throwable>();
@@ -278,6 +303,7 @@ public final class GraphicsShellWindowOracle {
             keyboard.mousePress(InputEvent.BUTTON1_DOWN_MASK);
             keyboard.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);
             if(collision) playCollision(frame,failure,keyboard,first,output,screenshot);
+            else if(grPrint) playGrPrint(frame,failure,keyboard);
             else if(audio) playAudio(frame,failure,keyboard);
             else if(talons) playTalons(frame,failure,keyboard,first,output,screenshot);
             else {
@@ -320,6 +346,12 @@ public final class GraphicsShellWindowOracle {
             if(transcript.contains("Compiler:") || !transcript.contains("=51"))
                 throw new AssertionError("Stock Collision did not cleanly return to its original shell: "+transcript);
         }
+        else if(grPrint) {
+            if(!transcript.contains("=51\n") || !transcript.contains("=72\n") ||
+                    !transcript.contains("=1\n") || transcript.lines().filter(line->line.startsWith("Compiler:")).count()!=1 ||
+                    !transcript.contains("Compiler: Missing GrPrint argument or conversion"))
+                throw new AssertionError("Unexpected GrPrint transcript: "+transcript);
+        }
         else if(audio) {
             if(transcript.lines().filter(line->line.startsWith("Compiler:")).count()!=1 ||
                     !transcript.contains("Compiler: Invalid HolyC score") || !transcript.contains("=51\n"))
@@ -337,6 +369,7 @@ public final class GraphicsShellWindowOracle {
             throw new AssertionError("Original formatted document was not verified in the shell process");
         if(combined) output.println("guest-desktop-complete welcome pixels and shell answer in the same framebuffer");
         if(collision) output.println("stock-collision physical Escape restored the shell; answer 51");
+        else if(grPrint) output.println("GrPrint drew literal and mixed-argument text, and recovered from a malformed call");
         else if(audio) output.println("stock HolyC Beep, Play, mute state and invalid-score recovery verified");
         else if(talons) output.println("stock-talons physical Right updated roll; Escape restored shell; answer 51");
         else output.println("guest-shell-window physical 95-10; -> original HolyC answer 85, diagnostic, then answer 72 in visible guest pixels");

@@ -697,8 +697,10 @@ public final class PromptHost {
     private static long registryDefault(long path,long value,long adam) {
         Session s=current();
         if(adam!=0) throw new SourceFailure("JVM user registry cannot execute defaults in Adam");
-        try {return s.registry.defineDefault(text(s,path),cString(s,value))?1:0;}
-        catch(IllegalArgumentException invalid) {throw new SourceFailure(invalid.getMessage());}
+        try {
+            byte[] source=cString(s,value);
+            return s.registry.defineDefault(text(s,path),java.util.Arrays.copyOf(source,source.length-1))?1:0;
+        } catch(IllegalArgumentException invalid) {throw new SourceFailure(invalid.getMessage());}
     }
 
     private static long registryExecute(long path) throws Throwable {

@@ -135,6 +135,25 @@ and a private ALSA capture sink and does not play audio on your speakers:
 python3 tests/backend/jvm/test_audio_output.py AiwniosGraphics.jar --jdk /path/to/jdk
 ```
 
+## Desktop registry and Talons
+
+The interactive desktop shell keeps `RegDft` and `RegWrite` entries in
+`$XDG_STATE_HOME/aiwnios-jvm/registry.bin`, or
+`~/.local/state/aiwnios-jvm/registry.bin` if no absolute state directory is
+configured. The mounted source tree remains read-only. The launcher can
+choose an isolated profile with `-Dhcrt.registryFile=/absolute/path/registry.bin`,
+or use an in-memory registry with `-Dhcrt.registryFile=`.
+
+From the Aiwnios checkout, run the desktop JAR with `--guest-desktop-complete`
+and enter `#include "T:/Demo/Games/Talons.HC";` at the HolyC prompt. Talons
+loads and saves its own score through the same guest registry APIs. The
+session regression drives a physical Enter restart, exits with Escape, and
+checks the formatted score in a separate JVM:
+
+```sh
+python3 tests/backend/jvm/test_talons_session.py AiwniosGraphics.jar --jdk /path/to/jdk
+```
+
 ## Formatted desktop text
 
 Live HolyC can call `GrPrint(dc,x,y,fmt,...)`. The JVM preserves the typed

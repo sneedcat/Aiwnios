@@ -184,6 +184,47 @@ public final class GraphicsShellWindowOracle {
         if(screenshot!=null) ImageIO.write(finalFrame,"png",Path.of(screenshot).toFile());
     }
 
+    private static void restartTalons(JFrame frame,AtomicReference<Throwable> failure,
+                                      Robot keyboard,BufferedImage first,PrintStream output,boolean save)
+            throws Exception {
+        int initialSky=talonsScene(first).sky();
+        if(save) {
+            // Start with an unrounded value. The original game's RegWrite
+            // on exit must replace it with its own four-decimal representation.
+            type(keyboard,"RegWrite(\"TempleOS/Talons\",\"F64 best_score=123.45674;\");");
+            await(frame,failure,img->contains(img,EQ,ONE),"Could not initialize the isolated score fixture");
+        }
+        type(keyboard,"#include \"T:/Demo/Games/Talons.HC\";");
+        await(frame,failure,img->talonsScene(img).sky()>initialSky+4000,
+            "Talons never reached the first round",90);
+        for(int i=0;i<5;i++) press(keyboard,KeyEvent.VK_RIGHT);
+        // Wait for the keyboard events to reach HolyC, not only AWT.
+        Thread.sleep(1000);
+        press(keyboard,KeyEvent.VK_ENTER);
+        // The old framebuffer can stay up during the expensive map rebuild.
+        // Confirm that the bank angle reset after Escape.
+        Thread.sleep(3000);
+        var before=talonsScene(paint(frame));
+        await(frame,failure,img->talonsScene(img).sky()>initialSky+4000 &&
+            talonsScene(img).signature()!=before.signature(), "Talons never redrew after Enter",100);
+        press(keyboard,KeyEvent.VK_ESCAPE);
+        await(frame,failure,img->talonsScene(img).sky()<=initialSky+200 && contains(img,PROMPT),
+            "Escape did not leave the restarted Talons round",90);
+        type(keyboard,"roll==0;");
+        await(frame,failure,img->contains(img,EQ,ONE),"Restart did not reset the bank angle");
+        type(keyboard,"21*2+9;");
+        await(frame,failure,img->contains(img,EQ,FIVE,ONE),"The post-restart prompt did not evaluate 51");
+        output.println("stock-talons physical Enter restarted the round, reset roll and returned to shell");
+    }
+
+    private static void restoreTalonsScore(JFrame frame,AtomicReference<Throwable> failure,
+                                           Robot keyboard) throws Exception {
+        type(keyboard,"RegExe(\"TempleOS/Talons\");");
+        type(keyboard,"51*(best_score==123.4567);");
+        await(frame,failure,img->contains(img,EQ,FIVE,ONE),
+            "Saved Talons score did not reload in the next JVM");
+    }
+
     private static void playCollision(JFrame frame,AtomicReference<Throwable> failure,
                                       Robot keyboard,BufferedImage first,PrintStream output,String screenshot)
             throws Exception {
@@ -259,9 +300,12 @@ public final class GraphicsShellWindowOracle {
     public static void main(String[] args) throws Exception {
         boolean collision=args.length>0 && args[0].equals("--collision");
         boolean talons=args.length>0 && args[0].equals("--talons");
+        boolean save=args.length>0 && args[0].equals("--talons-save");
+        boolean restore=args.length>0 && args[0].equals("--talons-restore");
+        boolean restart=save || args.length>0 && args[0].equals("--talons-restart");
         boolean audio=args.length>0 && args[0].equals("--audio");
         boolean grPrint=args.length>0 && args[0].equals("--grprint");
-        boolean combined=grPrint || audio || collision || talons || args.length>0 && args[0].equals("--combined");
+        boolean combined=grPrint || audio || collision || talons || restart || restore || args.length>0 && args[0].equals("--combined");
         String screenshot=args.length>(combined?1:0)?args[combined?1:0]:null;
         System.setProperty("hcrt.graphicsShellVerify","true");
         var failure=new AtomicReference<Throwable>();
@@ -305,6 +349,8 @@ public final class GraphicsShellWindowOracle {
             if(collision) playCollision(frame,failure,keyboard,first,output,screenshot);
             else if(grPrint) playGrPrint(frame,failure,keyboard);
             else if(audio) playAudio(frame,failure,keyboard);
+            else if(restore) restoreTalonsScore(frame,failure,keyboard);
+            else if(restart) restartTalons(frame,failure,keyboard,first,output,save);
             else if(talons) playTalons(frame,failure,keyboard,first,output,screenshot);
             else {
                 press(keyboard,KeyEvent.VK_9,KeyEvent.VK_5,KeyEvent.VK_MINUS,KeyEvent.VK_1,KeyEvent.VK_0,
@@ -357,7 +403,11 @@ public final class GraphicsShellWindowOracle {
                     !transcript.contains("Compiler: Invalid HolyC score") || !transcript.contains("=51\n"))
                 throw new AssertionError("HolyC audio did not return to its original shell: "+transcript);
         }
-        else if(talons) {
+        else if(restore) {
+            if(transcript.contains("Compiler:") || !transcript.contains("=51\n"))
+                throw new AssertionError("Talons score was not restored: "+transcript);
+        }
+        else if(talons || restart) {
             if(transcript.contains("Compiler:") || !transcript.contains("=1\n") || !transcript.contains("=51\n"))
                 throw new AssertionError("Stock Talons did not handle turn/exit and recover its shell: "+transcript);
         }
@@ -371,6 +421,8 @@ public final class GraphicsShellWindowOracle {
         if(collision) output.println("stock-collision physical Escape restored the shell; answer 51");
         else if(grPrint) output.println("GrPrint drew literal and mixed-argument text, and recovered from a malformed call");
         else if(audio) output.println("stock HolyC Beep, Play, mute state and invalid-score recovery verified");
+        else if(restore) output.println("stock-talons score restored in a fresh JVM");
+        else if(restart) output.println("stock-talons restart passed");
         else if(talons) output.println("stock-talons physical Right updated roll; Escape restored shell; answer 51");
         else output.println("guest-shell-window physical 95-10; -> original HolyC answer 85, diagnostic, then answer 72 in visible guest pixels");
     }

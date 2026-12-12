@@ -39,6 +39,7 @@ public final class HcrtGraphics implements AutoCloseable {
     private HcrtDolDoc.ShellSession shell;
     private AppContext applications;
     private record AppContext(GuestEnvironment environment,HcrtKernel kernel,HcrtKeyboard keyboard,HcrtMouse mouse) {}
+    private final List<AutoCloseable> reads=new ArrayList<>();
     private final List<NativeCalls.Registration> registrations=new ArrayList<>();
     private final long cpuBytes, taskBytes;
     private final long adam=HcrtCompilerStartup.adamField();
@@ -430,6 +431,17 @@ public final class HcrtGraphics implements AutoCloseable {
         throw new IllegalArgumentException("Invalid guest graphics string");
     }
 
+    public static java.util.Map<String,Long> promptGlobals() throws Exception {
+        if(ACTIVE.get()==null) return java.util.Map.of();
+        var g=active();
+        if(g.reads.isEmpty()) {
+            var bytes=g.guest.getMethod("GraphicsBytes",long.class);
+            g.reads.add(g.heap.publishReadOnly(g.winmgr.address(),g.winmgr.byteSize(),NativeMemory::load));
+            g.reads.add(g.heap.publishReadOnly(g.countAddress,(long)bytes.invoke(null,9L),NativeMemory::load));
+        }
+        return java.util.Map.of("winmgr",g.winmgr.address(),"cnts",g.countAddress);
+    }
+
     public static long graphics() { return active().gr.address(); }
     public static long winmgr() { return active().winmgr.address(); }
     public static long oldMouse() { return active().oldMouse.address(); }
@@ -643,7 +655,12 @@ public final class HcrtGraphics implements AutoCloseable {
     }
     public static void fail(long tag,long noLog) { throw new IllegalStateException("HolyC graphics exception "+Long.toHexString(tag)); }
     @Override public void close() {
-        for (var registration:registrations) registration.close();
-        arena.close();
+        try {
+            for(var read:reads) read.close();
+        } catch(Exception failure) { throw new IllegalStateException("Closing HCRT global views",failure); }
+        finally {
+            for (var registration:registrations) registration.close();
+            arena.close();
+        }
     }
 }

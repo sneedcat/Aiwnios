@@ -66,6 +66,7 @@ public final class PromptHost {
         MethodHandle appSpawn,appKill,appRun;
         long voidType;
         final LinkedHashMap<String,Global> globals=new LinkedHashMap<>();
+        final LinkedHashMap<String,Global> platformGlobals=new LinkedHashMap<>();
         final LinkedHashMap<String,RecordType> records=new LinkedHashMap<>();
         final Map<Long,Map<Integer,Attachment>> sourceAttachments=new LinkedHashMap<>();
         Set<String> externalRecordNames=Set.of();
@@ -361,6 +362,14 @@ public final class PromptHost {
             new Parameter(voidType,null,0),word,settingsArgs,settingsCarriers,settingsDefaults);
         s.voidType=voidType;
         var graphics=Class.forName("aiwnios.runtime.HcrtGraphics",false,s.guest.getClassLoader());
+        var globals=(Map<?,?>)lookup.findStatic(graphics,"promptGlobals",MethodType.methodType(Map.class)).invokeExact();
+        for(var item:Map.of("winmgr","CWinMgrGlbls","cnts","CCntsGlbls").entrySet()) {
+            Long address=(Long)globals.get(item.getKey());
+            if(address==null) continue;
+            var type=new Parameter(pointer,item.getValue(),0);
+            s.platformGlobals.put(item.getKey(),new Global(item.getKey(),address,type,List.of(),1,
+                KernelTypes.recordBytes(item.getValue()),word,Map.of()));
+        }
         var longs=MethodType.methodType(long.class,long.class,long.class,long.class,long.class,long.class,
                                        long.class,long.class);
         s.appSpawn=lookup.findStatic(graphics,"applicationSpawn",longs.insertParameterTypes(1,MethodHandle.class));
@@ -843,7 +852,9 @@ public final class PromptHost {
             }
             s.reportedExports=true;
         }
-        for(var global:s.globals.values()) {
+        var allGlobals=new ArrayList<>(s.platformGlobals.values());
+        allGlobals.addAll(s.globals.values());
+        for(var global:allGlobals) {
             var shape=global.shape();
             long signature=DataHeap.calloc(Long.BYTES*(shape.size()+1L),0);
             if(signature==0) throw new OutOfMemoryError("HolyC global shape");

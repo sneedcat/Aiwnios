@@ -14,6 +14,31 @@ public final class StorageExportOracle {
         throw new AssertionError("Incomplete guest operand accepted");
     }
 
+    private static void readOnlyGlobals(DataHeap heap) throws Exception {
+        try(var arena=java.lang.foreign.Arena.ofConfined()) {
+            var bytes=arena.allocate(16,8);
+            long address=bytes.address();
+            bytes.set(java.lang.foreign.ValueLayout.JAVA_LONG,0,-13L);
+            bytes.set(java.lang.foreign.ValueLayout.JAVA_DOUBLE,8,2.25);
+            try(var scope=heap.publishReadOnly(address,bytes.byteSize(),air.runtime.NativeMemory::load)) {
+                if(LiveDataMemory.load(address,8)!=-13 || LiveDataMemory.load(address,0x11)!=-13 ||
+                   LiveDataMemory.loadF64(address+8)!=2.25) throw new AssertionError("Wrong typed read of global view");
+                try {
+                    LiveDataMemory.load(address+15,2);
+                    throw new AssertionError("Read outside a published global");
+                } catch(IndexOutOfBoundsException expected) {}
+                try {
+                    LiveDataMemory.store(address,0,8);
+                    throw new AssertionError("Write into host global permitted");
+                } catch(IndexOutOfBoundsException expected) {}
+            }
+            try {
+                LiveDataMemory.load(address,8);
+                throw new AssertionError("Closed global view remained readable");
+            } catch(IndexOutOfBoundsException expected) {}
+        }
+    }
+
     public static void main(String[] args) throws Throwable {
         var loader = StorageExportOracle.class.getClassLoader();
         var methods = new HashMap<String, MethodHandle>();

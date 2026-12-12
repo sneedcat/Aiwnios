@@ -149,20 +149,23 @@ public final class LiveDataMemory {
     }
     public static void leaveFrame(long address) { DataHeap.free(address); }
     public static double loadF64(long addr) {
-        return range(addr,Double.BYTES).get(ValueLayout.JAVA_DOUBLE_UNALIGNED,0);
+        return Double.longBitsToDouble(load(addr,8));
     }
     public static void storeF64(long addr,double value) {
         range(addr,Double.BYTES).set(ValueLayout.JAVA_DOUBLE_UNALIGNED,0,value);
     }
     public static long load(long addr,int mode) {
+        var owner=DataHeap.currentOwner();
+        var tail=owner.allocationTail(addr);
+        if(tail==null) return owner.readStatic(addr,mode);
         return switch(mode) {
-        case 1 -> Byte.toUnsignedLong(range(addr,1).get(ValueLayout.JAVA_BYTE,0));
-        case 2 -> Short.toUnsignedLong(range(addr,2).get(ValueLayout.JAVA_SHORT_UNALIGNED,0));
-        case 4 -> Integer.toUnsignedLong(range(addr,4).get(ValueLayout.JAVA_INT_UNALIGNED,0));
-        case 8 -> range(addr,8).get(ValueLayout.JAVA_LONG_UNALIGNED,0);
-        case 0x11 -> range(addr,1).get(ValueLayout.JAVA_BYTE,0);
-        case 0x12 -> range(addr,2).get(ValueLayout.JAVA_SHORT_UNALIGNED,0);
-        case 0x14 -> range(addr,4).get(ValueLayout.JAVA_INT_UNALIGNED,0);
+        case 1 -> Byte.toUnsignedLong(tail.get(ValueLayout.JAVA_BYTE,0));
+        case 2 -> Short.toUnsignedLong(tail.get(ValueLayout.JAVA_SHORT_UNALIGNED,0));
+        case 4 -> Integer.toUnsignedLong(tail.get(ValueLayout.JAVA_INT_UNALIGNED,0));
+        case 8 -> tail.get(ValueLayout.JAVA_LONG_UNALIGNED,0);
+        case 0x11 -> tail.get(ValueLayout.JAVA_BYTE,0);
+        case 0x12 -> tail.get(ValueLayout.JAVA_SHORT_UNALIGNED,0);
+        case 0x14 -> tail.get(ValueLayout.JAVA_INT_UNALIGNED,0);
         default -> throw new IllegalArgumentException("Unsupported HolyC load width");
         };
     }

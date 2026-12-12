@@ -25,6 +25,7 @@ public final class DataHeap implements AutoCloseable {
     private final boolean shared;
     private final Map<Long, Heap> heaps = new HashMap<>();
     private final NavigableMap<Long, Block> blocks = new TreeMap<>(Long::compareUnsigned);
+    private final NavigableMap<Long, StaticRead> readOnly = new TreeMap<>(Long::compareUnsigned);
     private final Map<Long, TaskBinding> tasks = new HashMap<>();
     private final Thread owner = Thread.currentThread();
     private final long limit;
@@ -156,6 +157,45 @@ public final class DataHeap implements AutoCloseable {
         long offset = pointer - entry.getKey();
         if (Long.compareUnsigned(offset, payload.byteSize()) >= 0) return null;
         return payload.asSlice(offset);
+    }
+
+    /** A scoped projection of original HCRT globals. Only the embedding can
+     * publish storage, and the live compiler can only read its declared
+     * bytes. Allocation, Free, stores and memory intrinsics never see it. */
+    @FunctionalInterface
+    interface StaticReader {
+        long read(long address,int mode);
+    }
+
+    private record StaticRead(long address,long size,StaticReader reader) {}
+
+    synchronized AutoCloseable publishReadOnly(long address,long size,StaticReader reader) {
+        checkOpen();
+        long end=Math.addExact(address,size);
+        if(address<=0 || size<1 || size>(1L<<20))
+            throw new IllegalArgumentException("Invalid guest read-only region");
+        var before=readOnly.floorEntry(address);
+        var after=readOnly.ceilingEntry(address);
+        if((before!=null && before.getValue().address()+before.getValue().size()>address) ||
+           (after!=null && after.getKey()<end))
+            throw new IllegalArgumentException("Overlapping guest read-only regions");
+        var publication=new StaticRead(address,size,java.util.Objects.requireNonNull(reader));
+        readOnly.put(address,publication);
+        return () -> {
+            synchronized(DataHeap.this) {readOnly.remove(address,publication);}
+        };
+    }
+
+    synchronized long readStatic(long address,int mode) {
+        checkOpen();
+        int width=mode&15;
+        if((mode&~31)!=0 || (width!=1 && width!=2 && width!=4 && width!=8))
+            throw new IllegalArgumentException("Invalid guest static read width");
+        var item=readOnly.floorEntry(address);
+        if(item==null || Long.compareUnsigned(address-item.getKey(),item.getValue().size())>=0 ||
+           item.getValue().size()-(address-item.getKey())<width)
+            throw new IndexOutOfBoundsException("Live HolyC read is outside guest storage");
+        return item.getValue().reader().read(address,mode);
     }
 
     static DataHeap currentOwner() { return active().owner; }
@@ -348,6 +388,7 @@ public final class DataHeap implements AutoCloseable {
             throw new IllegalStateException("Only the data-heap owner may close it");
         if (scopes != 0) throw new IllegalStateException("Close active data-heap scopes first");
         tasks.clear();
+        readOnly.clear();
         for (Block block : blocks.values()) block.arena.close();
         for (Heap heap : heaps.values()) heap.arena.close();
         blocks.clear();

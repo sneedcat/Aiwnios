@@ -28,6 +28,11 @@ def resources(root):
     auto = root / "hcrt-auto.tsv"
     if auto.is_file():
         yield auto
+
+
+def automatic_classes(root):
+    auto = root / "hcrt-auto.tsv"
+    if auto.is_file():
         for line in auto.read_text("ascii").splitlines()[1:]:
             name, owner, status, _ = line.split("\t")
             if status == "emitted":
@@ -45,7 +50,7 @@ def prepare(binary, root, out, air, jdk):
                if path.stem.split("$", 1)[0] in CLASSES]
     if {path.stem.split("$", 1)[0] for path in classes} != CLASSES:
         raise ValueError("Incomplete JVM prompt class set")
-    for path in (*classes, *resources(work)):
+    for path in (*classes, *automatic_classes(work), *resources(work)):
         dest = out / path.relative_to(work)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, dest)

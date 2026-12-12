@@ -140,6 +140,9 @@ final class CirLoopLowering {
 
     interface SourceOperands {
         default long codeToken(int slot) { return 0; }
+        default int indirectSlot(List<Type> arguments, Type result) throws Throwable {
+            throw new UnsupportedOperationException("Managed indirect calls are unavailable in this compiler session");
+        }
         default long stringLiteral(long source,long bytes) {
             throw new UnsupportedOperationException("This compiler session has no literal storage");
         }
@@ -261,14 +264,23 @@ final class CirLoopLowering {
             for(long j=0;j<arity;j++) {
                 long operand=(long)detail.invokeExact(cc,i,32+j);
                 used.add(operand);
-                if(opcode==call || opcode==deref) safeUses.add(operand);
-                else if(addresses.containsKey(operand) && ops.get(opcode)==ADD &&
-                        (long)detail.invokeExact(cc,i,17L)!=0) {
-                    // Scalar-backed classes have both a register view and
-                    // packed fields. A genuine CIR_ADDR_FIELD must see
-                    // the very same cell and its result cannot escape.
-                    safeUses.add(operand);
-                    recordAddresses.add(id);
+                if(addresses.containsKey(operand) || recordAddresses.contains(operand)) {
+                    if(opcode==call || opcode==deref) {
+                        safeUses.add(operand);
+                    } else if(opcode==comma) {
+                        // CIR visits the RHS first. The left comma value is
+                        // discarded; the right stays a frame address and its
+                        // eventual consumer must be checked too.
+                        safeUses.add(operand);
+                        if(j==0) recordAddresses.add(id);
+                    } else if(ops.get(opcode)==ADD &&
+                              (recordAddresses.contains(operand) ||
+                               (long)detail.invokeExact(cc,i,17L)!=0)) {
+                        safeUses.add(operand);
+                        recordAddresses.add(id);
+                    } else {
+                        throw new UnsupportedOperationException("A local address cannot escape its frame");
+                    }
                 }
                 if(opcode==addressOf && memoryLocals.containsKey(operand))
                     recordAddresses.add(id);
@@ -276,10 +288,6 @@ final class CirLoopLowering {
                     if(opcode!=addressOf)
                         throw new UnsupportedOperationException("Local records require a field or address");
                     recordAddresses.add(id);
-                } else if(recordAddresses.contains(operand)) {
-                    if(ops.get(opcode)==ADD) recordAddresses.add(id);
-                    else if(opcode!=deref && opcode!=call)
-                        throw new UnsupportedOperationException("A local record address cannot escape its frame");
                 }
                 if(opcode==addressOf && localNodes.containsKey(operand))
                     addresses.put(id,localNodes.get(operand));
@@ -430,6 +438,13 @@ final class CirLoopLowering {
                     expr.push(operand);
                 } else throw new UnsupportedOperationException("Unsupported address of a virtual local");
             } else if(op==deref) {
+                if((long)detail.invokeExact(cc,i,19L)!=0) {
+                    var fn=expr.pop();
+                    if(fn.type()!=I64)
+                        throw new UnsupportedOperationException("Invalid guest function pointer");
+                    expr.push(new Operand(load(values,fn),I64,PTR));
+                    continue;
+                }
                 int width=Math.toIntExact((long)detail.invokeExact(cc,i,7L));
                 if(width==0) throw new UnsupportedOperationException("Unsupported CIR memory shape");
                 var address=expr.pop();
@@ -510,13 +525,19 @@ final class CirLoopLowering {
                     throw new UnsupportedOperationException("Unsupported CIR call arity");
                 Operand[] args=new Operand[n];
                 for(int j=n-1;j>=0;j--) args[j]=expr.pop();
-                int target=expr.pop().symbol();
-                if(target<0) throw new UnsupportedOperationException("Only a bound direct call is supported");
-                var inputs=new ArrayList<Integer>();
-                for(Operand arg:args) inputs.add(load(values,arg));
+                var callee=expr.pop();
+                int target=callee.symbol();
                 var resultType=(long)detail.invokeExact(cc,i,8L)!=0 ? F64 : I64;
-                if(!typedAbi && resultType==F64)
-                    throw new UnsupportedOperationException("The legacy prompt does not publish an F64 ABI");
+                if(!typedAbi && (resultType==F64 || target<0))
+                    throw new UnsupportedOperationException("The legacy prompt does not publish this call ABI");
+                var inputs=new ArrayList<Integer>();
+                if(target<0) {
+                    if(callee.type()!=I64)
+                        throw new UnsupportedOperationException("Invalid guest indirect target");
+                    target=operands.indirectSlot(java.util.Arrays.stream(args).map(Operand::type).toList(),resultType);
+                    inputs.add(load(values,callee));
+                }
+                for(Operand arg:args) inputs.add(load(values,arg));
                 int result=add(values,CALL,0,0,calls.size());
                 if(target<ANY_BUILTIN && used.contains((long)detail.invokeExact(cc,i,0L)))
                     expr.push(new Operand(result,resultType,raw));

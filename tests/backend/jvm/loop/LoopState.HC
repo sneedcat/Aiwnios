@@ -130,7 +130,7 @@ U0 LoopBind(CCmpCtrl *cc) {
 // offsets are assigned by the normal PrsClass/PrsVarLst frontend.
 Bool LoopDataType(CHashClass *t) {
   if(!t) return FALSE;
-  if(t->ptr_stars_cnt==1 && t->type&HTT_CLASS) return TRUE;
+  if(t->ptr_stars_cnt==1 && t->type&(HTT_CLASS|HTT_FUN)) return TRUE;
   return !t->ptr_stars_cnt && (RT_I8<=t->raw_type<=RT_U64 || t->raw_type==RT_F64);
 }
 I64 LoopRecordBytes(CHashClass *t) {
@@ -324,6 +324,7 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
                                         !LoopFrameScalarBytes(arg))) return 0;
       }
     }
+    if(node->ic_class && node->ic_class->type&HTT_FUN) return 8;
     if(!LoopDataType(node->ic_class)) return 0;
     if(node->ic_class->ptr_stars_cnt) return 8;
     return node->ic_class->size;
@@ -342,6 +343,14 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
   case 16: if(node->type==HC_C_BASE_PTR) return LoopRecordBytes(node->ic_class); return 0;
   case 17: return node->length==CIR_ADDR_FIELD;
   case 18: return LoopFrameScalarBytes(node);
+  case 19:
+    if(node->type!=IC_DEREF || !node->ic_class ||
+       !(node->ic_class->type&HTT_FUN) || node->ic_class->ptr_stars_cnt)
+      return FALSE;
+    // Dereferencing an already-loaded function pointer is a code designator,
+    // not another memory access. A field's address still needs one load.
+    arg=cc->ir->node[node->arg1];
+    return arg && arg->ic_class && (arg->ic_class->type&HTT_FUN);
   }
   return 0;
 }

@@ -1,7 +1,18 @@
+// Never export entry addresses or pointer-valued defaults.
+U0 JVMInspectType(CHashClass *c)
+{
+  CHashClass *base;
+  if (!c) { " -:0:0"; return; }
+  c=OptClassFwd(c);
+  base=c-c->ptr_stars_cnt;
+  " %s:%d:%d",base->str,c->ptr_stars_cnt,base->raw_type;
+}
 U0 JVMTypeOracle(U8 *name)
 {
   CHashClass *klass=HashFind(name,Fs->hash_table,HTT_CLASS),*field;
-  CMemberLst *m;
+  CMemberLst *m,*arg;
+  CHashFun *fn;
+  I64 n,stars;
   CArrayDim *dim;
   U8 *base="-";
   if (!klass) {
@@ -19,6 +30,19 @@ U0 JVMTypeOracle(U8 *name)
       m->offset,m->size,OptClassFwd(field)->raw_type,m->dim.total_cnt,m->flags,m->dim.cnt;
     for (dim=m->dim.next;dim;dim=dim->next)
       "dim %s %s %d %d\n",name,m->str,dim->cnt,dim->total_cnt;
+    if ((m->flags&MLF_FUN) && (fn=m->fun_ptr)) {
+      stars=fn->ptr_stars_cnt;
+      fn-=stars;
+      if(stars==1 && fn->arg_cnt<=16 && !(fn->flags&0x7f00)) {
+        "callback %s %s %d",name,m->str,fn->arg_cnt;
+        JVMInspectType(fn->return_class);
+        for(arg=fn->member_lst_and_root,n=0;n<fn->arg_cnt && arg;n++,arg=arg->next) {
+          JVMInspectType(arg->member_class);
+          ":%d",arg->flags;
+        }
+        "\n";
+      }
+    }
   }
 }
 U0 JVMConstOracle(CHashDefineStr *d)
@@ -57,15 +81,6 @@ U0 JVMAllTypes()
       }
     h=h->next;
   }
-}
-// Never export entry addresses or pointer-valued defaults.
-U0 JVMInspectType(CHashClass *c)
-{
-  CHashClass *base;
-  if (!c) { " -:0:0"; return; }
-  c=OptClassFwd(c);
-  base=c-c->ptr_stars_cnt;
-  " %s:%d:%d",base->str,c->ptr_stars_cnt,base->raw_type;
 }
 U0 JVMInspectFunctions()
 {

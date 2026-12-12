@@ -70,3 +70,25 @@ U0 JvmKernelBindLiteral(CCmpCtrl *cc,U8 *name,U8 *value)
   def->cnt=-1;
   HashAdd(def,cc->htc.define_hash_table);
 }
+
+// Recreate the original parser's function pointer metadata, not an address.
+CHashFun *JvmKernelCallback(CMemberLst *field,CHashClass *result,I64 stars)
+{
+  CHashFun *prototype=PrsFunNew;
+  prototype->return_class=result+stars;
+  field->fun_ptr=prototype+1;
+  field->flags|=MLF_FUN;
+  return prototype;
+}
+
+U0 JvmKernelCallbackArg(CHashFun *prototype,CHashClass *type,I64 stars)
+{
+  CMemberLst *m=MemberLstNew(REG_UNDEF);
+  m->member_class=type+stars;
+  m->size=m->member_class->size;
+  m->offset=16+8*prototype->arg_cnt;
+  *prototype->last_in_member_lst=m;
+  prototype->last_in_member_lst=&m->next;
+  prototype->member_cnt++;
+  prototype->arg_cnt++;
+}

@@ -22,7 +22,14 @@ final class KernelTypes {
     private record Dim(long count,long total) {}
     private record Field(String name,String type,long stars,long offset,long bytes,long raw,long flags,List<Dim> dims) {}
     private record Type(String name,long size,long raw,String base,List<Field> fields) {}
-    private record Graph(Map<String,Type> types,Map<String,String> literals) {}
+    private record AbiType(String name, long stars, long raw) {
+        static AbiType parse(String value) {
+            var f=value.split(":");
+            return new AbiType(f[0],n(f[1]),n(f[2]));
+        }
+    }
+    private record Callback(AbiType result, List<AbiType> args) {}
+    private record Graph(Map<String,Type> types,Map<String,String> literals,Map<String,Callback> callbacks) {}
     private static final class Image {
         static final Graph GRAPH=load();
     }
@@ -47,6 +54,7 @@ final class KernelTypes {
     private static Graph load() {
         var types=new LinkedHashMap<String,Type>();
         var literals=new LinkedHashMap<String,String>();
+        var callbacks=new LinkedHashMap<String,Callback>();
         try (var in=KernelTypes.class.getResourceAsStream("/kernel-types.tsv")) {
             if(in==null) throw new IllegalStateException("Absent HolyC kernel type graph");
             try(var lines=new BufferedReader(new InputStreamReader(in,StandardCharsets.US_ASCII))) {
@@ -75,6 +83,20 @@ final class KernelTypes {
                                 throw new IllegalStateException("Invalid HolyC kernel array dimension");
                             last.dims().add(new Dim(n(f[3]),n(f[4])));
                         }
+                        case "callback" -> {
+                            if(f.length<5 || f.length>21 || n(f[3])!=f.length-5 || !types.containsKey(f[1]))
+                                throw new IllegalStateException("Invalid HolyC callback ABI");
+                            var args=new ArrayList<AbiType>();
+                            boolean supported=true;
+                            for(int i=5;i<f.length;i++) {
+                                var fields=f[i].split(":");
+                                if(fields.length!=4 || (n(fields[3])&31)!=0) supported=false;
+                                else args.add(AbiType.parse(f[i]));
+                            }
+                            if(supported && callbacks.putIfAbsent(f[1]+"."+f[2],
+                                  new Callback(AbiType.parse(f[4]),List.copyOf(args)))!=null)
+                                throw new IllegalStateException("Duplicate HolyC callback ABI");
+                        }
                         case "literal", "literal-bytes" -> {
                             if(f.length!=3 ||
                                !f[2].matches("[+-]?(?:0[xX][A-Fa-f0-9]{1,16}|[0-9]{1,20})|\\(0[xX][A-Fa-f0-9]{1,16}\\(F64\\)\\)"))
@@ -97,7 +119,7 @@ final class KernelTypes {
         }
         if(!types.keySet().containsAll(Set.of("CTask","CDC","CDoc")))
             throw new IllegalStateException("Incomplete HolyC kernel type graph");
-        return new Graph(types,literals);
+        return new Graph(types,literals,Map.copyOf(callbacks));
     }
 
     private static long n(String text) { return Long.parseLong(text); }
@@ -114,6 +136,25 @@ final class KernelTypes {
         return address;
     }
 
+    private static long abiClass(Map<String,Long> types,MethodHandle scalar,AbiType type) throws Throwable {
+        var handle=types.get(type.name());
+        if(handle==null) {
+            // The native ABI dump uses RT_PTR for many scalar pointees.
+            // Recover their real base type from the canonical name.
+            long raw=switch(type.name()) {
+                case "I0" -> -2L; case "U0" -> -1L;
+                case "I8", "I8i" -> 1L; case "U8", "U8i" -> 2L;
+                case "I16", "I16i" -> 3L; case "U16", "U16i" -> 4L;
+                case "I32", "I32i" -> 5L; case "U32", "U32i" -> 6L;
+                case "I64", "I64i" -> 7L; case "U64", "U64i", "Bool" -> 8L;
+                case "F64" -> 10L;
+                default -> type.raw();
+            };
+            handle=(long)scalar.invokeExact(raw);
+        }
+        return handle;
+    }
+
     static Map<String,Long> bind(Class<?> guest,DataHeap heap,long cc) throws Throwable {
         Class<?> typesUnit=Class.forName("HolyCKernelTypes",true,guest.getClassLoader());
         var declare=method(typesUnit,"JvmKernelDeclareType",long.class,4);
@@ -122,6 +163,8 @@ final class KernelTypes {
         var firstDim=method(typesUnit,"JvmKernelFirstDim",long.class,1);
         var addDim=method(typesUnit,"JvmKernelAddDim",long.class,3);
         var setBase=method(typesUnit,"JvmKernelSetBase",void.class,2);
+        var attach=Image.GRAPH.callbacks().isEmpty()?null:method(typesUnit,"JvmKernelCallback",long.class,3);
+        var arg=attach==null?null:method(typesUnit,"JvmKernelCallbackArg",void.class,3);
         var ids=new LinkedHashMap<String,Long>();
         var graph=Image.GRAPH.types();
         for(var type:graph.values()) {
@@ -164,6 +207,21 @@ final class KernelTypes {
                                                  field.bytes(),head.total(),head.count());
                 } catch(Throwable ex) { throw new IllegalStateException(type.name()+"."+field.name(),ex); }
                 finally { DataHeap.free(name); }
+                var callback=Image.GRAPH.callbacks().get(type.name()+"."+field.name());
+                if(callback!=null) {
+                    long result=abiClass(ids,scalar,callback.result());
+                    long[] arguments=new long[callback.args().size()];
+                    boolean known=result!=0;
+                    for(int i=0;i<arguments.length;i++) {
+                        arguments[i]=abiClass(ids,scalar,callback.args().get(i));
+                        known &= arguments[i]!=0;
+                    }
+                    if(known) {
+                        long fn=(long)attach.invokeExact(member,result,callback.result().stars());
+                        for(int i=0;i<arguments.length;i++)
+                            arg.invokeExact(fn,arguments[i],callback.args().get(i).stars());
+                    }
+                }
                 long dimension=(long)firstDim.invokeExact(member);
                 for(var d:field.dims().subList(1,field.dims().size()))
                     dimension=(long)addDim.invokeExact(dimension,d.count(),d.total());

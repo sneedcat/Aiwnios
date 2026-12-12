@@ -187,6 +187,21 @@ AUTOMATIC_CASES = [
 ]
 
 
+CALLBACK_CASES = [
+    ("U0 JvmShift(I64 *x,I64 *y,I64 *z){*x+=10;*y-=3;*z*=4;return;}", None),
+    ("U0 JvmTransform(CDC *dc,I64 *x,I64 *y,I64 *z){JvmShift(x,y,z);return;}", None),
+    ("U0 JvmCallTransform(CDC *dc,I64 *x,I64 *y,I64 *z){"
+     "dc->transform=&JvmTransform;(*dc->transform)(dc,x,y,z);return;}", None),
+    ("I64 JvmCheckTransform(){CDC dc;I64 x=2,y=7,z=3;"
+     "JvmCallTransform(&dc,&x,&y,&z);"
+     "return 10000*x+100*y+z;}", None),
+    ("JvmCheckTransform;", 120412),
+    ("I64 JvmComma(){I64 x=8;return *(x=41,&x);}", None),
+    ("JvmComma;", 41),
+    ("51;", 51),
+]
+
+
 def verify_frame_guard(binary, boot, work):
     """Compile only: scalar ABI must not be a backdoor to raw guest memory."""
     source = work / "NotAFrame.HC"
@@ -210,6 +225,7 @@ def main():
     parser.add_argument("--jdk", type=Path, required=True)
     parser.add_argument("--automatic", action="store_true",
                         help="exercise automatically emitted and linked HCRT functions")
+    parser.add_argument("--callback", action="store_true", help="compare a live CDC callback to native")
     args = parser.parse_args()
     jdk = args.jdk.resolve() / "bin"
     with tempfile.TemporaryDirectory(prefix="aiwn-hcrt-exports-") as directory:
@@ -231,6 +247,20 @@ def main():
                 "-cp", os.pathsep.join(map(str, (isolate, jar))), "aiwnios.runtime.PromptOracle"]
         options = dict(cwd=isolate, env={"PATH": "", "LC_ALL": "C"},
                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if args.callback:
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "callback-exports", CALLBACK_CASES, b"session 3 0 51\ndefinitions 5")
+            denied = subprocess.run([*java, "--session"],
+                input=(b"I64 Leak(){I64 x=1;return (0,&x)(I64);}\n"
+                       b"U0 F(){CDC dc;I64 x=0,y=0,z=0;dc.transform=NULL;"
+                       b"(*dc.transform)(&dc,&x,&y,&z);return;}\nF;\n51;\n"),
+                timeout=20, **{k: v for k,v in options.items() if k!="stdin"})
+            messages=(b"A local address cannot escape its frame",
+                      b"Invalid, stale, or wrong-signature guest callback", b"=51")
+            if denied.returncode or not all(message in denied.stdout for message in messages):
+                raise ValueError(f"Local escape/recovery regression: {denied.stdout!r} {denied.stderr[-800:]!r}")
+            print("Escaping addresses and invalid callback tokens rejected; prompt recovered.")
+            return
         if args.automatic:
             verify_frame_guard(args.native.resolve(), args.boot.resolve(), work)
             persistent_cases(args.native.resolve(), native, env, java, options,

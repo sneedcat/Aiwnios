@@ -74,6 +74,15 @@ def export(work, binary, boot):
                 # Preserve guest source bytes while keeping the image resource ASCII.
                 rows.append(p if p[1].isascii() else [b"literal-bytes",p[1].hex().encode("ascii"),p[2]])
             continue
+        if p[0] == b"callback":
+            t = rb"[A-Za-z_]\w*:[0-4]:-?[0-9]+"
+            if (len(p) < 5 or not p[3].isdigit() or len(p) != 5+int(p[3]) or
+                    not all(identifiers.fullmatch(v) for v in p[1:3]) or
+                    not re.fullmatch(t, p[4]) or
+                    not all(re.fullmatch(t+rb":[0-9]+", arg) for arg in p[5:])):
+                raise ValueError(f"Bad native callback metadata: {line!r}")
+            rows.append(p)
+            continue
         if p[0] not in indexes:
             continue
         count, names = indexes[p[0]]
@@ -100,6 +109,7 @@ def compile_guest(work, binary, boot, root):
     imports = {
         "HashFind": "HolyCLoop.HashFind:(JJJJ)J",
         "PrsClassNew": "HolyCLoop.PrsClassNew:()J",
+        "PrsFunNew": "HolyCLoop.PrsFunNew:()J",
         "HashAdd": "HolyCLoop.HashAdd:(JJ)V",
         "MemberLstNew": "HolyCLoop.MemberLstNew:(J)J",
         "MemberAdd": "HolyCLoop.MemberAdd:(JJJJ)V",
@@ -108,7 +118,8 @@ def compile_guest(work, binary, boot, root):
         "CAlloc": "aiwnios/runtime/DataHeap.calloc:(JJ)J",
     }
     methods = ["JvmKernelDeclareType", "JvmKernelScalar", "JvmKernelAddMember",
-               "JvmKernelAddDim", "JvmKernelFirstDim", "JvmKernelSetBase", "JvmKernelInspectMember", "JvmKernelBindLiteral"]
+               "JvmKernelAddDim", "JvmKernelFirstDim", "JvmKernelSetBase",
+               "JvmKernelCallback", "JvmKernelCallbackArg", "JvmKernelInspectMember", "JvmKernelBindLiteral"]
     args = [sys.executable, root / "tools/holyc-to-jvm.py", "--module", "--unsafe",
             "--data-import", "cmp=aiwnios/runtime/HolyCLexHost.cmp:()J"]
     for name, binding in imports.items():

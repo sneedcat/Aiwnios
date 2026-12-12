@@ -153,6 +153,8 @@ public final class PromptHost {
         private final Session session;
         private final List<Definition> definitions;
         private final ArrayList<Long> pending=new ArrayList<>();
+        private record Indirect(List<AirWordClass.Type> arguments, AirWordClass.Type result) {}
+        private final LinkedHashMap<Indirect,Definition> indirect=new LinkedHashMap<>();
         private long bytes;
         private boolean keep;
 
@@ -163,6 +165,42 @@ public final class PromptHost {
 
         @Override public long codeToken(int slot) {
             return slot<definitions.size()?definitions.get(slot).token():0;
+        }
+
+        @Override public int indirectSlot(List<AirWordClass.Type> arguments, AirWordClass.Type result) throws Throwable {
+            var key=new Indirect(arguments,result);
+            int i=0;
+            for(var prior:indirect.keySet()) {
+                if(prior.equals(key)) return definitions.size()+i;
+                i++;
+            }
+            if(definitions.size()+i+1>=CirLoopLowering.MODULE_SLOTS)
+                throw new SourceFailure("Too many JVM call signatures");
+            var signature=new StringBuilder();
+            for(var t:arguments) signature.append(t==AirWordClass.Type.F64?'D':'J');
+            signature.append(':').append(result==AirWordClass.Type.F64?'D':'J');
+            var lookup=MethodHandles.lookup();
+            var dispatch=lookup.findStatic(PromptHost.class,"invokeGuestToken",
+                MethodType.methodType(long.class,ProgramLinker.class,ProgramLinker.CallType.class,long.class,long[].class));
+            dispatch=MethodHandles.insertArguments(dispatch,0,session.program,
+                new ProgramLinker.CallType(signature.toString())).asCollector(long[].class,arguments.size());
+            var toBits=lookup.findStatic(Double.class,"doubleToRawLongBits",
+                MethodType.methodType(long.class,double.class));
+            for(int j=0;j<arguments.size();j++)
+                if(arguments.get(j)==AirWordClass.Type.F64)
+                    dispatch=MethodHandles.filterArguments(dispatch,j+1,toBits);
+            if(result==AirWordClass.Type.F64) {
+                var toDouble=lookup.findStatic(Double.class,"longBitsToDouble",
+                    MethodType.methodType(double.class,long.class));
+                dispatch=MethodHandles.filterReturnValue(dispatch,toDouble);
+            }
+            var types=new ArrayList<AirWordClass.Type>();
+            types.add(AirWordClass.Type.I64);
+            types.addAll(arguments);
+            var prototype=new AirWordClass.Function("GuestIndirect"+i,types.size(),0,List.of(),List.of(),
+                                                     result,types,List.of());
+            indirect.put(key,new Definition(prototype,dispatch,null,List.of(),Map.of(),0));
+            return definitions.size()+i;
         }
 
         @Override public long stringLiteral(long source,long count) {
@@ -189,6 +227,15 @@ public final class PromptHost {
         }
     }
 
+    private static long invokeGuestToken(ProgramLinker program,ProgramLinker.CallType type,
+                                         long token,long[] arguments) {
+        try {
+            return program.invoke(token,type,arguments);
+        } catch(ProgramLinker.InvalidCall rejected) {
+            throw new SourceFailure("Invalid, stale, or wrong-signature guest callback");
+        }
+    }
+
     private record CompiledBody(AirWordClass.Function function,MethodHandle handle) {}
 
     private static CompiledBody compileBody(Session s,String name,int args,List<Long> locals,
@@ -196,7 +243,7 @@ public final class PromptHost {
         try(var operands=new LiveOperands(s)) {
             var function=CirLoopLowering.lower(name,args,locals,types,result,
                 s.cc,count,s.opcode,s.node,s.control,s.detail,frame,operands);
-            var handle=emit(s,function);
+            var handle=emit(s,function,operands.indirect.values());
             operands.publish();
             return new CompiledBody(function,handle);
         } catch(UnsupportedOperationException rejected) {
@@ -977,11 +1024,17 @@ public final class PromptHost {
 
     /** Package prior declarations as existing typed AIR imports. This class
      * only defines the command or the new function, not copies of old bodies. */
-    private static MethodHandle emit(Session s,AirWordClass.Function body) throws Throwable {
+    private static MethodHandle emit(Session s,AirWordClass.Function body,
+                                     java.util.Collection<Definition> indirect) throws Throwable {
         var input=new ArrayList<AirWordClass.Function>();
         var imports=new ArrayList<Integer>();
         var handles=new ArrayList<MethodHandle>();
         for(var definition:allFunctions(s)) {
+            imports.add(input.size());
+            input.add(definition.prototype());
+            handles.add(definition.handle());
+        }
+        for(var definition:indirect) {
             imports.add(input.size());
             input.add(definition.prototype());
             handles.add(definition.handle());

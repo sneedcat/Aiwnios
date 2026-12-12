@@ -12,7 +12,7 @@ BRIDGE = "aiwnios/runtime/HcrtSprite"
 # These are original cases with their complete renderer dependencies present.
 # The same generated table is checked against every element before rendering.
 SUPPORTED = ("COLOR", "DITHER_COLOR", "THICK", "TRANSFORM_ON", "TRANSFORM_OFF",
-             "SHIFT", "PT", "LINE", "POLYLINE", "BITMAP")
+             "SHIFT", "PT", "LINE", "POLYLINE", "BITMAP", "RECT", "MESH", "SHIFTABLE_MESH")
 
 
 def stock_bitmaps():
@@ -51,7 +51,7 @@ def prepare(binary, root, out, env):
     if len(rows) != 30:
         raise ValueError("Unexpected native sprite ABI table")
     cases = b"\n".join(b"case "+op+b": return sizeof("+kind+b");" for kind,op in rows)
-    enabled = b"\n".join(b"case SPT_"+op.encode()+b": return 1;" for op in SUPPORTED if op not in ("BITMAP","POLYLINE"))
+    enabled = b"\n".join(b"case SPT_"+op.encode()+b": return 1;" for op in SUPPORTED if op not in ("BITMAP","POLYLINE","MESH","SHIFTABLE_MESH"))
     emit("HcrtSpriteLayout", b"""
 I64 SpriteElementBase(I64 type) {
   switch(type) {
@@ -63,6 +63,8 @@ I64 SpriteMode(I64 type) {
   switch(type) {
     case SPT_BITMAP: return 2;
     case SPT_POLYLINE: return 3;
+    case SPT_MESH: return 4;
+    case SPT_SHIFTABLE_MESH: return 5;
 """ + enabled + b"""
   }
   return 0;
@@ -76,6 +78,10 @@ I64 SpriteAbi(I64 field) {
     case 4: return sizeof(CD2I32);
     case 5: return offset(CSprite.start);
     case 6: return sizeof(CGrSym);
+    case 7: return offset(CSpriteMeshU8s.vertex_cnt);
+    case 8: return offset(CSpriteMeshU8s.tri_cnt);
+    case 9: return offset(CSpritePtMeshU8s.vertex_cnt);
+    case 10: return offset(CSpritePtMeshU8s.tri_cnt);
   }
   return -1;
 }
@@ -97,9 +103,12 @@ I64 SpriteAbi(I64 field) {
          + b"\n" + plot, "DCThickScale,Sprite3,Sprite3B", {
             "MemCpy": f"{BRIDGE}.copy:(JJJ)J@3",
             "CAlloc": "aiwnios/runtime/DataHeap.calloc:(JJ)J",
+            "MAlloc": "aiwnios/runtime/DataHeap.malloc:(JJ)J",
             "Free": f"{HOST}.free:(J)V",
             "GrPlot3": "HcrtRaster3D.GrPlot3:(JJJJ)J",
             "GrLine3": "HcrtRaster3D.GrLine3:(JJJJJJJJJ)J",
             "GrBlot3": "HcrtRaster3D.GrBlot3:(JJJJJ)J",
+            "GrRect3": "HcrtRasterRectangle.GrRect3:(JJJJJJ)J",
+            "Gr3Mesh": "HcrtRasterMesh.Gr3Mesh:(JJJJJ)J",
             "SpriteElemSize": f"{BRIDGE}.elementSize:(J)J",
          })

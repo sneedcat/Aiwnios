@@ -200,6 +200,9 @@ final class KernelExports {
         var methods=Map.of(
             "HcrtRasterClip",List.of("GrClamp"),
             "HcrtRasterDCClip",List.of("DCClipLine"),
+            "HcrtRasterTriangle",List.of("GrFillTri0"),
+            "HcrtRasterMesh",List.of("GrFillPoly3","Gr3Mesh"),
+            "HcrtRasterRectangle",List.of("GrRect3"),
             "HcrtRaster3D",List.of("GrLine3","GrLineFat3","GrPlot3","GrPlot3B","GrBlot","GrBlot3",
                                  "GrFillCircle","GrFillSemiCircle","GrPlot","GrPeek","GrHLine","GrVLine"));
         var result=new TreeMap<String,Target>();

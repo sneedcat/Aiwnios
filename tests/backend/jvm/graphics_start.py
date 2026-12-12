@@ -332,6 +332,8 @@ def prepare(binary, root, out, env):
     prepare_matrix(binary,root,out,env)
     from raster3d_start import prepare as prepare_raster
     prepare_raster(binary,root,out,env)
+    from mesh_start import prepare as prepare_mesh
+    prepare_mesh(binary,root,out,env)
     from sprite_start import prepare as prepare_sprite
     prepare_sprite(binary,root,out,env)
     from settings_start import prepare as prepare_settings
@@ -354,7 +356,8 @@ def reference(binary, root, env):
         Path(__file__).with_name("GameRandomCheck.HC").read_bytes() +
         Path(__file__).with_name("GameMathCheck.HC").read_bytes() +
         Path(__file__).with_name("GameSettingsCheck.HC").read_bytes() +
-        Path(__file__).with_name("Raster3DCheck.HC").read_bytes() + b'''
+        Path(__file__).with_name("Raster3DCheck.HC").read_bytes() +
+        Path(__file__).with_name("MeshRasterCheck.HC").read_bytes() + b'''
 InitCPUs;
 GrInit1;
 GrInit2;
@@ -384,6 +387,12 @@ DCDepthBufAlloc(raster_frame);
 FileWrite("GraphicsRaster3D.bin",raster_frame->body,64*64);
 FileWrite("GraphicsRasterDepth.bin",raster_frame->depth_buf,4*64*64);
 DCDel(raster_frame);
+CDC *mesh_frame=DCNew(64,64,Fs);
+DCDepthBufAlloc(mesh_frame);
+"boot-graphics-mesh %d\\n",MeshRasterCheck(mesh_frame);
+FileWrite("GraphicsMesh.bin",mesh_frame->body,64*64);
+FileWrite("GraphicsMeshDepth.bin",mesh_frame->depth_buf,4*64*64);
+DCDel(mesh_frame);
 CDC *sprite_frame=DCNew(64,64,Fs);
 U8 *claw7=FileRead("talons-bitmap-7.bin"),*claw8=FileRead("talons-bitmap-8.bin");
 DCFill(sprite_frame,BLACK);
@@ -452,11 +461,17 @@ ExitAiwnios(0);
     raster_result = re.findall(r"^boot-graphics-raster3d (\d+)$",run.stdout,re.M)
     if len(raster)!=4096 or len(depth)!=16384 or len(set(raster))<6 or len(raster_result)!=1:
         raise ValueError(f"Native raster/transform/depth checks did not render: {raster_result!r}")
+    mesh = (root / "GraphicsMesh.bin").read_bytes()
+    mesh_depth = (root / "GraphicsMeshDepth.bin").read_bytes()
+    mesh_result = re.findall(r"^boot-graphics-mesh (\d+)$",run.stdout,re.M)
+    if len(mesh)!=4096 or len(mesh_depth)!=16384 or len(set(mesh))<3 or len(mesh_result)!=1:
+        raise ValueError(f"Native mesh fixture did not draw: {mesh_result!r}")
+    mesh_proof=f"boot-graphics-mesh {mesh_result[0]} {hashlib.sha256(mesh+mesh_depth).hexdigest()}"
     sprite = (root / "GraphicsSprite.bin").read_bytes()
     if len(sprite)!=4096 or len(set(sprite))<2:
         raise ValueError("Native fixture did not render the stock Talons bitmap sprites")
     sprite_proof=f"boot-graphics-sprite {hashlib.sha256(sprite).hexdigest()}"
     raster_proof=f"boot-graphics-raster3d {raster_result[0]} {hashlib.sha256(raster+depth).hexdigest()}"
     return [f"boot-graphics-frame {i} {hashlib.sha256(frame).hexdigest()}"
-            for i,frame in enumerate(frames)] + values + jobs + random + math + matrix + [raster_proof, sprite_proof, f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}"] + settings + [
+            for i,frame in enumerate(frames)] + values + jobs + random + math + matrix + [raster_proof, mesh_proof, sprite_proof, f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}"] + settings + [
                             f"boot-graphics-menu {hashlib.sha256(menu).hexdigest()}"]

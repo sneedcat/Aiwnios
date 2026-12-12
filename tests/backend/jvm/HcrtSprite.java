@@ -17,7 +17,9 @@ public final class HcrtSprite {
     private static final class Layout {
         static final MethodHandle BASE=method("SpriteElementBase"), MODE=method("SpriteMode"), ABI=method("SpriteAbi");
         static final long TYPE_MASK=get(ABI,0), WIDTH=get(ABI,1), HEIGHT=get(ABI,2),
-                          COUNT=get(ABI,3), POINT_BYTES=get(ABI,4), HEADER=get(ABI,5), SYM_SIZE=get(ABI,6);
+                          COUNT=get(ABI,3), POINT_BYTES=get(ABI,4), HEADER=get(ABI,5),
+                          VERTEX=get(ABI,7), TRIANGLE=get(ABI,8),
+                          SHIFTED_VERTEX=get(ABI,9), SHIFTED_TRIANGLE=get(ABI,10);
         static MethodHandle method(String name) {
             try {
                 return MethodHandles.publicLookup().findStatic(Class.forName("HcrtSpriteLayout"),name,
@@ -36,7 +38,7 @@ public final class HcrtSprite {
     }
 
     private static MemorySegment allocationTail(long pointer) {
-        var bytes=HcrtGraphics.rasterSpan(pointer);
+        var bytes=DataHeap.currentOwner().allocationTail(pointer);
         if(bytes==null) throw malformed("invalid guest memory");
         return bytes;
     }
@@ -61,6 +63,18 @@ public final class HcrtSprite {
             if(count<1 || count>8192) throw malformed("invalid point list");
             len+=count*Layout.POINT_BYTES;
         }
+        else if(mode==4 || mode==5) {
+            long vertices=bytes.get(INT,offset+(mode==4?Layout.VERTEX:Layout.SHIFTED_VERTEX));
+            long triangles=bytes.get(INT,offset+(mode==4?Layout.TRIANGLE:Layout.SHIFTED_TRIANGLE));
+            if(vertices<0 || vertices>8192 || triangles<0 || triangles>8192)
+                throw malformed("invalid mesh counts");
+            long vlen=vertices*HcrtRaster.layout(20), tlen=triangles*HcrtRaster.layout(21);
+            len+=vlen+tlen;
+            if(len>bytes.byteSize()-offset || offset+len>MAX_BYTES) throw malformed("truncated mesh");
+            for(long i=0;i<vertices;i++) for(long k=0;k<3;k++)
+                HcrtRaster.bounded(bytes.get(INT,offset+base+i*HcrtRaster.layout(20)+4*k));
+            HcrtRaster.indices(vertices,triangles,bytes.asSlice(offset+base+vlen,tlen));
+        }
         if(len>bytes.byteSize()-offset || offset+len>MAX_BYTES) throw malformed("truncated variable element");
         return len;
     }
@@ -82,9 +96,9 @@ public final class HcrtSprite {
     }
 
     public static long copy(long dst,long src,long size) {
-        // Sprite3 just preserves a CGrSym between the CDC and its private
-        // frame. Passing an arbitrary span from generated code is rejected.
-        if(size!=Layout.SYM_SIZE) throw malformed("invalid symmetry copy");
+        // Both guest allocation ranges, including any borrowed frame, are
+        // checked before this operation copies a packed record or payload.
+        if(size<1 || size>MAX_BYTES) throw malformed("invalid copy size");
         int count=Math.toIntExact(size);
         var source=NativeMemory.frameBytesRemaining(src)>=size
             ? MemorySegment.ofArray(NativeMemory.readFrame(src,count))

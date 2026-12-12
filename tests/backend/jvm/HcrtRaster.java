@@ -21,7 +21,7 @@ public final class HcrtRaster {
             try {
                 var layout=Class.forName("HcrtRasterLayout");
                 var abi=MethodHandles.publicLookup().findStatic(layout,"RasterAbi",MethodType.methodType(long.class,long.class));
-                var values=new long[20];
+                var values=new long[23];
                 for(int i=0;i<values.length;i++) values[i]=(long)abi.invokeExact((long)i);
                 return values;
             } catch(Throwable failure) { throw new ExceptionInInitializerError(failure); }
@@ -29,7 +29,7 @@ public final class HcrtRaster {
     }
 
     private static MemorySegment range(long address,long size) {
-        var tail=HcrtGraphics.rasterSpan(address);
+        var tail=DataHeap.currentOwner().allocationTail(address);
         if(tail==null || size<0 || tail.byteSize()<size)
             throw new IllegalArgumentException("Invalid guest raster storage");
         return tail.asSlice(0,size);
@@ -72,6 +72,67 @@ public final class HcrtRaster {
         }
     }
 
+    public static void borrowLighting(long target,long dc,long a,long b,long c,long color) {
+        long[] source={a,b,c}, points={a,b,c};
+        int bytes=Math.toIntExact(Layout.ABI[20]);
+        long copy=0;
+        try {
+            for(int i=0;i<3;i++) {
+                if(NativeMemory.frameBytesRemaining(source[i])<bytes) {
+                    range(source[i],bytes);
+                    continue;
+                }
+                if(copy==0) {
+                    copy=DataHeap.calloc(bytes*3L,0);
+                    if(copy==0) throw new OutOfMemoryError("HolyC lighting borrow");
+                }
+                points[i]=copy+bytes*i;
+                for(int j=0;j<i;j++) if(source[i]==source[j]) points[i]=points[j];
+                var before=MemorySegment.ofArray(NativeMemory.readFrame(source[i],bytes));
+                MemorySegment.copy(before,0,range(points[i],bytes),0,bytes);
+            }
+            NativeCalls.invokeManaged(target,new long[]{dc,points[0],points[1],points[2],color},"JJJJJ:J");
+            for(int i=0;i<3;i++)
+                if(source[i]!=points[i])
+                    NativeMemory.writeFrame(source[i],range(points[i],bytes).toArray(ValueLayout.JAVA_BYTE),bytes);
+        } finally { if(copy!=0) DataHeap.free(copy); }
+    }
+
+    private static long point(long address) {
+        points(1,address);
+        return address;
+    }
+
+    private static void points(long count,long address) {
+        if(count<0 || count>8192) throw new IllegalArgumentException("Invalid HolyC point count");
+        if(count==0) return;
+        long width=Layout.ABI[20];
+        var data=range(address,count*width);
+        for(long i=0;i<count;i++) for(long k=0;k<3;k++) bounded(data.get(INT,i*width+4*k));
+    }
+
+    static void indices(long vertices,long faces,MemorySegment data) {
+        long width=Layout.ABI[21], member=Layout.ABI[22];
+        for(long i=0;i<faces;i++) for(long j=0;j<3;j++) {
+            int vertex=data.get(INT,i*width+member+4*j);
+            if(vertex<0 || vertex>=vertices)
+                throw new IllegalArgumentException("HolyC mesh index outside vertex list");
+        }
+    }
+
+    private static long polygon(MethodHandle generated,long dc,long count,long vertices) throws Throwable {
+        points(count,vertices);
+        return (long)generated.invokeExact(context(false,dc),count,vertices);
+    }
+
+    private static long mesh(MethodHandle generated,long dc,long count,long vertices,long faces,long triangles)
+                             throws Throwable {
+        points(count,vertices);
+        if(faces<0 || faces>8192) throw new IllegalArgumentException("Invalid HolyC triangle count");
+        if(faces!=0) indices(count,faces,range(triangles,faces*Layout.ABI[21]));
+        return (long)generated.invokeExact(context(false,dc),count,vertices,faces,triangles);
+    }
+
     static long bounded(long value) {
         // Original raster steps use 32:32 fixed point and signed pixel
         // counts. Reject values that can overflow that representation.
@@ -83,7 +144,7 @@ public final class HcrtRaster {
     private static long context(boolean image,long address) {
         var abi=Layout.ABI;
         if(address==0 && !image)
-            address=range(HcrtGraphics.graphics()+abi[11],8).get(LONG,0);
+            address=HcrtGraphics.defaultRasterContext(abi[11]);
         var dc=range(address,abi[0]);
         if(Integer.toUnsignedLong(dc.get(INT,abi[17]))!=abi[18])
             throw new IllegalArgumentException("Invalid guest device context");
@@ -128,7 +189,16 @@ public final class HcrtRaster {
         var dest=MethodHandles.insertArguments(validate,0,false);
         var image=MethodHandles.insertArguments(validate,0,true);
         return switch(name) {
-            case "GrLine3","GrLineFat3","GrFillSemiCircle","GrFillCircle","GrPlot3","GrPlot3B",
+            case "GrFillPoly3","Gr3Mesh" -> {
+                var guarded=lookup.findStatic(HcrtRaster.class,name.equals("Gr3Mesh")?"mesh":"polygon",
+                    method.type().insertParameterTypes(0,MethodHandle.class));
+                yield guarded.bindTo(method);
+            }
+            case "GrFillTri0" -> {
+                var p=lookup.findStatic(HcrtRaster.class,"point",MethodType.methodType(long.class,long.class));
+                yield MethodHandles.filterArguments(method,0,dest,p,p,p);
+            }
+            case "GrLine3","GrLineFat3","GrFillSemiCircle","GrFillCircle","GrPlot3","GrPlot3B","GrRect3",
                  "GrHLine","GrVLine","GrPeek","GrPlot" -> {
                 for(int i=1;i<method.type().parameterCount();i++)
                     method=MethodHandles.filterArguments(method,i,coordinate);
@@ -186,6 +256,44 @@ public final class HcrtRaster {
             sha.update(depth.asByteBuffer());
             return "boot-graphics-raster3d "+result+" "+java.util.HexFormat.of().formatHex(sha.digest());
         } finally { drop.invokeExact(address); }
+    }
+
+    static String verifyMesh() {
+        try {
+            var g=Class.forName("HcrtCompiledGraphics");
+            var test=Class.forName("HcrtMeshCheck");
+            var mesh=Class.forName("HcrtRasterMesh");
+            var lookup=MethodHandles.publicLookup();
+            var n=lookup.findStatic(g,"DCNew",MethodType.methodType(long.class,long.class,long.class,long.class,long.class));
+            var drop=lookup.findStatic(g,"DCDel",MethodType.methodType(void.class,long.class));
+            var sample=lookup.findStatic(test,"MeshRasterCheck",MethodType.methodType(long.class,long.class));
+            var draw=checked("Gr3Mesh",lookup.findStatic(mesh,"Gr3Mesh",
+                MethodType.methodType(long.class,long.class,long.class,long.class,long.class,long.class)));
+            long address=(long)n.invokeExact(64L,64L,0L,0L);
+            try {
+                var abi=Layout.ABI;
+                var dc=range(address,abi[0]);
+                long z=DataHeap.malloc(4*4096,0);
+                if(z==0) throw new OutOfMemoryError("HolyC mesh depth fixture");
+                dc.set(LONG,abi[6],z);
+                var depth=range(z,4*4096);
+                for(long i=0;i<4096;i++) depth.setAtIndex(INT,i,Integer.MAX_VALUE);
+                long result=(long)sample.invokeExact(address);
+                var pixel=range(dc.get(LONG,abi[5]),4096);
+                long vertices=DataHeap.calloc(abi[20],0), face=DataHeap.calloc(abi[21],0);
+                try {
+                    range(face,abi[21]).set(INT,abi[22],500);
+                    long unexpected=(long)draw.invokeExact(address,1L,vertices,1L,face);
+                    throw new AssertionError("Invalid vertex index drawn: "+unexpected);
+                } catch(IllegalArgumentException rejected) {
+                } finally {DataHeap.free(face);DataHeap.free(vertices);}
+                var sha=java.security.MessageDigest.getInstance("SHA-256");
+                sha.update(pixel.asByteBuffer());
+                sha.update(depth.asByteBuffer());
+                return "boot-graphics-mesh "+result+" "+java.util.HexFormat.of().formatHex(sha.digest());
+            } finally { drop.invokeExact(address); }
+        } catch(RuntimeException | Error failure) { throw failure; }
+        catch(Throwable failure) { throw new IllegalStateException("Verify original HolyC mesh raster",failure); }
     }
 
     private static long pointer(long address) {

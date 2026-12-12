@@ -146,6 +146,7 @@ public final class HcrtGraphics implements AutoCloseable {
                                   math.invoke(null,1L),math.invoke(null,2L),math.invoke(null,3L));
                 System.out.println(HcrtMatrix.verify());
                 System.out.println(HcrtRaster.verify());
+                System.out.println(HcrtRaster.verifyMesh());
                 System.out.println(HcrtSprite.verify());
                 System.out.printf("boot-graphics-circle %s%n",g.circleDigest());
                 var gameSettings=g.settings.getMethod("GameSettingsCheck");
@@ -526,10 +527,8 @@ public final class HcrtGraphics implements AutoCloseable {
     public static long thinPlotHandle() { return active().registrations.get(6).handle(); }
     public static long plot3Handle() { return active().registrations.get(7).handle(); }
 
-    static MemorySegment rasterSpan(long address) {
-        var g=ACTIVE.get();
-        if(g==null) return DataHeap.currentOwner().allocationTail(address);
-        return active().span(address);
+    static long defaultRasterContext(long offset) {
+        return active().gr.get(LONG,offset);
     }
     /** HolyC has already stored the guest deadline; park only its active task. */
     public static void waitUntilTicks(long wakeJiffy) {

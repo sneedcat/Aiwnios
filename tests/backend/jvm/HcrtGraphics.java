@@ -76,6 +76,11 @@ public final class HcrtGraphics implements AutoCloseable {
             var callback=NativeCalls.registerManaged(plot,"JJJJ:J");
             registrations.add(callback);
             circlePlot=callback.handle();
+            var raster=Class.forName("HcrtRaster3D");
+            var point=MethodType.methodType(long.class,long.class,long.class,long.class,long.class);
+            for (String name : List.of("GrLinePlot0","GrPlot3"))
+                registrations.add(NativeCalls.registerManaged(MethodHandles.publicLookup().findStatic(raster,name,point),
+                                                              "JJJJ:J"));
         } catch (Exception | Error failure) {
             close();
             throw failure;
@@ -139,6 +144,7 @@ public final class HcrtGraphics implements AutoCloseable {
                 System.out.printf("boot-graphics-math %016X %016X %016X %016X%n",math.invoke(null,0L),
                                   math.invoke(null,1L),math.invoke(null,2L),math.invoke(null,3L));
                 System.out.println(HcrtMatrix.verify());
+                System.out.println(HcrtRaster.verify());
                 System.out.printf("boot-graphics-circle %s%n",g.circleDigest());
                 var gameSettings=g.settings.getMethod("GameSettingsCheck");
                 System.out.printf("boot-graphics-settings %d%n",gameSettings.invoke(null));
@@ -504,6 +510,14 @@ public final class HcrtGraphics implements AutoCloseable {
         throw new UnsupportedOperationException("Guest job Exit is not bound to this graphics service");
     }
     public static long circlePlotHandle() { return active().circlePlot; }
+    public static long thinPlotHandle() { return active().registrations.get(6).handle(); }
+    public static long plot3Handle() { return active().registrations.get(7).handle(); }
+
+    static MemorySegment rasterSpan(long address) {
+        var g=ACTIVE.get();
+        if(g==null) return DataHeap.currentOwner().allocationTail(address);
+        return active().span(address);
+    }
     /** HolyC has already stored the guest deadline; park only its active task. */
     public static void waitUntilTicks(long wakeJiffy) {
         GuestScheduler.sleepMillis(wakeJiffy - GuestHostIO.ticksMillis());

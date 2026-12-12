@@ -47,8 +47,12 @@ final class KernelExports {
             var defaults = new LinkedHashMap<Integer, Long>();
             for (int i = 0; i < args.size(); i++) {
                 var arg = args.get(i);
-                if ((arg.flags() & (2 | 4 | 8 | 16)) != 0 || (arg.flags() & 1) != 0 && !arg.zeroDefault())
+                if ((arg.flags() & (2 | 4 | 8 | 16)) != 0)
                     throw new IllegalStateException("HCRT export needs an explicit adapter: " + name);
+                if ((arg.flags() & 1) != 0 && !arg.zeroDefault()) {
+                    if (name.equals("GrLine3") && i == 7) defaults.put(i,1L);
+                    else throw new IllegalStateException("HCRT export needs an explicit adapter: " + name);
+                }
                 if (arg.zeroDefault()) defaults.put(i, 0L);
             }
             return Map.copyOf(defaults);
@@ -187,6 +191,29 @@ final class KernelExports {
         for (String name : List.of("RandI16", "RandU32", "RandI64", "RandU64", "Rand"))
             targets.put(name, target(name, lookup.findStatic(raster, name, signature(name).descriptor())));
         return List.copyOf(targets.values());
+    }
+
+    static List<Target> raster(ClassLoader loader) throws ReflectiveOperationException {
+        var lookup=MethodHandles.publicLookup();
+        var guard=lookup.findStatic(Class.forName("aiwnios.runtime.HcrtRaster",false,loader),"checked",
+            MethodType.methodType(MethodHandle.class,String.class,MethodHandle.class));
+        var methods=Map.of(
+            "HcrtRasterClip",List.of("GrClamp"),
+            "HcrtRasterDCClip",List.of("DCClipLine"),
+            "HcrtRaster3D",List.of("GrLine3","GrLineFat3","GrPlot3","GrPlot3B","GrBlot","GrBlot3",
+                                 "GrFillCircle","GrFillSemiCircle","GrPlot","GrPeek","GrHLine","GrVLine"));
+        var result=new TreeMap<String,Target>();
+        for(var group:methods.entrySet()) {
+            var owner=Class.forName(group.getKey(),false,loader);
+            for(String name:group.getValue()) {
+                var method=lookup.findStatic(owner,name,signature(name).descriptor());
+                try {result.put(name,target(name,(MethodHandle)guard.invokeExact(name,method)));}
+                catch(ReflectiveOperationException ex) {throw ex;}
+                catch(RuntimeException | Error ex) {throw ex;}
+                catch(Throwable ex) {throw new IllegalStateException("Could not validate raster binding "+name,ex);}
+            }
+        }
+        return List.copyOf(result.values());
     }
 
     private static long wordTruth(long value) { return value==0?0:1; }

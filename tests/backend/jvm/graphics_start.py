@@ -330,6 +330,8 @@ def prepare(binary, root, out, env):
     prepare_circle(binary,root,out,env)
     from matrix_start import prepare as prepare_matrix
     prepare_matrix(binary,root,out,env)
+    from raster3d_start import prepare as prepare_raster
+    prepare_raster(binary,root,out,env)
     from settings_start import prepare as prepare_settings
     prepare_settings(binary,root,out,env)
     from game_input_start import prepare as prepare_game_input
@@ -346,7 +348,8 @@ def reference(binary, root, env):
         Path(__file__).with_name("CircleRaster.HC").read_bytes() +
         Path(__file__).with_name("GameRandomCheck.HC").read_bytes() +
         Path(__file__).with_name("GameMathCheck.HC").read_bytes() +
-        Path(__file__).with_name("GameSettingsCheck.HC").read_bytes() + b'''
+        Path(__file__).with_name("GameSettingsCheck.HC").read_bytes() +
+        Path(__file__).with_name("Raster3DCheck.HC").read_bytes() + b'''
 InitCPUs;
 GrInit1;
 GrInit2;
@@ -369,6 +372,13 @@ DCFill(circle_frame,BLACK);
 CircleRaster(circle_frame);
 FileWrite("GraphicsCircle.bin",circle_frame->body,64*64);
 DCDel(circle_frame);
+CDC *raster_frame=DCNew(64,64,Fs);
+raster_frame->transform=&RasterTransform;
+DCDepthBufAlloc(raster_frame);
+"boot-graphics-raster3d %d\\n",Raster3DCheck(raster_frame);
+FileWrite("GraphicsRaster3D.bin",raster_frame->body,64*64);
+FileWrite("GraphicsRasterDepth.bin",raster_frame->depth_buf,4*64*64);
+DCDel(raster_frame);
 "boot-graphics-settings %d\\n",GameSettingsCheck;
 "boot-graphics-random %d %d %d\\n",GameRandomCheck(1),GameRandomCheck(-37),GameRandomCheck(0x123456789abcdef0);
 "boot-graphics-math %016X %016X %016X %016X\\n",GameMathCheck(0),GameMathCheck(1),GameMathCheck(2),GameMathCheck(3);
@@ -423,6 +433,12 @@ ExitAiwnios(0);
     settings = re.findall(r"^boot-graphics-settings \d+$",run.stdout,re.M)
     if settings!=["boot-graphics-settings 31"]:
         raise ValueError(f"Native nested HolyC settings did not restore all fields: {settings!r}")
+    raster = (root / "GraphicsRaster3D.bin").read_bytes()
+    depth = (root / "GraphicsRasterDepth.bin").read_bytes()
+    raster_result = re.findall(r"^boot-graphics-raster3d (\d+)$",run.stdout,re.M)
+    if len(raster)!=4096 or len(depth)!=16384 or len(set(raster))<6 or len(raster_result)!=1:
+        raise ValueError(f"Native raster/transform/depth checks did not render: {raster_result!r}")
+    raster_proof=f"boot-graphics-raster3d {raster_result[0]} {hashlib.sha256(raster+depth).hexdigest()}"
     return [f"boot-graphics-frame {i} {hashlib.sha256(frame).hexdigest()}"
-            for i,frame in enumerate(frames)] + values + jobs + random + math + matrix + [f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}"] + settings + [
+            for i,frame in enumerate(frames)] + values + jobs + random + math + matrix + [raster_proof, f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}"] + settings + [
                             f"boot-graphics-menu {hashlib.sha256(menu).hexdigest()}"]

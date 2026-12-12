@@ -39,6 +39,31 @@ public final class StorageExportOracle {
         }
     }
 
+    private static void writableGlobals(DataHeap heap,long allocation) throws Exception {
+        try(var arena=java.lang.foreign.Arena.ofConfined()) {
+            var bytes=arena.allocate(16,8);
+            long addr=bytes.address();
+            try(var scope=heap.publishScalars(bytes)) {
+                LiveDataMemory.store(addr,83,1);
+                LiveDataMemory.storeF64(addr+8,2.25);
+                if(LiveDataMemory.load(addr,1)!=83 || LiveDataMemory.loadF64(addr+8)!=2.25)
+                    throw new AssertionError("Wrong typed read of writable global");
+                try {
+                    LiveDataMemory.store(addr+15,0,2);
+                    throw new AssertionError("Store outside a published global");
+                } catch(IndexOutOfBoundsException expected) {}
+                try {
+                    LiveDataMemory.MemCpy(addr,allocation,1);
+                    throw new AssertionError("Bulk write into published global");
+                } catch(IndexOutOfBoundsException expected) {}
+            }
+            try {
+                LiveDataMemory.store(addr,0,1);
+                throw new AssertionError("Closed global view remained writable");
+            } catch(IndexOutOfBoundsException expected) {}
+        }
+    }
+
     public static void main(String[] args) throws Throwable {
         var loader = StorageExportOracle.class.getClassLoader();
         var methods = new HashMap<String, MethodHandle>();
@@ -46,6 +71,8 @@ public final class StorageExportOracle {
             methods.put(entry.signature().name(), entry.handle());
         try (var heap = new DataHeap(256L * 1024); var scope = heap.enter(heap.registerHeap())) {
             long left = DataHeap.calloc(8, 0), right = DataHeap.calloc(8, 0);
+            readOnlyGlobals(heap);
+            writableGlobals(heap,left);
             LiveDataMemory.store(left, 51, 8);
             for (String name : new String[]{"SwapU8", "SwapU16", "SwapU32", "SwapI64"}) {
                 int width = switch (name) { case "SwapU8" -> 1; case "SwapU16" -> 2; case "SwapU32" -> 4; default -> 8; };

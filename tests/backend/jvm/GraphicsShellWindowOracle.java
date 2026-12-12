@@ -110,7 +110,7 @@ public final class GraphicsShellWindowOracle {
 
     private static void type(Robot keyboard,String input) {
         for(char ch:input.toCharArray()) {
-            boolean shift=Character.isUpperCase(ch)||ch=='#'||ch=='"'||ch==':'||ch=='!'||ch=='*'||ch=='+';
+            boolean shift=Character.isUpperCase(ch)||ch=='#'||ch=='"'||ch==':'||ch=='!'||ch=='*'||ch=='+'||ch=='('||ch==')'||ch=='_';
             int key=switch(ch) {
                 case '#'->KeyEvent.VK_3;
                 case '"'->KeyEvent.VK_QUOTE;
@@ -118,6 +118,9 @@ public final class GraphicsShellWindowOracle {
                 case '!'->KeyEvent.VK_1;
                 case '*'->KeyEvent.VK_8;
                 case '+'->KeyEvent.VK_EQUALS;
+                case '('->KeyEvent.VK_9;
+                case ')'->KeyEvent.VK_0;
+                case '_'->KeyEvent.VK_MINUS;
                 default->KeyEvent.getExtendedKeyCodeForChar(ch);
             };
             if(shift) keyboard.keyPress(KeyEvent.VK_SHIFT);
@@ -218,10 +221,22 @@ public final class GraphicsShellWindowOracle {
 
     }
 
+    private static void playAudio(JFrame frame,AtomicReference<Throwable> failure,
+                                  Robot keyboard) throws Exception {
+        type(keyboard,"Beep;");
+        type(keyboard,"MusicSettingsRst; Play(\"5sAC\");");
+        type(keyboard,"music.mute=1; Play(\"5sG\"); music.mute=0;");
+        type(keyboard,"Play(\"!\");");
+        type(keyboard,"music.play_note_num+50;");
+        await(frame,failure,img->contains(img,EQ,FIVE,ONE),
+            "The muted HolyC score did not advance exactly one note");
+    }
+
     public static void main(String[] args) throws Exception {
         boolean collision=args.length>0 && args[0].equals("--collision");
         boolean talons=args.length>0 && args[0].equals("--talons");
-        boolean combined=collision || talons || args.length>0 && args[0].equals("--combined");
+        boolean audio=args.length>0 && args[0].equals("--audio");
+        boolean combined=audio || collision || talons || args.length>0 && args[0].equals("--combined");
         String screenshot=args.length>(combined?1:0)?args[combined?1:0]:null;
         System.setProperty("hcrt.graphicsShellVerify","true");
         var failure=new AtomicReference<Throwable>();
@@ -263,6 +278,7 @@ public final class GraphicsShellWindowOracle {
             keyboard.mousePress(InputEvent.BUTTON1_DOWN_MASK);
             keyboard.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);
             if(collision) playCollision(frame,failure,keyboard,first,output,screenshot);
+            else if(audio) playAudio(frame,failure,keyboard);
             else if(talons) playTalons(frame,failure,keyboard,first,output,screenshot);
             else {
                 press(keyboard,KeyEvent.VK_9,KeyEvent.VK_5,KeyEvent.VK_MINUS,KeyEvent.VK_1,KeyEvent.VK_0,
@@ -304,6 +320,11 @@ public final class GraphicsShellWindowOracle {
             if(transcript.contains("Compiler:") || !transcript.contains("=51"))
                 throw new AssertionError("Stock Collision did not cleanly return to its original shell: "+transcript);
         }
+        else if(audio) {
+            if(transcript.lines().filter(line->line.startsWith("Compiler:")).count()!=1 ||
+                    !transcript.contains("Compiler: Invalid HolyC score") || !transcript.contains("=51\n"))
+                throw new AssertionError("HolyC audio did not return to its original shell: "+transcript);
+        }
         else if(talons) {
             if(transcript.contains("Compiler:") || !transcript.contains("=1\n") || !transcript.contains("=51\n"))
                 throw new AssertionError("Stock Talons did not handle turn/exit and recover its shell: "+transcript);
@@ -316,6 +337,7 @@ public final class GraphicsShellWindowOracle {
             throw new AssertionError("Original formatted document was not verified in the shell process");
         if(combined) output.println("guest-desktop-complete welcome pixels and shell answer in the same framebuffer");
         if(collision) output.println("stock-collision physical Escape restored the shell; answer 51");
+        else if(audio) output.println("stock HolyC Beep, Play, mute state and invalid-score recovery verified");
         else if(talons) output.println("stock-talons physical Right updated roll; Escape restored shell; answer 51");
         else output.println("guest-shell-window physical 95-10; -> original HolyC answer 85, diagnostic, then answer 72 in visible guest pixels");
     }

@@ -57,6 +57,8 @@ def emit(java, output, classes, args, startup_flags, checked):
                     for path in sorted((classes/"lex-tables").glob("*.bin")):
                         jar.write(path,str(path.relative_to(classes)))
             jar.write(classes / "tables.txt", "boot/tables.txt")
+            if properties.get("hcrt.graphics") == "true":
+                jar.write(classes / "hcrt-music.bin", "hcrt-music.bin")
             for path in sorted(classes.glob("talons-bitmap-*.bin")):
                 jar.write(path,path.name)
             for cls in sorted(classes.rglob("*.class")):

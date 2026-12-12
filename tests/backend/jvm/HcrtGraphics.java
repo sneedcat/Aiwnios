@@ -32,6 +32,7 @@ public final class HcrtGraphics implements AutoCloseable {
     private final Class<?> settings=Class.forName("HcrtGameSettings");
     private final long circlePlot;
     private final DataHeap heap=DataHeap.currentOwner();
+    private final GuestSpeaker speaker=new GuestSpeaker();
     private final HcrtDevices devices=new HcrtDevices();
     private final MemorySegment gr,winmgr,stdPalette,currentPalette,manager,drawTask,ode,setPalette;
     private final MemorySegment oldMouse,clickOrigin,music,autoComplete,menuEntry,printable;
@@ -64,6 +65,13 @@ public final class HcrtGraphics implements AutoCloseable {
             oldMouse=arena.allocate((long)bytes.invoke(null,5L),8);
             clickOrigin=arena.allocate((long)bytes.invoke(null,6L),8);
             music=arena.allocate((long)bytes.invoke(null,7L),8);
+            try(var in=HcrtGraphics.class.getResourceAsStream("/hcrt-music.bin")) {
+                if(in==null) throw new IllegalStateException("Absent HolyC music defaults");
+                var initial=in.readNBytes(Math.toIntExact(music.byteSize()+1));
+                if(initial.length!=music.byteSize())
+                    throw new IllegalStateException("Unexpected HolyC music ABI");
+                music.copyFrom(MemorySegment.ofArray(initial));
+            }
             autoComplete=arena.allocate((long)bytes.invoke(null,8L),8);
             menuEntry=arena.allocate(Long.BYTES,Long.BYTES);
             printable=arena.allocate(16L*Integer.BYTES,Integer.BYTES);
@@ -460,8 +468,9 @@ public final class HcrtGraphics implements AutoCloseable {
             var bytes=g.guest.getMethod("GraphicsBytes",long.class);
             g.reads.add(g.heap.publishReadOnly(g.winmgr.address(),g.winmgr.byteSize(),NativeMemory::load));
             g.reads.add(g.heap.publishReadOnly(g.countAddress,(long)bytes.invoke(null,9L),NativeMemory::load));
+            g.reads.add(g.heap.publishScalars(g.music));
         }
-        return java.util.Map.of("winmgr",g.winmgr.address(),"cnts",g.countAddress);
+        return java.util.Map.of("winmgr",g.winmgr.address(),"cnts",g.countAddress,"music",g.music.address());
     }
 
     public static long graphics() { return active().gr.address(); }
@@ -559,9 +568,52 @@ public final class HcrtGraphics implements AutoCloseable {
     public static long settingsCmdLine() { return active().desktop==null?1:0; }
 
     public static void settingsTone(long frequency) {
-        if(frequency!=0) throw new UnsupportedOperationException("JVM desktop speaker is not bound");
-        // The JVM has no active speaker stream, so a zero-frequency rest is already silent.
+        active().speaker.tone(TaskContext.load(0,0xf0),frequency);
     }
+
+    public static void settingsExit() {
+        GuestScheduler.stopTask(TaskContext.load(0,0xf0),false);
+        throw new IllegalStateException("Guest Exit requires an active task");
+    }
+
+    public static void settingsLyric(long word) throws Exception {
+        var g=active();
+        for(byte b:g.cString(word)) g.applicationEcho(Byte.toUnsignedInt(b));
+    }
+
+    public static void settingsPlay(long score,long words) throws Throwable {
+        var g=active();
+        // The original AOT Play reads raw guest pointers. Validate the entire
+        // live call's input before crossing from the checked prompt stack.
+        byte[] notes=g.cString(score);
+        for(int i=0;i<notes.length;) {
+            int c=Byte.toUnsignedInt(notes[i++]);
+            if(c=='M') {
+                if(i<notes.length && musicDigit(notes[i])) i++;
+                if(i<notes.length && notes[i]=='/') i++;
+                if(i<notes.length && musicDigit(notes[i])) i++;
+            } else if(c>='A' && c<='Z') {
+                if(c<'H' && i<notes.length && (notes[i]=='#'||notes[i]=='b')) i++;
+            } else if(!musicDigit(c) && "(whqest.".indexOf(c)<0) {
+                throw new IllegalArgumentException("Invalid HolyC score");
+            }
+        }
+        if(words!=0) {
+            var list=g.heap.allocationTail(words);
+            if(list==null || list.byteSize()<2)
+                throw new IllegalArgumentException("Invalid HolyC lyrics list");
+            long len=Math.min(list.byteSize(),1L<<20);
+            long i=1;
+            for(;i<len;i++)
+                if(list.get(BYTE,i-1)==0 && list.get(BYTE,i)==0) break;
+            if(i==len) throw new IllegalArgumentException("Unterminated HolyC lyrics list");
+        }
+        var play=MethodHandles.publicLookup().findStatic(g.settings,"Play",
+            MethodType.methodType(void.class,long.class,long.class));
+        play.invokeExact(score,words);
+    }
+
+    private static boolean musicDigit(int c) { return c>='0' && c<='9'; }
 
     public static void settingsUnboundAutoComplete() {
         throw new UnsupportedOperationException("JVM desktop autocomplete task is not bound");
@@ -598,7 +650,7 @@ public final class HcrtGraphics implements AutoCloseable {
             var keys=context.keyboard.enterWorker(self); var pointer=context.mouse.enterWorker()) {
             ACTIVE.set(this);
             try {body.invokeExact(arg);}
-            finally {ACTIVE.remove();}
+            finally {speaker.release(self); ACTIVE.remove();}
         }
     }
 
@@ -675,6 +727,7 @@ public final class HcrtGraphics implements AutoCloseable {
     }
     public static void fail(long tag,long noLog) { throw new IllegalStateException("HolyC graphics exception "+Long.toHexString(tag)); }
     @Override public void close() {
+        speaker.close();
         try {
             for(var read:reads) read.close();
         } catch(Exception failure) { throw new IllegalStateException("Closing HCRT global views",failure); }

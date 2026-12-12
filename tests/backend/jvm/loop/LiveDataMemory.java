@@ -13,6 +13,14 @@ public final class LiveDataMemory {
             throw new IndexOutOfBoundsException("Live HolyC access is outside a guest allocation");
         return tail;
     }
+    private static MemorySegment scalarRange(long addr,int width) {
+        var owner=DataHeap.currentOwner();
+        var span=owner.allocationTail(addr);
+        if(span==null) span=owner.scalarTail(addr);
+        if(span==null || span.byteSize()<width)
+            throw new IndexOutOfBoundsException("Live HolyC store is outside writable guest storage");
+        return span;
+    }
     // STK_MemCpy is memmove. Resolve *both* complete spans before mutating
     // either; MemorySegment.copy preserves the original overlapping bytes.
     public static long MemCpy(long dst,long src,long count) {
@@ -152,11 +160,12 @@ public final class LiveDataMemory {
         return Double.longBitsToDouble(load(addr,8));
     }
     public static void storeF64(long addr,double value) {
-        range(addr,Double.BYTES).set(ValueLayout.JAVA_DOUBLE_UNALIGNED,0,value);
+        scalarRange(addr,Double.BYTES).set(ValueLayout.JAVA_DOUBLE_UNALIGNED,0,value);
     }
     public static long load(long addr,int mode) {
         var owner=DataHeap.currentOwner();
         var tail=owner.allocationTail(addr);
+        if(tail==null) tail=owner.scalarTail(addr);
         if(tail==null) return owner.readStatic(addr,mode);
         return switch(mode) {
         case 1 -> Byte.toUnsignedLong(tail.get(ValueLayout.JAVA_BYTE,0));
@@ -171,10 +180,10 @@ public final class LiveDataMemory {
     }
     public static void store(long addr,long bits,int width) {
         switch(width) {
-        case 1 -> range(addr,1).set(ValueLayout.JAVA_BYTE,0,(byte)bits);
-        case 2 -> range(addr,2).set(ValueLayout.JAVA_SHORT_UNALIGNED,0,(short)bits);
-        case 4 -> range(addr,4).set(ValueLayout.JAVA_INT_UNALIGNED,0,(int)bits);
-        case 8 -> range(addr,8).set(ValueLayout.JAVA_LONG_UNALIGNED,0,bits);
+        case 1 -> scalarRange(addr,1).set(ValueLayout.JAVA_BYTE,0,(byte)bits);
+        case 2 -> scalarRange(addr,2).set(ValueLayout.JAVA_SHORT_UNALIGNED,0,(short)bits);
+        case 4 -> scalarRange(addr,4).set(ValueLayout.JAVA_INT_UNALIGNED,0,(int)bits);
+        case 8 -> scalarRange(addr,8).set(ValueLayout.JAVA_LONG_UNALIGNED,0,bits);
         default -> throw new IllegalArgumentException("Unsupported HolyC store width");
         }
     }

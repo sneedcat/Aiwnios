@@ -119,6 +119,22 @@ bypass the private-frame exporter. On this x64 checkpoint, build the native
 oracle with `AIWN_JVM_HCRT_PROBE=ON`, `AIWN_BOOT_DEBUG=ON` and `AIWN_LTO=ON`;
 the non-LTO bootstrap currently fails in native `Misc_Caller`.
 
+## Desktop audio
+
+The desktop image runs the original HolyC `Snd`, `Beep`, and `Play` above
+a monophonic Java Sound speaker. HolyC owns the score, note timing, and
+`music` state; the JVM host supplies the underlying square-wave output and
+scheduler wait. It requires a working Java Sound output device for audible
+playback. It does not need LWJGL, a native Aiwnios process, or Wasm at runtime.
+
+On Linux, this checks the actual PCM written by the desktop and verifies
+that muting a score does not stop the score from advancing. It uses Xvfb
+and a private ALSA capture sink and does not play audio on your speakers:
+
+```sh
+python3 tests/backend/jvm/test_audio_output.py AiwniosGraphics.jar --jdk /path/to/jdk
+```
+
 ## Regression test
 
 On Linux with a JDK 22+ and native C compiler:

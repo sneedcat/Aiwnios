@@ -429,8 +429,19 @@ public final class PromptHost {
             registerExport(s,KernelExports.target(name,lookup.findStatic(graphics,pair.getValue(),
                 KernelExports.signature(name).descriptor())));
         }
+        for(var name:List.of("Snd","SndRst","Beep","SndTaskEndCB","MusicSettingsRst","Play")) {
+            var fn=KernelExports.signature(name);
+            MethodHandle handle;
+            if(name.equals("Play")) {
+                var checked=lookup.findStatic(graphics,"settingsPlay",fn.descriptor());
+                var diagnostic=MethodHandles.lookup().findStatic(PromptHost.class,"rejectScore",
+                    MethodType.methodType(void.class,IllegalArgumentException.class));
+                handle=MethodHandles.catchException(checked,IllegalArgumentException.class,diagnostic);
+            } else handle=lookup.findStatic(settings,name,fn.descriptor());
+            registerExport(s,KernelExports.target(name,handle));
+        }
         var globals=(Map<?,?>)lookup.findStatic(graphics,"promptGlobals",MethodType.methodType(Map.class)).invokeExact();
-        for(var item:Map.of("winmgr","CWinMgrGlbls","cnts","CCntsGlbls").entrySet()) {
+        for(var item:Map.of("winmgr","CWinMgrGlbls","cnts","CCntsGlbls","music","CMusicGlbls").entrySet()) {
             Long address=(Long)globals.get(item.getKey());
             if(address==null) continue;
             var type=new Parameter(pointer,item.getValue(),0);
@@ -492,6 +503,10 @@ public final class PromptHost {
         if(s.appKill!=null) for(long task:s.applicationTasks.reversed()) {
             long ignored=(long)s.appKill.invokeExact(task,1L,0L);
         }
+    }
+
+    private static void rejectScore(IllegalArgumentException invalid) {
+        throw new SourceFailure(invalid.getMessage());
     }
 
     private static long registryDefault(long path,long value,long adam) {

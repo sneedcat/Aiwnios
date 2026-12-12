@@ -26,6 +26,7 @@ public final class DataHeap implements AutoCloseable {
     private final Map<Long, Heap> heaps = new HashMap<>();
     private final NavigableMap<Long, Block> blocks = new TreeMap<>(Long::compareUnsigned);
     private final NavigableMap<Long, StaticRead> readOnly = new TreeMap<>(Long::compareUnsigned);
+    private final NavigableMap<Long, MemorySegment> writableScalars = new TreeMap<>(Long::compareUnsigned);
     private final Map<Long, TaskBinding> tasks = new HashMap<>();
     private final Thread owner = Thread.currentThread();
     private final long limit;
@@ -184,6 +185,30 @@ public final class DataHeap implements AutoCloseable {
         return () -> {
             synchronized(DataHeap.this) {readOnly.remove(address,publication);}
         };
+    }
+
+    /** Publish host-owned storage for bounded scalar field reads and writes.
+     * It never becomes a heap allocation or a target of Free or bulk intrinsics. */
+    synchronized AutoCloseable publishScalars(MemorySegment segment) {
+        checkOpen();
+        long address=segment.address(), size=segment.byteSize(), end=Math.addExact(address,size);
+        if(address<=0 || size<1 || size>(1L<<20) || segment.isReadOnly())
+            throw new IllegalArgumentException("Invalid guest scalar region");
+        var before=writableScalars.floorEntry(address);
+        var after=writableScalars.ceilingEntry(address);
+        if((before!=null && before.getKey()+before.getValue().byteSize()>address) ||
+                (after!=null && after.getKey()<end))
+            throw new IllegalArgumentException("Overlapping guest scalar regions");
+        writableScalars.put(address,segment);
+        return () -> { synchronized(DataHeap.this) { writableScalars.remove(address,segment); } };
+    }
+
+    synchronized MemorySegment scalarTail(long address) {
+        checkOpen();
+        var entry=writableScalars.floorEntry(address);
+        if(entry==null || Long.compareUnsigned(address-entry.getKey(),entry.getValue().byteSize())>=0)
+            return null;
+        return entry.getValue().asSlice(address-entry.getKey());
     }
 
     synchronized long readStatic(long address,int mode) {
@@ -389,6 +414,7 @@ public final class DataHeap implements AutoCloseable {
         if (scopes != 0) throw new IllegalStateException("Close active data-heap scopes first");
         tasks.clear();
         readOnly.clear();
+        writableScalars.clear();
         for (Block block : blocks.values()) block.arena.close();
         for (Heap heap : heaps.values()) heap.arena.close();
         blocks.clear();

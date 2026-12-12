@@ -721,7 +721,7 @@ def run(binary,boot,jdk,air,out):
             or not re.search(rb"Kernel type graph: [1-9]\d+ real layouts; [1-9]\d+ native/JVM CTask, CDC and CDoc members matched\.",loaded.stderr)):
         raise ValueError(f"Native kernel type bind did not verify: {loaded.stdout!r} {loaded.stderr[-2000:]!r}")
     print("Original JVM member lookup matches native CTask, CDC and CDoc layouts.")
-    literal="RED+TRUE+JOBf_ADD_TO_QUE;"
+    literal="RED+TRUE+JOBf_ADD_TO_QUE+DCF_NO_TRANSPARENTS;"
     (native/"KernelLiteral.HC").write_text(f'"literal %d\\n",ExePutS2("{literal}");\nExitAiwnios(0);\n')
     native_literal=subprocess.run([binary,'-F','-dc','KernelLiteral.HC'],cwd=native,env=env,
         stdin=subprocess.DEVNULL,capture_output=True,check=True,timeout=30)

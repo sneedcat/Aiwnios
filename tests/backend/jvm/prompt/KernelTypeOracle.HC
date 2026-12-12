@@ -23,16 +23,22 @@ U0 JVMTypeOracle(U8 *name)
 }
 U0 JVMConstOracle(CHashDefineStr *d)
 {
-  U8 *p=d->data;
+  U8 *p=d->data,value[35];
   I64 n=0,c;
   if (!p || d->cnt!=-1) return;
-  if (*p=='-' || *p=='+') p++;
+  while (*p==' ' || *p=='\t') p++;
+  if (*p=='-' || *p=='+') value[n++]=*p++;
   if (!('0'<=*p<='9' || *p=='(')) return;
-  while (c=*p++) {
-    if (++n>32 || !('0'<=c<='9' || 'A'<=c<='F' || 'a'<=c<='f' ||
+  while ((c=*p) && c!=' ' && c!='\t') {
+    if (n>=33 || !('0'<=c<='9' || 'A'<=c<='F' || 'a'<=c<='f' ||
                       c=='x' || c=='X' || c=='(' || c==')')) return;
+    value[n++]=c;
+    p++;
   }
-  "literal %s %s\n",d->str,d->data;
+  while (*p==' ' || *p=='\t') p++;
+  if (*p) return;
+  value[n]=0;
+  "literal %s %s\n",d->str,value;
 }
 U0 JVMAllTypes()
 {

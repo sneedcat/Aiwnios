@@ -25,6 +25,11 @@ public final class DataHeap implements AutoCloseable {
     private final boolean shared;
     private final Map<Long, Heap> heaps = new HashMap<>();
     private final NavigableMap<Long, Block> blocks = new TreeMap<>(Long::compareUnsigned);
+    // Field-heavy loops repeatedly visit the same few live payloads.
+    // Avoid a tree walk per element without weakening the exact extent
+    // check. Cached entries share the allocator lock and lifetime.
+    private final MemorySegment[] recent = new MemorySegment[8];
+    private int nextRecent;
     private final NavigableMap<Long, StaticRead> readOnly = new TreeMap<>(Long::compareUnsigned);
     private final NavigableMap<Long, MemorySegment> writableScalars = new TreeMap<>(Long::compareUnsigned);
     private final Map<Long, TaskBinding> tasks = new HashMap<>();
@@ -51,7 +56,7 @@ public final class DataHeap implements AutoCloseable {
         }
     }
 
-    private record Block(Arena arena, MemorySegment payload, Heap heap, long total) {}
+    private record Block(Arena arena, MemorySegment payload, Heap heap, long total, boolean frame) {}
 
     /** Bound live allocation memory, including alignment and heap handles. */
     public DataHeap(long maxBytes) {
@@ -120,6 +125,7 @@ public final class DataHeap implements AutoCloseable {
             if (tasks.containsKey(entry.getKey()))
                 throw new IllegalStateException("Data heap still owns a registered task allocation");
         }
+        java.util.Arrays.fill(recent, null);
         it = blocks.entrySet().iterator();
         while (it.hasNext()) {
             Block block = it.next().getValue();
@@ -151,13 +157,30 @@ public final class DataHeap implements AutoCloseable {
     // Checked remaining extent for an interior pointer. No allocator prefix
     // or unused capacity from a size class is part of the readable payload.
     synchronized MemorySegment allocationTail(long pointer) {
+        var payload=containing(pointer);
+        if(payload==null) return null;
+        long offset=pointer-payload.address();
+        return offset==0 ? payload : payload.asSlice(offset);
+    }
+
+    /** Validate a borrow without allocating a temporary slice per operand. */
+    synchronized boolean containsRange(long pointer,long bytes) {
+        var payload=containing(pointer);
+        return payload!=null && bytes>=0 && bytes<=payload.byteSize()-(pointer-payload.address());
+    }
+
+    private MemorySegment containing(long pointer) {
         checkOpen();
+        for (MemorySegment hit : recent)
+            if (hit!=null && Long.compareUnsigned(pointer-hit.address(),hit.byteSize())<0)
+                return hit.isAccessibleBy(Thread.currentThread()) ? hit : null;
         var entry = blocks.floorEntry(pointer);
         if (entry == null) return null;
         MemorySegment payload = entry.getValue().payload;
         long offset = pointer - entry.getKey();
-        if (Long.compareUnsigned(offset, payload.byteSize()) >= 0) return null;
-        return payload.asSlice(offset);
+        if (Long.compareUnsigned(offset, payload.byteSize()) >= 0 || !payload.isAccessibleBy(Thread.currentThread())) return null;
+        recent[nextRecent++ & (recent.length-1)] = payload;
+        return payload;
     }
 
     /** A scoped projection of original HCRT globals. Only the embedding can
@@ -242,6 +265,7 @@ public final class DataHeap implements AutoCloseable {
         Heap heap = heaps.get(heapHandle);
         if (heap == null) throw new IllegalArgumentException("Unregistered Aiwnios task data heap");
         MemorySegment guest = allocation(task);
+        if (lookup(task).frame) throw new IllegalArgumentException("A local frame cannot become a guest task");
         if (guest.byteSize() < TASK_PREFIX)
             throw new IllegalArgumentException("Aiwnios task has no data_heap field");
         TaskBinding binding = new TaskBinding(this, task, heap, guest);
@@ -333,7 +357,7 @@ public final class DataHeap implements AutoCloseable {
         return binding.heap;
     }
 
-    private synchronized long allocate(long bytes, long selector) {
+    private synchronized long allocate(long bytes, long selector, boolean frame) {
         checkOpen();
         Heap heap = selectHeap(selector);
         if (bytes < 0) throw new IllegalArgumentException("Negative Aiwnios allocation size");
@@ -343,7 +367,10 @@ public final class DataHeap implements AutoCloseable {
         long reserved = total + ALIGNED_HEADER - HEADER;
         if (reserved > limit - committed) return 0;
 
-        Arena arena = arena();
+        // Live frame addresses cannot escape their invoking thread. Closing
+        // a shared arena here would force a VM-wide handshake at every
+        // method return. Ordinary guest allocations remain shareable.
+        Arena arena = frame ? Arena.ofConfined() : arena();
         long ptr = 0;
         try {
             // FFM freshly initializes the storage to zero. CAlloc requires
@@ -354,7 +381,7 @@ public final class DataHeap implements AutoCloseable {
             header.set(ValueLayout.JAVA_LONG, HEAP, heap.control.address());
             header.set(ValueLayout.JAVA_LONG, SIZE, total);
             ptr = raw.address() + ALIGNED_HEADER;
-            blocks.put(ptr, new Block(arena, raw.asSlice(ALIGNED_HEADER, bytes), heap, total));
+            blocks.put(ptr, new Block(arena, raw.asSlice(ALIGNED_HEADER, bytes), heap, total, frame));
             heap.account(total);
             committed += reserved;
             return ptr;
@@ -368,7 +395,16 @@ public final class DataHeap implements AutoCloseable {
     public static long malloc(long bytes, long heapOrTask) {
         if (bytes == 0) return 0;
         Scope scope = active();
-        return scope.owner.allocate(bytes, heapOrTask == 0 ? scope.defaultHeap : heapOrTask);
+        return scope.owner.allocate(bytes, heapOrTask == 0 ? scope.defaultHeap : heapOrTask, false);
+    }
+
+    static long enterFrame(int bytes) {
+        Scope scope = active();
+        return scope.owner.allocate(bytes, scope.defaultHeap, true);
+    }
+
+    static void leaveFrame(long address) {
+        active().owner.release(address, true);
     }
 
     public static long calloc(long bytes, long heapOrTask) {
@@ -392,13 +428,16 @@ public final class DataHeap implements AutoCloseable {
 
     /** Native Free returns no value; zero is the ignored JVM long carrier. */
     public static long free(long ptr) {
-        if (ptr != 0) active().owner.release(ptr);
+        if (ptr != 0) active().owner.release(ptr, false);
         return 0;
     }
 
-    private synchronized void release(long ptr) {
+    private synchronized void release(long ptr, boolean frame) {
         checkOpen();
         Block block = lookup(ptr);
+        if (block.frame != frame)
+            throw new IllegalArgumentException("Guest allocation and frame lifetimes cannot be exchanged");
+        for(int i=0;i<recent.length;i++) if(recent[i]==block.payload) recent[i]=null;
         block.arena.close();
         tasks.remove(ptr);
         blocks.remove(ptr);
@@ -412,6 +451,7 @@ public final class DataHeap implements AutoCloseable {
         if (Thread.currentThread() != owner)
             throw new IllegalStateException("Only the data-heap owner may close it");
         if (scopes != 0) throw new IllegalStateException("Close active data-heap scopes first");
+        java.util.Arrays.fill(recent, null);
         tasks.clear();
         readOnly.clear();
         writableScalars.clear();

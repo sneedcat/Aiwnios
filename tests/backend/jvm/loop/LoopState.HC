@@ -104,6 +104,11 @@ U0 LoopBind(CCmpCtrl *cc) {
 #ifdef JVM_SOURCE_FILES
   CmpAddKw(h,"include",KW_INCLUDE);
   CmpAddKw(h,"define",KW_DEFINE);
+  CmpAddKw(h,"switch",KW_SWITCH);
+  CmpAddKw(h,"case",KW_CASE);
+  CmpAddKw(h,"default",KW_DFT);
+  CmpAddKw(h,"start",KW_START);
+  CmpAddKw(h,"end",KW_END);
 #endif
   CmpAddKw(h,"sizeof",KW_SIZEOF);
   CmpAddKw(h,"offset",KW_OFFSET);
@@ -278,12 +283,28 @@ I64 LoopOpcode(I64 n) {
   case 31: return IC_TO_BOOL;
   case 32: return IC_COMMA;
   case 33: return IC_VARGS;
+  case 34: return IC_SWITCH;
+  case 35: return IC_NOBOUND_SWITCH;
+  case 36: return IC_SUB_CALL;
+  case 37: return IC_SUB_RET;
   }
   return -1;
 }
 I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
   CIRNode *node=cc->ir->node[cc->ir->order[i]],*arg;
   I64 ordinal,arity;
+#ifdef JVM_SOURCE_FILES
+  if (key==20 || key==21 || key>=50) {
+    if(node->type!=IC_SWITCH && node->type!=IC_NOBOUND_SWITCH) return 0;
+    CCodeMisc *jump=node->ic_data;
+    if(!jump || !(jump->flags&CMF_SWITCH_RANGES) || !jump->jmp_table) return -1;
+    I64 *ranges=jump->jmp_table;
+    if(key==20) return *ranges;
+    if(key==21) return jump->dft;
+    if(key-50>=3*(*ranges)) return 0;
+    return ranges[1+key-50];
+  }
+#endif
   if(31<=key<49) {
     // Includes synthetic RET operands and all call slots, even where the
     // producer has not yet populated cached arg1/arg2 links.

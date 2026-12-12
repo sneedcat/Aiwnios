@@ -167,8 +167,7 @@ final class KernelExports {
     }
 
     private static long record(long size, long address) {
-        var tail = DataHeap.currentOwner().allocationTail(address);
-        if (tail == null || tail.byteSize() < size)
+        if (!DataHeap.currentOwner().containsRange(address,size))
             throw new IndexOutOfBoundsException("HCRT record outside owned guest storage");
         return address;
     }

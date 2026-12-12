@@ -122,6 +122,17 @@ final class KernelTypes {
         return new Graph(types,literals,Map.copyOf(callbacks));
     }
 
+    static long integerLiteral(String name) {
+        String literal=Image.GRAPH.literals().get(name);
+        if(literal==null || literal.startsWith("("))
+            throw new IllegalArgumentException("Expected a HolyC integer define: "+name);
+        boolean negative=literal.startsWith("-");
+        String digits=(negative||literal.startsWith("+"))?literal.substring(1):literal;
+        long value=digits.regionMatches(true,0,"0x",0,2)?
+            Long.parseUnsignedLong(digits.substring(2),16):Long.parseUnsignedLong(digits);
+        return negative?-value:value;
+    }
+
     private static long n(String text) { return Long.parseLong(text); }
     private static MethodHandle method(Class<?> guest,String name,Class<?> result,int arity) throws ReflectiveOperationException {
         var args=new Class<?>[arity];

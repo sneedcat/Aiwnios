@@ -166,7 +166,16 @@ public final class PromptHost {
         }
 
         @Override public long codeToken(int slot) {
-            return slot<definitions.size()?definitions.get(slot).token():0;
+            if(slot>=definitions.size()) return 0;
+            var fn=definitions.get(slot);
+            if(fn.token()!=0 || session.variadicTargets.containsKey(fn.prototype().name())) return fn.token();
+            // An addressable HCRT function is an ordinary typed guest
+            // capability, with the same lifetime as live definitions.
+            long token=publishCode(session,fn.prototype(),fn.handle());
+            var bound=new Definition(fn.prototype(),fn.handle(),fn.returnType(),fn.parameters(),fn.defaults(),token);
+            session.platformFunctions.put(fn.prototype().name(),bound);
+            definitions.set(slot,bound);
+            return token;
         }
 
         @Override public int indirectSlot(List<AirWordClass.Type> arguments, AirWordClass.Type result) throws Throwable {
@@ -280,6 +289,19 @@ public final class PromptHost {
         } catch(UnsupportedOperationException rejected) {
             throw new SourceFailure(rejected.getMessage());
         }
+    }
+
+    private static long publishCode(Session s,AirWordClass.Function prototype,MethodHandle handle) {
+        var id=NEXT.getAndIncrement();
+        String symbol="$PromptFunction"+id;
+        var carrier=new StringBuilder();
+        for(var arg:prototype.arguments()) carrier.append(arg==AirWordClass.Type.F64?'D':'J');
+        carrier.append(':').append(prototype.result()==AirWordClass.Type.F64?'D':'J');
+        var publication=s.program.publish(new ProgramLinker.Definition("prompt.function."+id,
+            Map.of(symbol,new ProgramLinker.Code(handle,carrier.toString())),Map.of()));
+        long token=publication.exportToken(symbol);
+        s.code.add(publication);
+        return token;
     }
 
     /** A managed descriptor and an exact typed method constitute a binding.
@@ -460,7 +482,7 @@ public final class PromptHost {
             registerExport(s,KernelExports.target(name,lookup.findStatic(graphics,pair.getValue(),
                 KernelExports.signature(name).descriptor())));
         }
-        for(var name:List.of("Snd","SndRst","Beep","SndTaskEndCB","MusicSettingsRst","Play","Refresh")) {
+        for(var name:List.of("Snd","SndRst","Beep","SndTaskEndCB","MusicSettingsRst","Play","Refresh","AutoComplete","WinBorder","WinMax","MenuPush","MenuPop")) {
             var fn=KernelExports.signature(name);
             MethodHandle handle;
             if(name.equals("Play")) {
@@ -471,15 +493,37 @@ public final class PromptHost {
             } else handle=lookup.findStatic(settings,name,fn.descriptor());
             registerExport(s,KernelExports.target(name,handle));
         }
+        for(var pair:Map.of("Exit","settingsExit","Kill","settingsKill","PutExcept","settingsPutExcept").entrySet()) {
+            var fn=KernelExports.signature(pair.getKey());
+            registerExport(s,KernelExports.target(fn.name(),lookup.findStatic(graphics,pair.getValue(),fn.descriptor())));
+        }
+        var input=Class.forName("HcrtGameInput",false,s.guest.getClassLoader());
+        var scan=KernelExports.signature("ScanKey");
+        registerExport(s,KernelExports.target(scan.name(),lookup.findStatic(input,scan.name(),scan.descriptor())));
+        var localLookup=MethodHandles.lookup();
+        var queDel=KernelExports.signature("QueDel");
+        var checkedQueue=localLookup.findStatic(PromptHost.class,"queueDelete",
+            queDel.descriptor().insertParameterTypes(0,Session.class)).bindTo(s);
+        registerExport(s,KernelExports.target(queDel.name(),checkedQueue));
+        var print=KernelExports.signature("Print",true);
+        var text=localLookup.findStatic(PromptHost.class,"print",
+            print.descriptor().appendParameterTypes(long[].class).insertParameterTypes(0,Session.class)).bindTo(s);
+        registerVariadic(s,print,MethodHandles.filterReturnValue(text,MethodHandles.constant(long.class,0L)));
+        var chars=KernelExports.signature("PutChars");
+        var packed=localLookup.findStatic(PromptHost.class,"putChars",
+            chars.descriptor().insertParameterTypes(0,Session.class)).bindTo(s);
+        registerExport(s,KernelExports.target(chars.name(),packed));
         var grPrint=KernelExports.signature("GrPrint",true);
         var put=lookup.findStatic(graphics,"grPrintText",
             MethodType.methodType(long.class,long.class,long.class,long.class,byte[].class));
-        var adapter=MethodHandles.lookup().findStatic(PromptHost.class,"grPrint",
+        var adapter=localLookup.findStatic(PromptHost.class,"grPrint",
             grPrint.descriptor().appendParameterTypes(long[].class)
                 .insertParameterTypes(0,Session.class,MethodHandle.class));
-        adapter=MethodHandles.insertArguments(adapter,0,s,put);
-        registerExport(s,new KernelExports.Target(grPrint,adapter.asCollector(long[].class,0)));
-        s.variadicTargets.put(grPrint.name(),adapter);
+        registerVariadic(s,grPrint,MethodHandles.insertArguments(adapter,0,s,put));
+        var regWrite=KernelExports.signature("RegWrite",true);
+        var rewrite=localLookup.findStatic(PromptHost.class,"registryWrite",
+            regWrite.descriptor().appendParameterTypes(long[].class).insertParameterTypes(0,Session.class)).bindTo(s);
+        registerVariadic(s,regWrite,rewrite);
         var globals=(Map<?,?>)lookup.findStatic(graphics,"promptGlobals",MethodType.methodType(Map.class)).invokeExact();
         for(var item:Map.of("winmgr","CWinMgrGlbls","cnts","CCntsGlbls","music","CMusicGlbls").entrySet()) {
             Long address=(Long)globals.get(item.getKey());
@@ -513,7 +557,6 @@ public final class PromptHost {
         var clear=lookup.findStatic(doc,"DocClear",MethodType.methodType(void.class,long.class,long.class));
         registerPlatform(s,"DocClear",MethodHandles.filterReturnValue(clear,MethodHandles.constant(long.class,0L)),
             new Parameter(voidType,null,0),word,List.of(document,boolType),settingsCarriers,settingsDefaults);
-        var input=Class.forName("HcrtGameInput",false,s.guest.getClassLoader());
         var getChar=lookup.findStatic(input,"GetChar",MethodType.methodType(long.class,long.class,long.class,long.class));
         registerPlatform(s,"GetChar",getChar,integer,word,List.of(new Parameter(i64,null,1),boolType,boolType),
                          List.of(word,word,word),Map.of(0,0L,1,1L,2,0L));
@@ -545,58 +588,106 @@ public final class PromptHost {
         }
     }
 
+    private static void registerVariadic(Session s,KernelExports.Prototype fn,MethodHandle adapter)
+            throws ReflectiveOperationException {
+        registerExport(s,new KernelExports.Target(fn,adapter.asCollector(long[].class,0)));
+        s.variadicTargets.put(fn.name(),adapter);
+    }
+
+    private static void queueDelete(Session s,long head,long unlink) {
+        var nodes=new java.util.LinkedHashSet<Long>();
+        long link=LiveDataMemory.load(head,8);
+        while(link!=head) {
+            if(nodes.size()>=65536 || !s.ownedBlocks.contains(link) || !nodes.add(link))
+                throw new SourceFailure("QueDel needs an owned, closed queue");
+            if(s.heap.allocation(link).byteSize()<16)
+                throw new SourceFailure("QueDel needs complete queue nodes");
+            link=LiveDataMemory.load(link,8);
+        }
+        if(unlink!=0) LiveDataMemory.QueInit(head);
+        for(long address:nodes) freeAllocation(s,address);
+    }
+
+    private static void print(Session s,long format,long[] args) throws Throwable {
+        output(s,new String(formatScalarFields(s,"Print",format,args),StandardCharsets.ISO_8859_1));
+    }
+
+    private static void putChars(Session s,long chars) throws Throwable {
+        var text=new StringBuilder(8);
+        for(;chars!=0;chars>>>=8)
+            if((chars&255)!=0) text.append((char)(chars&255));
+        output(s,text.toString());
+    }
+
+    private static long registryWrite(Session s,long path,long format,long[] args) {
+        try {
+            return s.registry.write(text(s,path),formatScalarFields(s,"RegWrite",format,args))?1:0;
+        } catch(IllegalArgumentException rejected) {
+            if(rejected instanceof SourceFailure failure) throw failure;
+            throw new SourceFailure("RegWrite: "+rejected.getMessage());
+        }
+    }
+
     /** Bridge common HolyC scalar printf fields to the guest glyph renderer. */
     private static long grPrint(Session s,MethodHandle draw,long dc,long x,long y,long format,long[] args)
             throws Throwable {
         try {
-            var bytes=cString(s,format);
-            if(bytes.length>4096) throw new SourceFailure("GrPrint format is too long");
-            var spec=new String(bytes,0,bytes.length-1,StandardCharsets.ISO_8859_1);
-            var text=new StringBuilder();
-            int arg=0;
-            for(int i=0;i<spec.length();i++) {
-                char c=spec.charAt(i);
-                if(c!='%') {text.append(c); continue;}
-                int first=i++;
-                if(i==spec.length()) throw new SourceFailure("Incomplete GrPrint format");
-                if(spec.charAt(i)=='%') {text.append('%'); continue;}
-                if(spec.charAt(i)=='-') i++;
-                if(i<spec.length() && spec.charAt(i)=='0') i++;
-                long width=0,precision=0;
-                while(i<spec.length() && spec.charAt(i)>='0' && spec.charAt(i)<='9') {
-                    width=width*10+spec.charAt(i++)-'0';
-                    if(width>256) throw new SourceFailure("GrPrint field is too wide");
-                }
-                if(i<spec.length() && spec.charAt(i)=='.') {
-                    i++;
-                    while(i<spec.length() && spec.charAt(i)>='0' && spec.charAt(i)<='9') {
-                        precision=precision*10+spec.charAt(i++)-'0';
-                        if(precision>18) throw new SourceFailure("GrPrint precision is too large");
-                    }
-                }
-                if(i>=spec.length() || arg>=args.length)
-                    throw new SourceFailure("Missing GrPrint argument or conversion");
-                long bits=args[arg++];
-                Object value=switch(spec.charAt(i)) {
-                    case 'd','x','X','o' -> (Long)bits;
-                    case 'f','e','E','g','G' -> (Double)Double.longBitsToDouble(bits);
-                    case 'c' -> (Character)(char)(bits&255);
-                    case 's' -> {
-                        if(bits==0) yield "";
-                        var str=cString(s,bits);
-                        if(str.length>4096) throw new SourceFailure("GrPrint string is too long");
-                        yield new String(str,0,str.length-1,StandardCharsets.ISO_8859_1);
-                    }
-                    default -> throw new SourceFailure("Unsupported GrPrint format: %"+spec.charAt(i));
-                };
-                text.append(String.format(Locale.ROOT,spec.substring(first,i+1),value));
-                if(text.length()>8192) throw new SourceFailure("GrPrint output is too long");
-            }
-            return (long)draw.invokeExact(dc,x,y,text.toString().getBytes(StandardCharsets.ISO_8859_1));
+            return (long)draw.invokeExact(dc,x,y,formatScalarFields(s,"GrPrint",format,args));
         } catch(IllegalArgumentException rejected) {
             if(rejected instanceof SourceFailure failure) throw failure;
             throw new SourceFailure("GrPrint: "+rejected.getMessage());
         }
+    }
+
+    private static byte[] formatScalarFields(Session s,String name,long format,long[] args) {
+        var bytes=cString(s,format);
+        if(bytes.length>4096) throw new SourceFailure(name + " format is too long");
+        var spec=new String(bytes,0,bytes.length-1,StandardCharsets.ISO_8859_1);
+        var text=new StringBuilder();
+        int arg=0;
+        for(int i=0;i<spec.length();i++) {
+            char c=spec.charAt(i);
+            if(c!='%') {text.append(c); continue;}
+            int first=i++;
+            if(i==spec.length()) throw new SourceFailure("Incomplete " + name + " format");
+            if(spec.charAt(i)=='%') {text.append('%'); continue;}
+            if(spec.charAt(i)=='-') i++;
+            if(i<spec.length() && spec.charAt(i)=='0') i++;
+            long width=0,precision=0;
+            while(i<spec.length() && spec.charAt(i)>='0' && spec.charAt(i)<='9') {
+                width=width*10+spec.charAt(i++)-'0';
+                if(width>256) throw new SourceFailure(name + " field is too wide");
+            }
+            if(i<spec.length() && spec.charAt(i)=='.') {
+                i++;
+                while(i<spec.length() && spec.charAt(i)>='0' && spec.charAt(i)<='9') {
+                    precision=precision*10+spec.charAt(i++)-'0';
+                    if(precision>18) throw new SourceFailure(name + " precision is too large");
+                }
+            }
+            if(i>=spec.length() || arg>=args.length)
+                throw new SourceFailure("Missing " + name + " argument or conversion");
+            long bits=args[arg++];
+            Object value=switch(spec.charAt(i)) {
+                case 'd','x','X','o' -> (Long)bits;
+                case 'f','e','E','g','G' -> (Double)Double.longBitsToDouble(bits);
+                case 'c' -> (Character)(char)(bits&255);
+                case 's' -> {
+                    if(bits==0) yield "";
+                    var str=cString(s,bits);
+                    if(str.length>4096) throw new SourceFailure(name + " string is too long");
+                    yield new String(str,0,str.length-1,StandardCharsets.ISO_8859_1);
+                }
+                default -> throw new SourceFailure("Unsupported " + name + " format: %"+spec.charAt(i));
+            };
+            try {
+                text.append(String.format(Locale.ROOT,spec.substring(first,i+1),value));
+            } catch(java.util.IllegalFormatException invalid) {
+                throw new SourceFailure(name+": "+invalid.getMessage());
+            }
+            if(text.length()>8192) throw new SourceFailure(name + " output is too long");
+        }
+        return text.toString().getBytes(StandardCharsets.ISO_8859_1);
     }
 
     private static void rejectScore(IllegalArgumentException invalid) {
@@ -859,7 +950,8 @@ public final class PromptHost {
     }
 
     public static long compare(long a,long b) {
-        Session s=current();
+        Session s=ACTIVE.get();
+        if(s==null) return LoopHost.compare(a,b);
         return java.util.Arrays.compareUnsigned(cString(s,a),cString(s,b));
     }
 
@@ -1205,15 +1297,7 @@ public final class PromptHost {
         }
         // A KCAL slot is never the function's value. Give source code only
         // a real linker capability for this published, typed private method.
-        var id=NEXT.getAndIncrement();
-        String symbol="$PromptFunction"+id;
-        var carrier=new StringBuilder();
-        for(var arg:prototype.arguments()) carrier.append(arg==AirWordClass.Type.F64?'D':'J');
-        carrier.append(':').append(result==AirWordClass.Type.F64?'D':'J');
-        var publication=s.program.publish(new ProgramLinker.Definition("prompt.function."+id,
-            Map.of(symbol,new ProgramLinker.Code(handle,carrier.toString())),Map.of()));
-        long token=publication.exportToken(symbol);
-        s.code.add(publication);
+        long token=publishCode(s,prototype,handle);
         s.records.putAll(newRecords);
         s.definitions.put(name,new Definition(prototype,handle,new Parameter(returnRaw,null,0),
                           List.copyOf(parameters),Map.of(),token));
@@ -1272,10 +1356,10 @@ public final class PromptHost {
      * UserTaskCont entry only. Nothing here parses, executes or reads commands. */
     public static long tryIteration(long cc) throws Throwable {
         Session s=current();
-        long label=(long)method(s.guest,"PromptTitle",long.class,0).invokeExact();
+        long label=(long)s.answer.invokeExact(12L);
         var title=s.heap.allocationTail(label);
         byte[] saved=cString(s,label);
-        long titleSource=(long)method(s.guest,"PromptTitleSource",long.class,0).invokeExact();
+        long titleSource=(long)s.answer.invokeExact(13L);
         try {
             return (long)method(s.guest,"PromptTryBody",long.class,1).invokeExact(cc);
         } catch(SourceFailure | LoopHost.TokenBudget rejected) {

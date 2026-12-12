@@ -306,24 +306,30 @@ See [live compiler examples and limitations](docs/HOLYC_JVM_LIVE_COMPILER.md).
 ### Run an original game
 
 Launch the image from the Aiwnios checkout root so the read-only guest `T:`
-drive includes the stock game sources. In the HolyC shell, enter:
+drive includes the stock game sources. In the HolyC shell, enter one of:
 
 ```text
 #include "T:/Demo/Games/Collision.HC";
+#include "T:/Demo/Games/Talons.HC";
 ```
 
-`Collision` compiles the original HolyC source inside the JVM. Press Escape
-to exit to the shell. The GUI regression checks two changing circle frames,
-then sends Escape and verifies that the same shell evaluates another command:
+Both games compile their original HolyC source inside the JVM. Allow
+`Talons` time to generate its terrain, then use the arrow keys to steer.
+Escape returns to the shell. The GUI regressions check changing frames,
+send real keys and verify that the same prompt can still evaluate a command:
 
 ```sh
 mkdir -p build/jvm-oracle
 javac -cp build/AiwniosGraphics.jar -d build/jvm-oracle tests/backend/jvm/GraphicsShellWindowOracle.java
 xvfb-run -a java --illegal-native-access=deny -Xverify:all \
     -cp build/jvm-oracle:build/AiwniosGraphics.jar GraphicsShellWindowOracle --collision
+xvfb-run -a java --illegal-native-access=deny -Xverify:all \
+    -cp build/jvm-oracle:build/AiwniosGraphics.jar GraphicsShellWindowOracle --talons
 ```
 
-This checks Collision; it does not imply full native game compatibility.
+The Talons check also verifies that pressing Right changes `roll`. Both
+checks exercise short sessions, not full playthroughs. Registry changes
+are session-local; they do not overwrite host files.
 
 ## Internals & Documentation
 

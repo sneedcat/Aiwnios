@@ -149,7 +149,7 @@ public final class HcrtDynamicSpawn {
 
     private long spawnTask(long target,MethodHandle entry,long argument,long name,long requestedCpu,
                            long parent,long stackSize,long flags,boolean application) throws Throwable {
-        if (requestedCpu != -1 || flags != addToQueue || stackSize < 0 ||
+        if (requestedCpu < -1 || requestedCpu >= GuestScheduler.cpuCount() || flags != addToQueue || stackSize < 0 ||
             stackSize > 1L << 18)
             throw new IllegalArgumentException("JVM Spawn needs a current-CPU, runnable task and a bounded stack");
         long caller = TaskContext.load(0, FS);

@@ -46,6 +46,18 @@ public final class GuestEnvironment implements AutoCloseable {
             return false;
         }
 
+        synchronized boolean write(String path,byte[] source) {
+            String name=key(path);
+            if(source.length>MAX_PAYLOAD)
+                throw new IllegalArgumentException("HolyC registry value exceeds source budget");
+            boolean existed=entries.keySet().stream().anyMatch(k->k.equals(name)||k.startsWith(name+"/"));
+            if(!existed && entries.size()>=CAPACITY)
+                throw new IllegalArgumentException("HolyC registry cache capacity exceeded");
+            entries.keySet().removeIf(k->k.startsWith(name+"/"));
+            entries.put(name,source.clone());
+            return true;
+        }
+
         synchronized byte[] source(String path) {
             String name=key(path);
             var buffer=new java.io.ByteArrayOutputStream();

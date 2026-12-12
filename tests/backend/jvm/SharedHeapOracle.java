@@ -17,6 +17,49 @@ public final class SharedHeapOracle {
         } catch (IllegalStateException expected) {}
     }
 
+    private static void localFrames(DataHeap heap,long handle) throws Exception {
+        try (var scope = heap.enter(handle)) {
+            long outer=DataHeap.enterFrame(64);
+            try {
+                var cell=heap.allocation(outer);
+                cell.set(ValueLayout.JAVA_LONG,0,51);
+                if(!heap.containsRange(outer+56,8) || heap.containsRange(outer+57,8))
+                    throw new AssertionError("Wrong frame extent");
+                try {
+                    DataHeap.free(outer);
+                    throw new AssertionError("Guest Free accepted a local frame");
+                } catch(IllegalArgumentException expected) {}
+                try {
+                    heap.bindTask(outer,handle);
+                    throw new AssertionError("Guest task bound to local frame");
+                } catch(IllegalArgumentException expected) {}
+                long inner=DataHeap.enterFrame(24);
+                var view=heap.allocationTail(inner+8);
+                try {
+                    try {
+                        throw new ArithmeticException();
+                    } finally {
+                        DataHeap.leaveFrame(inner);
+                    }
+                } catch(ArithmeticException expected) {}
+                if(view.scope().isAlive() || heap.containsRange(inner,1))
+                    throw new AssertionError("Frame survived an exceptional return");
+                AtomicReference<Throwable> error=new AtomicReference<>();
+                Thread.ofVirtual().start(()->{
+                    try(var peer=heap.enter(handle)) {
+                        if(heap.containsRange(outer,8) || heap.allocationTail(outer)!=null)
+                            throw new AssertionError("Peer borrowed a private frame");
+                    } catch(Throwable t) { error.set(t); }
+                }).join();
+                if(error.get()!=null) throw new AssertionError(error.get());
+                same(cell.get(ValueLayout.JAVA_LONG,0),51);
+            } finally { DataHeap.leaveFrame(outer); }
+            if(heap.containsRange(outer,1))
+                throw new AssertionError("Released frame remained cached");
+            same(heap.control(handle).get(ValueLayout.JAVA_LONG,32),0);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         try (var confined = new DataHeap(8192)) {
             long handle = confined.registerHeap();
@@ -31,6 +74,7 @@ public final class SharedHeapOracle {
         try (var shared = DataHeap.shared(1 << 20)) {
             long parent = shared.registerHeap();
             long child = shared.registerHeap();
+            localFrames(shared, parent);
             long task, payload;
             try (var scope = shared.enter(parent)) {
                 task = DataHeap.calloc(64, 0);
@@ -99,10 +143,12 @@ public final class SharedHeapOracle {
                     try (var scope = owner.enterTask(task)) {
                         childAllocation = DataHeap.calloc(4096, 0);
                         same(DataHeap.msize(childAllocation), 4096);
+                        same(owner.allocationTail(childAllocation+1).byteSize(),4095);
                         rejected(() -> owner.retireHeap(child));
                     }
                 }
                 owner.retireHeap(child);
+                if(owner.containsRange(childAllocation,1)) throw new AssertionError("Retired cache entry");
                 if (control.scope().isAlive()) throw new AssertionError("Retired heap control remains alive");
                 same(DataHeap.msize(task), 72);
                 try {

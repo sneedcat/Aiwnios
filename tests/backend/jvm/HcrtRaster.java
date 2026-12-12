@@ -55,7 +55,7 @@ public final class HcrtRaster {
             for(int i=0;i<3;i++) {
                 if(NativeMemory.frameBytesRemaining(source[i])<8) continue;
                 if(cells==0) {
-                    cells=DataHeap.calloc(24,0);
+                    cells=DataHeap.enterFrame(24);
                     if(cells==0) throw new OutOfMemoryError("HolyC coordinate borrow");
                 }
                 addresses[i]=cells+8L*i;
@@ -64,11 +64,14 @@ public final class HcrtRaster {
             }
             NativeCalls.invokeManaged(target,new long[]{dc,addresses[0],addresses[1],addresses[2]},"JJJJ:J");
             for(int i=0;i<3;i++) {
-                long after=bounded(read(addresses[i]));
+                // Near-plane perspective can turn a valid world coordinate
+                // into a far off-screen point. Keep spare bits for the
+                // 32:32 delta and let the guest rasterizer clip the result.
+                long after=bounded(read(addresses[i]),i<2 ? 1L<<24 : 1L<<20);
                 if(addresses[i]!=source[i]) write(source[i],after);
             }
         } finally {
-            if(cells!=0) DataHeap.free(cells);
+            if(cells!=0) DataHeap.leaveFrame(cells);
         }
     }
 
@@ -83,7 +86,7 @@ public final class HcrtRaster {
                     continue;
                 }
                 if(copy==0) {
-                    copy=DataHeap.calloc(bytes*3L,0);
+                    copy=DataHeap.enterFrame(bytes*3);
                     if(copy==0) throw new OutOfMemoryError("HolyC lighting borrow");
                 }
                 points[i]=copy+bytes*i;
@@ -95,7 +98,7 @@ public final class HcrtRaster {
             for(int i=0;i<3;i++)
                 if(source[i]!=points[i])
                     NativeMemory.writeFrame(source[i],range(points[i],bytes).toArray(ValueLayout.JAVA_BYTE),bytes);
-        } finally { if(copy!=0) DataHeap.free(copy); }
+        } finally { if(copy!=0) DataHeap.leaveFrame(copy); }
     }
 
     private static long point(long address) {
@@ -136,7 +139,11 @@ public final class HcrtRaster {
     static long bounded(long value) {
         // Original raster steps use 32:32 fixed point and signed pixel
         // counts. Reject values that can overflow that representation.
-        if(value<-(1L<<20) || value>(1L<<20))
+        return bounded(value,1L<<20);
+    }
+
+    private static long bounded(long value,long limit) {
+        if(value < -limit || value > limit)
             throw new IllegalArgumentException("HolyC raster coordinates exceed supported extent");
         return value;
     }

@@ -73,9 +73,10 @@ extern U0 AOTStoreCodeBuf(CCmpCtrl *cc,U8 *src,I64 bytes);
 
 METHODS=('LexStmt2Bin','ExeCmdLine','CmdLinePmt','PromptStart','PromptStop','PromptAnswer',
          'UserTaskCont','PromptTryBody','PromptCatch','PromptConfigure','PromptCompilerExcept',
-         'PromptCatchExcept','PromptTestQueue','PromptTitle','PromptTitleSource','PromptRestoreTitle',
+         'PromptCatchExcept','PromptTestQueue','PromptRestoreTitle',
          'PrsGlblVarLst','PromptBindSymbol')
 IMPORTS={
+    'StrCmp':f'{HOST}.compare:(JJ)J',
     'PromptCompile':f'{HOST}.compileStatement:(JJ)J',
     'PromptRelease':f'{HOST}.releaseStatement:(J)V',
     'PromptInvokeFloat':f'{HOST}.invokeFloatStatement:(J)J',

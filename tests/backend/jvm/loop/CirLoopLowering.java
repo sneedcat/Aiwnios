@@ -196,7 +196,9 @@ final class CirLoopLowering {
              deref=(long)control.invokeExact(6L), call=(long)control.invokeExact(7L),
              addressOf=(long)control.invokeExact(18L), cast=(long)control.invokeExact(19L),
              logicalAnd=(long)control.invokeExact(20L), logicalOr=(long)control.invokeExact(21L),
-             logicalXor=(long)control.invokeExact(22L), stringLiteral=(long)control.invokeExact(24L);
+             logicalXor=(long)control.invokeExact(22L), stringLiteral=(long)control.invokeExact(24L),
+             boundedSwitch=(long)control.invokeExact(34L), unboundedSwitch=(long)control.invokeExact(35L),
+             subCall=(long)control.invokeExact(36L), subRet=(long)control.invokeExact(37L);
         var compound=new HashMap<Long,AirWordClass.Op>();
         compound.put((long)control.invokeExact(8L),ADD);
         compound.put((long)control.invokeExact(9L),SUB);
@@ -234,12 +236,21 @@ final class CirLoopLowering {
         var addresses=new HashMap<Long,Integer>();
         var safeUses=new java.util.HashSet<Long>();
         var cells=new HashMap<Integer,Integer>();
+        var continuations=new HashMap<Long,List<Long>>();
+        var resumeLabels=new HashMap<Long,Long>();
+        var returnSlots=new HashMap<Long,Integer>();
         long nextLogicalLabel=-1;
         for(long i=1;i<=count;i++) {
             used.add((long)detail.invokeExact(cc,i,1L));
             used.add((long)detail.invokeExact(cc,i,2L));
             long opcode=(long)node.invokeExact(cc,i,0L);
             long id=(long)detail.invokeExact(cc,i,0L);
+            if(opcode==subCall) {
+                long entry=(long)node.invokeExact(cc,i,1L);
+                long continuation=nextLogicalLabel--;
+                continuations.computeIfAbsent(entry,ignored->new ArrayList<>()).add(continuation);
+                resumeLabels.put(i,continuation);
+            }
             if(opcode==base) {
                 long local=(long)detail.invokeExact(cc,i,3L);
                 int index=variables.indexOf(local);
@@ -278,7 +289,11 @@ final class CirLoopLowering {
                         if(j==0) recordAddresses.add(id);
                     } else if(ops.get(opcode)==ADD &&
                               (recordAddresses.contains(operand) ||
-                               (long)detail.invokeExact(cc,i,17L)!=0)) {
+                               (long)detail.invokeExact(cc,i,17L)!=0 ||
+                               (long)detail.invokeExact(cc,i,9L)!=0)) {
+                        // At offset zero views such as word.u8[i] carry
+                        // ic_dim, not a separate CIR_ADDR_FIELD offset.
+                        // Keep tracking the derived address to its consumer.
                         safeUses.add(operand);
                         recordAddresses.add(id);
                     } else {
@@ -315,6 +330,10 @@ final class CirLoopLowering {
         frameBytes+=cells.size()*Long.BYTES;
         if(frameBytes>65536) throw new UnsupportedOperationException("Addressable locals exceed the live frame budget");
         var slots=new ArrayList<>(types);
+        for(long entry:continuations.keySet()) {
+            returnSlots.put(entry,slots.size());
+            slots.add(I64);
+        }
         var labels=new HashMap<Long,Integer>();
         var logicalMerges=new HashMap<Integer,Integer>();
         var handlers=new HashMap<Long,Long>();
@@ -393,6 +412,52 @@ final class CirLoopLowering {
                     if(returnStart>=0) throw new IllegalArgumentException("Unfinished HolyC return");
                     returnStart=pending.size();
                 }
+            } else if(op==subCall) {
+                // start:/end: switch groups share a prologue. A call
+                // records its own resume label before entering that group.
+                long resume=resumeLabels.get(i);
+                add(values,VSET,add(values,IMM,0,0,resume),0,returnSlots.get(bits));
+                pending.add(new Pending(values,AirWordClass.Exit.JUMP,0,bits));
+                labels.put(resume,pending.size());
+                values=new ArrayList<>();
+                expr.clear();
+            } else if(op==subRet) {
+                var resumes=continuations.get(bits);
+                if(resumes==null) throw new UnsupportedOperationException("Missing switch group caller");
+                for(int j=0;j<resumes.size()-1;j++) {
+                    int id=add(values,VGET,0,0,returnSlots.get(bits));
+                    int match=add(values,EQ,id,add(values,IMM,0,0,resumes.get(j)),0);
+                    pending.add(new Pending(values,AirWordClass.Exit.JNZ,match,resumes.get(j)));
+                    values=new ArrayList<>();
+                }
+                pending.add(new Pending(values,AirWordClass.Exit.JUMP,0,resumes.getLast()));
+                values=new ArrayList<>();
+                expr.clear();
+            } else if(op==boundedSwitch || op==unboundedSwitch) {
+                long n=(long)detail.invokeExact(cc,i,20L), fallback=(long)detail.invokeExact(cc,i,21L);
+                if(expr.isEmpty() || n<0 || n>1024 || fallback==0)
+                    throw new UnsupportedOperationException("Invalid HolyC switch range table");
+                // Evaluate the selector once. Unsigned subtraction tests an
+                // inclusive signed range even across zero or at I64_MIN.
+                var item=expr.pop();
+                int key=convert(values,load(values,item),item.type(),item.raw(),I64,WORD);
+                int slot=slots.size();
+                slots.add(I64);
+                add(values,VSET,key,0,slot);
+                for(long j=0;j<n;j++) {
+                    long lo=(long)detail.invokeExact(cc,i,50+3*j);
+                    long hi=(long)detail.invokeExact(cc,i,51+3*j);
+                    long dest=(long)detail.invokeExact(cc,i,52+3*j);
+                    if(lo>hi || dest==0) throw new UnsupportedOperationException("Invalid HolyC case range");
+                    int value=add(values,VGET,0,0,slot), low=add(values,IMM,0,0,lo);
+                    int match=lo==hi ? add(values,EQ,value,low,0)
+                        : add(values,ULE,add(values,SUB,value,low,0),add(values,IMM,0,0,hi-lo),0);
+                    pending.add(new Pending(values,AirWordClass.Exit.JNZ,match,dest));
+                    values=new ArrayList<>();
+                }
+                pending.add(new Pending(values,AirWordClass.Exit.JUMP,0,fallback));
+                values=new ArrayList<>();
+                expr.clear();
             } else if(op==jump || op==branch || op==ret) {
                 int value=0;
                 if(op!=jump) {

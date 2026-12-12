@@ -151,11 +151,11 @@ public final class LiveDataMemory {
 
     public static long enterFrame(int bytes) {
         if(bytes<1 || bytes>65536) throw new IllegalArgumentException("Invalid live guest frame extent");
-        long address=DataHeap.calloc(bytes,0);
+        long address=DataHeap.enterFrame(bytes);
         if(address==0) throw new OutOfMemoryError("HolyC local frame");
         return address;
     }
-    public static void leaveFrame(long address) { DataHeap.free(address); }
+    public static void leaveFrame(long address) { DataHeap.leaveFrame(address); }
     public static double loadF64(long addr) {
         return Double.longBitsToDouble(load(addr,8));
     }

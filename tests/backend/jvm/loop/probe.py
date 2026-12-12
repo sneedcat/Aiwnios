@@ -230,6 +230,29 @@ def build(work,binary,boot,jdk,prompt=False):
 		      cmp.internal_types[RT_I64-RT_I0],
 		      );
                 rpn->length=JVM_GLOBAL_LITERAL;""")
+    # Keep the original range sorter and switch parser. Cross-method
+    # scratch lives on the guest heap, not in private JVM frame storage.
+    control=b''
+    if extension:
+        switch=chunk(stmt,b'class CSubSwitch',b'U0 PrsNoWarn(')
+        switch=replace_one(switch,b'*tail,anchor;',b'*tail,*anchor;')
+        switch=replace_one(switch,b'tail=&anchor;',b'anchor=tail=CAlloc(sizeof(CSwitchCase));')
+        switch=replace_one(switch,b'return anchor.next;',b'tail=anchor->next; Free(anchor); return tail;')
+        switch=replace_one(switch,b'CSubSwitch head,',b'CSubSwitch *head=CAlloc(sizeof(CSubSwitch)),')
+        switch=switch.replace(b'&head',b'head').replace(b'head.last',b'head->last').replace(b'head.next',b'head->next')
+        switch=replace_one(switch,b'  if (!dft_found)',b'  Free(head);\n  if (!dft_found)')
+        switch=replace_one(switch,b'SwapI64(&k_start,&k_end);',b'{ i=k_start; k_start=k_end; k_end=i; }')
+        # String statements resolve to the same checked KCAL slots as
+        # normal live calls. No import relocation or native address.
+        puts=chunk(stmt,b'U0 PrsPutStr(',b'U0 PrsStreamBlk(')
+        puts=replace_one(puts,b'tmpf=CodeMiscHashNew(cc,tmpf);',
+            b'if(!(tmpf->type&HTT_FUN) || !tmpf->exe_addr) LexExcept(cc,"Missing managed output function");')
+        puts=puts.replace(b'RPNAddNew(cc,IC_ADDR_IMPORT,tmpf,cmp.internal_types[RT_PTR-RT_I0],FALSE);',
+            b'RPNAddNew(cc,IC_IMM_I64,tmpf->exe_addr,tmpf,FALSE)->length=0x4B43414C;')
+        puts=replace_one(puts,b'cm->str=LexExtStr(cc,&st_len);\n      cm->st_len=st_len;',
+            b'I64 *literal_len=CAlloc(sizeof(I64)); cm->str=LexExtStr(cc,literal_len);\n'
+            b'      cm->st_len=*literal_len; Free(literal_len);')
+        control=b'\n'.join([(HERE/'LoopConstant.HC').read_bytes(),switch,puts])
     guest=work/'LoopCompiler.HC'
     guest.write_bytes(b'\n'.join([b'#define JVM_SOURCE_FILES 1' if extension else b'',
         b'#define JVM_GLOBAL_LITERAL 0x474C4F42\n'
@@ -257,7 +280,7 @@ def build(work,binary,boot,jdk,prompt=False):
         if_body,
         chunk(stmt,b'U0 PrsWhile(',b'U0 PrsFor('),
         chunk(stmt,b'U0 PrsFor(',b'class CSubSwitch'),
-        tr, ss,
+        control, tr, ss,
         chunk(kh,b'I64 HashStr(',b'CHash **HashBucketFind('),
         chunk(kh,b'U0 HashAdd(',b'extern U0 HashDel('),
         kh[kh.index(b'U0 HashAddAfter('):],
@@ -303,7 +326,8 @@ def build(work,binary,boot,jdk,prompt=False):
     stub=work/'LoopUnavailable.java'
     stub.write_text('\n'.join(stubs)+'\n')
     if extension:
-        del imports['PrsGlblVarLst']
+        for name in ('PrsGlblVarLst','PrsPutStr','PrsSwitch','LexExpressionI64'):
+            del imports[name]
         imports['LexExtStr']='HolyCLex.LexExtStr:(JJJ)J'
         imports.update(extension.IMPORTS)
     flags=[x for n,t in imports.items() for x in ('--import',f'{n}={t}')]
@@ -313,7 +337,12 @@ def build(work,binary,boot,jdk,prompt=False):
     if extension:
         flags+=['--data-import',f'char_bmp_white_space={extension.HOST}.bitmap:()J',
                 '--managed-indirect','ExeCmdLine']
-    methods=METHODS+('QueRem',)+extension.METHODS if extension else METHODS
+    methods=METHODS
+    if extension:
+        # Keep the existing 128-method module limit. The prompt does not
+        # call the standalone EOF query or the unused arena-free alias.
+        methods=tuple(m for m in methods if m not in ('ExpressionEOF','RpnArenaFreeAll'))
+        methods+=('QueRem','LexExpressionI64','PrsSwitchSort','PrsSwitch','PrsPutStr')+extension.METHODS
     run(sys.executable,ROOT/'tools/holyc-to-jvm.py','--module','--unsafe',*flags,
         binary,boot,guest,','.join(methods),work/'HolyCLoop.class')
     runtime=ROOT/'runtime/jvm/aiwnios/runtime'

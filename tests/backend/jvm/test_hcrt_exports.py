@@ -187,6 +187,24 @@ AUTOMATIC_CASES = [
 ]
 
 
+CONTROL_CASES = [
+    ("I64 JvmCases(I64 k){I64 x=1;switch(k){start: x+=10;"
+     "case -5 ... -2: x+=2;break;case 5 ... 2: x+=3;break;end: x+=40;"
+     "default: x+=2;}return x;}", None),
+    ("JvmCases(-5);", 55), ("JvmCases(-2);", 55), ("JvmCases(-1);", 3),
+    ("JvmCases(2);", 56), ("JvmCases(5);", 56), ("JvmCases(6);", 3),
+    ("I64 JvmBytes(I64 v,I64 k){I64 save=0;SwapI64(&save,&v);switch(save.u8[k]){"
+     "start: case 2*2: return 41;case 7: break;end: return 42;}return 43;}", None),
+    ("JvmBytes(0x0704,0);", 41), ("JvmBytes(0x0704,1);", 42), ("JvmBytes(0x0704,2);", 43),
+    ("I64 JvmNested(I64 a,I64 b){switch(a++){case 1: switch(b){case 4:return a+3;}break;"
+     "case 3:return 17;}return a;}", None),
+    ("JvmNested(1,4);", 5), ("JvmNested(1,3);", 2), ("JvmNested(3,5);", 17), ("JvmNested(4,4);", 5),
+    ("I64 JvmCallbackAddress(){return &SndTaskEndCB!=NULL && &SndTaskEndCB==&SndTaskEndCB;}", None),
+    ("JvmCallbackAddress;", 1),
+    ("51;", 51),
+]
+
+
 CALLBACK_CASES = [
     ("U0 JvmShift(I64 *x,I64 *y,I64 *z){*x+=10;*y-=3;*z*=4;return;}", None),
     ("U0 JvmTransform(CDC *dc,I64 *x,I64 *y,I64 *z){JvmShift(x,y,z);return;}", None),
@@ -253,6 +271,19 @@ def main():
         if args.callback:
             persistent_cases(args.native.resolve(), native, env, java, options,
                              "callback-exports", CALLBACK_CASES, b"session 5 0 51\ndefinitions 6")
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "control-exports", CONTROL_CASES, b"session 15 0 51\ndefinitions 4")
+            console = subprocess.run([*java, "--session"],
+                input=(b'U0 Say(){"n=%d f=%.2f\\n",22,2.5;\'ok\';}\nSay;\n'
+                       b'RegWrite("Game/Score","I64 score=%d;\\n",51);\nRegExe("Game/Score");\n'
+                       b'I64 Overlap(I64 n){switch(n){case 1 ... 3:return 1;case 3:return 2;}return 0;}\n'
+                       b'I64 EscapeByte(){I64 w=1;return (&w.u8[0])(I64);}\nscore;\n'),
+                timeout=20, **{k: v for k,v in options.items() if k!="stdin"})
+            messages=(b"n=22 f=2.50\nok", b"Overlapping switch cases", b"A local address cannot escape its frame",
+                      b"session 4 2 51")
+            if console.returncode or not all(message in console.stdout for message in messages):
+                raise ValueError(f"Switch/console regression: {console.stdout!r} {console.stderr[-800:]!r}")
+            print("HolyC print statements, registry updates, overlapping cases and local view escape checked.")
             denied = subprocess.run([*java, "--session"],
                 input=(b"I64 Leak(){I64 x=1;return (0,&x)(I64);}\n"
                        b"I64 Uninit(I64 skip){I64 x;if(skip || (x=7)) return x;return 0;}\n"

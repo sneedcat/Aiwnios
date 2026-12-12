@@ -44,7 +44,8 @@ def prepare(binary, root, out, env):
     native_music(binary, root, out, env)
     src = out / "GameSettings.HC"
     src.write_bytes(b"\n".join((
-        b"""extern U0 JvmMusicLyric(U8 *word);
+        b"""extern U0 JvmMenuError(CCmpCtrl *cc,U8 *message);
+extern U0 JvmMusicLyric(U8 *word);
 extern CMusicGlbls music;
 extern CCntsGlbls cnts;
 extern CAutoCompleteGlbls ac;
@@ -67,11 +68,29 @@ Bool AutoComplete(Bool val=OFF) {
             .replace(b"  if (mp_cnt>1)\n    while (LBts(&sys_semas[SEMA_TMBEAT],0))\n      PAUSE\n",b""),
         body("StrA.HC",b"U8 *LstSub(",b"I64 LstMatch("),
         body("GrPalette.HC",b"public U0 GrPaletteGet(",b"public U0 GrPaletteSet("),
+        body("Win.HC",b"public U0 WinMax(",b"public Bool WinBorder("),
+        body("Menu.HC",b"CMenuEntry *MenuNewSub(",b"public CMenu *MenuFile(")
+            .replace(b"LexExcept",b"JvmMenuError"),
+        body("Menu.HC",b"public CMenu *MenuPush(",b"public CMenu *MenuFilePush("),
+        body("Menu.HC",b"public U0 MenuPop(",b"U0 DrawMenu("),
+        b"""U8 *JvmMenuName(CCmpCtrl *cc) {
+  if(cc->token==TK_IDENT) return cc->cur_str;
+  return NULL;
+}
+""",
         body("Win.HC",b"public Bool WinBorder(",b"\n}\n")+b"\n}\n",
         body("WinMgr.HC",b"public U0 Refresh(",b"I64 WinQueIPMsgs("),
         Path(__file__).with_name("GameSettingsCheck.HC").read_bytes(),
     )))
     imports = {
+        "CmpCtrlNew":"aiwnios/runtime/HcrtDolDoc.newLex:(JJJ)J",
+        "CmpCtrlDel":"aiwnios/runtime/HcrtDolDoc.closeLex:(J)V",
+        "Lex":"aiwnios/runtime/HcrtDolDoc.lex:(J)J",
+        "LexExpressionI64":f"{HOST}.menuLiteral:(J)J",
+        "JvmMenuError":f"{HOST}.menuError:(JJ)V",
+        "StrLen":f"{HOST}.strLen:(J)J",
+        "MenuDel":f"{GFX}.MenuDel:(J)V",
+        "WinToTop":f"{GFX}.WinToTop:(JJ)J",
         "TaskValidate":f"{GFX}.TaskValidate:(J)J", "Suspend":f"{HOST}.settingsSuspend:(JJ)J",
         "Kill":f"{HOST}.settingsKill:(JJJ)J", "IsCmdLineMode":f"{HOST}.settingsCmdLine:()J",
         "CAlloc":f"{HEAP}.calloc:(JJ)J","Free":f"{HOST}.free:(J)V",
@@ -92,10 +111,10 @@ Bool AutoComplete(Bool val=OFF) {
         "Exit":f"{HOST}.settingsExit:()V",
         "JvmUnboundAutoComplete":f"{HOST}.settingsUnboundAutoComplete:()V",
     }
-    data = {"music":f"{HOST}.music:()J", "cnts":f"{HOST}.counts:()J", "ac":f"{HOST}.autoComplete:()J","winmgr":f"{HOST}.winmgr:()J",
+    data = {"text":f"{TASK}.text:()J", "music":f"{HOST}.music:()J", "cnts":f"{HOST}.counts:()J", "ac":f"{HOST}.autoComplete:()J","winmgr":f"{HOST}.winmgr:()J",
             "sys_winmgr_task":f"{HOST}.manager:()J","sys_semas":"aiwnios/runtime/HcrtKernel.semas:()J"}
     opts = [word for flag, table in (("--import",imports),("--data-import",data))
             for name,target in table.items() for word in (flag,f"{name}={target}")]
-    methods = "SettingsPush,SettingsPop2,SettingsPop,GrPaletteGet,WinBorder,Refresh,AutoComplete,Ona2Freq,Snd,SndRst,Beep,SndTaskEndCB,tM,LstSub,MusicSetOctave,MusicSetMeter,MusicSetNoteLen,Note2Ona,Play,MusicSettingsRst,GameSettingsCheck"
+    methods = "SettingsPush,SettingsPop2,SettingsPop,GrPaletteGet,WinMax,WinBorder,MenuNewSub,MenuNew,MenuPush,MenuPop,JvmMenuName,Refresh,AutoComplete,Ona2Freq,Snd,SndRst,Beep,SndTaskEndCB,tM,LstSub,MusicSetOctave,MusicSetMeter,MusicSetNoteLen,Note2Ona,Play,MusicSettingsRst,GameSettingsCheck"
     subprocess.run([sys.executable,ROOT/"tools/holyc-to-jvm.py","--module","--unsafe",
                     *opts,binary,root,src,methods,out/"HcrtGameSettings.class"],timeout=60,check=True,env=env)

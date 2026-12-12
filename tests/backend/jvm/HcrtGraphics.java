@@ -483,6 +483,8 @@ public final class HcrtGraphics implements AutoCloseable {
             var bytes=g.guest.getMethod("GraphicsBytes",long.class);
             g.reads.add(g.heap.publishReadOnly(g.winmgr.address(),g.winmgr.byteSize(),NativeMemory::load));
             g.reads.add(g.heap.publishReadOnly(g.countAddress,(long)bytes.invoke(null,9L),NativeMemory::load));
+            // Gs points at the current CCPU in the 64-entry boot array.
+            g.reads.add(g.heap.publishReadOnly(g.cpuAddress,g.cpuBytes/64,NativeMemory::load));
             g.reads.add(g.heap.publishScalars(g.music));
         }
         return java.util.Map.of("winmgr",g.winmgr.address(),"cnts",g.countAddress,"music",g.music.address());
@@ -584,6 +586,32 @@ public final class HcrtGraphics implements AutoCloseable {
 
     public static void settingsTone(long frequency) {
         active().speaker.tone(TaskContext.load(0,0xf0),frequency);
+    }
+
+    public static long menuLiteral(long cc) throws Throwable {
+        var g=active();
+        var name=MethodHandles.publicLookup().findStatic(g.settings,"JvmMenuName",
+            MethodType.methodType(long.class,long.class));
+        long address=(long)name.invokeExact(cc);
+        if(address==0) return HcrtDolDoc.literal(cc);
+        var constant=MethodHandles.lookup().findStatic(Class.forName("aiwnios.runtime.KernelTypes"),"integerLiteral",
+            MethodType.methodType(long.class,String.class));
+        long value=(long)constant.invokeExact(new String(g.cString(address),java.nio.charset.StandardCharsets.US_ASCII));
+        HcrtDolDoc.lex(cc);
+        return value;
+    }
+
+    public static void menuError(long cc,long message) {
+        var bytes=ModuleBlobs.readCString(active().settings,message);
+        throw new IllegalArgumentException(bytes==null?"Invalid HolyC menu":
+            new String(bytes,java.nio.charset.StandardCharsets.US_ASCII).strip());
+    }
+
+    public static void settingsPutExcept(long caught) throws Exception {
+        var message="Except: 0x"+Long.toHexString(GuestExceptions.code())+"\n";
+        var g=active();
+        if(g.shell!=null) for(int i=0;i<message.length();i++) g.applicationEcho(message.charAt(i));
+        GuestExceptions.put(caught);
     }
 
     public static void settingsExit() {

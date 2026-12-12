@@ -30,7 +30,7 @@ def carrier(field):
 def inventory(jar, jdk):
     with ZipFile(jar) as archive:
         version, *lines = archive.read("hcrt-functions.tsv").decode("ascii").splitlines()
-        if version != "AIWNIOS-HCRT-FUNCTIONS-1":
+        if version not in {"AIWNIOS-HCRT-FUNCTIONS-1", "AIWNIOS-HCRT-FUNCTIONS-2"}:
             raise ValueError("Unexpected HCRT function ABI")
         # Generated AIR classes live in the default package. Do not count
         # bridges, host adapters or the per-record initializer classes as code.

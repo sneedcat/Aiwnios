@@ -21,7 +21,7 @@ public final class HcrtRaster {
             try {
                 var layout=Class.forName("HcrtRasterLayout");
                 var abi=MethodHandles.publicLookup().findStatic(layout,"RasterAbi",MethodType.methodType(long.class,long.class));
-                var values=new long[23];
+                var values=new long[25];
                 for(int i=0;i<values.length;i++) values[i]=(long)abi.invokeExact((long)i);
                 return values;
             } catch(Throwable failure) { throw new ExceptionInInitializerError(failure); }
@@ -141,7 +141,7 @@ public final class HcrtRaster {
         return value;
     }
 
-    private static long context(boolean image,long address) {
+    static long context(boolean image,long address) {
         var abi=Layout.ABI;
         if(address==0 && !image)
             address=HcrtGraphics.defaultRasterContext(abi[11]);

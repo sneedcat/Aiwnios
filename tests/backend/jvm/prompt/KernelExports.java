@@ -19,13 +19,19 @@ import java.util.TreeMap;
  * managed capabilities and reviewed, dedicated AIR modules can supply code.
  * In particular, never reflect over the entire boot image to find a name. */
 final class KernelExports {
-    record Type(String name, int depth, int raw, int flags, boolean zeroDefault) {
+    record Type(String name, int depth, int raw, int flags, boolean zeroDefault, Long scalarDefault) {
         static Type parse(String value, boolean arg) {
             var f = value.split(":", -1);
-            if (f.length != (arg ? 5 : 3))
+            if (f.length != (arg ? 6 : 3))
                 throw new IllegalStateException("Malformed HCRT type " + value);
-            return new Type(f[0], Integer.parseInt(f[1]), Integer.parseInt(f[2]),
-                    arg ? Integer.parseInt(f[3]) : 0, arg && f[4].equals("1"));
+            int depth=Integer.parseInt(f[1]), raw=Integer.parseInt(f[2]);
+            int flags=arg?Integer.parseInt(f[3]):0;
+            Long scalar=arg && !f[5].equals("-") ? Long.parseLong(f[5]) : null;
+            boolean zero=arg && f[4].equals("1");
+            if(scalar!=null && (depth!=0 || raw<1 || raw==9 || raw>10 || (flags&1)==0 ||
+                               (scalar==0)!=zero))
+                throw new IllegalStateException("Invalid HCRT scalar default " + value);
+            return new Type(f[0],depth,raw,flags,zero,scalar);
         }
 
         Class<?> carrier() {
@@ -49,11 +55,10 @@ final class KernelExports {
                 var arg = args.get(i);
                 if ((arg.flags() & (2 | 4 | 8 | 16)) != 0)
                     throw new IllegalStateException("HCRT export needs an explicit adapter: " + name);
-                if ((arg.flags() & 1) != 0 && !arg.zeroDefault()) {
-                    if (name.equals("GrLine3") && i == 7) defaults.put(i,1L);
-                    else throw new IllegalStateException("HCRT export needs an explicit adapter: " + name);
-                }
-                if (arg.zeroDefault()) defaults.put(i, 0L);
+                if (arg.scalarDefault()!=null) defaults.put(i,arg.scalarDefault());
+                else if (arg.zeroDefault()) defaults.put(i,0L);
+                else if ((arg.flags() & 1) != 0)
+                    throw new IllegalStateException("HCRT export has an unsupported pointer default: " + name);
             }
             return Map.copyOf(defaults);
         }
@@ -68,7 +73,7 @@ final class KernelExports {
         try (var in = KernelExports.class.getResourceAsStream("/hcrt-functions.tsv")) {
             if (in == null) throw new IllegalStateException("Missing HCRT function ABI");
             try (var lines = new BufferedReader(new InputStreamReader(in, StandardCharsets.US_ASCII))) {
-                if (!"AIWNIOS-HCRT-FUNCTIONS-1".equals(lines.readLine()))
+                if (!"AIWNIOS-HCRT-FUNCTIONS-2".equals(lines.readLine()))
                     throw new IllegalStateException("Unexpected HCRT function ABI");
                 String line;
                 while ((line = lines.readLine()) != null) {

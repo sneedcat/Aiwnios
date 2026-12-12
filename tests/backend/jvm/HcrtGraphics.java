@@ -32,6 +32,7 @@ public final class HcrtGraphics implements AutoCloseable {
     private final Class<?> settings=Class.forName("HcrtGameSettings");
     private final long circlePlot;
     private final DataHeap heap=DataHeap.currentOwner();
+    private final HcrtDevices devices=new HcrtDevices();
     private final MemorySegment gr,winmgr,stdPalette,currentPalette,manager,drawTask,ode,setPalette;
     private final MemorySegment oldMouse,clickOrigin,music,autoComplete,menuEntry,printable;
     private GuestWindow desktop;
@@ -147,6 +148,7 @@ public final class HcrtGraphics implements AutoCloseable {
                 System.out.println(HcrtMatrix.verify());
                 System.out.println(HcrtRaster.verify());
                 System.out.println(HcrtRaster.verifyMesh());
+                System.out.println("boot-graphics-device "+g.devices.verify());
                 System.out.println(HcrtSprite.verify());
                 System.out.printf("boot-graphics-circle %s%n",g.circleDigest());
                 var gameSettings=g.settings.getMethod("GameSettingsCheck");
@@ -430,6 +432,25 @@ public final class HcrtGraphics implements AutoCloseable {
                 if (span.get(BYTE,i)==0) return span.asSlice(0,i).toArray(BYTE);
         }
         throw new IllegalArgumentException("Invalid guest graphics string");
+    }
+
+    public static long createDevice(long width,long height,long task,long blank) throws Throwable {
+        return active().devices.create(width,height,task,blank);
+    }
+    public static long aliasDevice(long dc,long task) throws Throwable {
+        return active().devices.alias(dc,task);
+    }
+    public static void deleteDevice(long dc) throws Throwable {
+        active().devices.delete(dc);
+    }
+    public static long allocateDeviceDepth(long dc) throws Throwable {
+        return active().devices.allocateDepth(dc);
+    }
+    public static long resetDeviceDepth(long dc) throws Throwable {
+        return active().devices.resetDepth(dc);
+    }
+    public static void fillDevice(long dc,long color) throws Throwable {
+        active().devices.fill(dc,color);
     }
 
     public static java.util.Map<String,Long> promptGlobals() throws Exception {

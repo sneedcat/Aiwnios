@@ -357,7 +357,8 @@ def reference(binary, root, env):
         Path(__file__).with_name("GameMathCheck.HC").read_bytes() +
         Path(__file__).with_name("GameSettingsCheck.HC").read_bytes() +
         Path(__file__).with_name("Raster3DCheck.HC").read_bytes() +
-        Path(__file__).with_name("MeshRasterCheck.HC").read_bytes() + b'''
+        Path(__file__).with_name("MeshRasterCheck.HC").read_bytes() +
+        Path(__file__).with_name("DeviceCheck.HC").read_bytes() + b'''
 InitCPUs;
 GrInit1;
 GrInit2;
@@ -393,6 +394,7 @@ DCDepthBufAlloc(mesh_frame);
 FileWrite("GraphicsMesh.bin",mesh_frame->body,64*64);
 FileWrite("GraphicsMeshDepth.bin",mesh_frame->depth_buf,4*64*64);
 DCDel(mesh_frame);
+"boot-graphics-device %d\\n",DeviceCheck;
 CDC *sprite_frame=DCNew(64,64,Fs);
 U8 *claw7=FileRead("talons-bitmap-7.bin"),*claw8=FileRead("talons-bitmap-8.bin");
 DCFill(sprite_frame,BLACK);
@@ -467,11 +469,13 @@ ExitAiwnios(0);
     if len(mesh)!=4096 or len(mesh_depth)!=16384 or len(set(mesh))<3 or len(mesh_result)!=1:
         raise ValueError(f"Native mesh fixture did not draw: {mesh_result!r}")
     mesh_proof=f"boot-graphics-mesh {mesh_result[0]} {hashlib.sha256(mesh+mesh_depth).hexdigest()}"
+    if "boot-graphics-device 9" not in run.stdout.splitlines():
+        raise ValueError("Native device allocator did not preserve aliases and depth")
     sprite = (root / "GraphicsSprite.bin").read_bytes()
     if len(sprite)!=4096 or len(set(sprite))<2:
         raise ValueError("Native fixture did not render the stock Talons bitmap sprites")
     sprite_proof=f"boot-graphics-sprite {hashlib.sha256(sprite).hexdigest()}"
     raster_proof=f"boot-graphics-raster3d {raster_result[0]} {hashlib.sha256(raster+depth).hexdigest()}"
     return [f"boot-graphics-frame {i} {hashlib.sha256(frame).hexdigest()}"
-            for i,frame in enumerate(frames)] + values + jobs + random + math + matrix + [raster_proof, mesh_proof, sprite_proof, f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}"] + settings + [
+            for i,frame in enumerate(frames)] + values + jobs + random + math + matrix + [raster_proof, mesh_proof, "boot-graphics-device 9", sprite_proof, f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}"] + settings + [
                             f"boot-graphics-menu {hashlib.sha256(menu).hexdigest()}"]

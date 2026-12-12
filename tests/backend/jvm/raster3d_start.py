@@ -47,6 +47,8 @@ I64 RasterAbi(I64 field) {
     case 20: return sizeof(CD3I32);
     case 21: return sizeof(CMeshTri);
     case 22: return offset(CMeshTri.nums);
+    case 23: return offset(CDC.mem_task);
+    case 24: return DCF_ALIAS;
   }
   return -1;
 }
@@ -59,6 +61,14 @@ I64 RasterAbi(I64 field) {
         "GrLine3": "HcrtRaster3D.GrLine3:(JJJJJJJJJ)J",
         "GrLineFat3": "HcrtRaster3D.GrLineFat3:(JJJJJJJJJ)J",
         "DCSymmetrySet": "HcrtGameStorage.DCSymmetrySet:(JJJJJ)J",
+    })
+
+    emit("HcrtRasterDepth", (
+        body("GrDC.HC", b"public I32 *DCDepthBufRst(", b"public CDC *DCCopy("),
+    ), "DCDepthBufRst,DCDepthBufAlloc", {
+        "MemSetU32": f"{HOST}.memSetU32:(JJJ)J",
+        "MAlloc": "aiwnios/runtime/DataHeap.malloc:(JJ)J",
+        "Free": f"{HOST}.free:(J)V",
     })
 
     emit("HcrtRasterClip", (

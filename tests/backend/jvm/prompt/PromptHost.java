@@ -344,18 +344,13 @@ public final class PromptHost {
         var clock=Class.forName("HcrtGameClock",false,s.guest.getClassLoader());
         registerExport(s,KernelExports.target("tS",lookup.findStatic(clock,"tS",
             KernelExports.signature("tS").descriptor())));
-        registerPlatform(s,"Blink",lookup.findStatic(clock,"Blink",
-            KernelExports.signature("Blink").descriptor()),new Parameter(bool,null,0),word,
-            List.of(real),List.of(fp),Map.of(0,Double.doubleToRawLongBits(2.5)));
-        registerPlatform(s,"Wrap",lookup.findStatic(raster,"Wrap",
-            MethodType.methodType(double.class,double.class,double.class)),real,fp,List.of(real,real),
-            List.of(fp,fp),Map.of(1,Double.doubleToRawLongBits(-Math.PI)));
-        registerPlatform(s,"Abs",lookup.findStatic(raster,"Abs",MethodType.methodType(double.class,double.class)),
-            real,fp,List.of(real),List.of(fp),Map.of());
-        registerPlatform(s,"GrCircle",method,new Parameter(bool,null,0),word,
-            List.of(new Parameter(pointer,"CDC",1),integer,integer,integer,integer,real,real),
-            List.of(word,word,word,word,word,fp,fp),
-            Map.of(0,0L,4,1L,5,0L,6,Double.doubleToRawLongBits(2*Math.PI)));
+        registerExport(s,KernelExports.target("Blink",lookup.findStatic(clock,"Blink",
+            KernelExports.signature("Blink").descriptor())));
+        registerExport(s,KernelExports.target("Wrap",lookup.findStatic(raster,"Wrap",
+            KernelExports.signature("Wrap").descriptor())));
+        registerExport(s,KernelExports.target("Abs",lookup.findStatic(raster,"Abs",
+            KernelExports.signature("Abs").descriptor())));
+        registerExport(s,KernelExports.target("GrCircle",method));
         long voidType=(long)s.typeInfo.invokeExact(0L,17L);
         var sleep=lookup.findStatic(raster,"Sleep",MethodType.methodType(void.class,long.class));
         registerPlatform(s,"Sleep",MethodHandles.filterReturnValue(sleep,MethodHandles.constant(long.class,0L)),
@@ -380,6 +375,13 @@ public final class PromptHost {
             new Parameter(voidType,null,0),word,settingsArgs,settingsCarriers,settingsDefaults);
         s.voidType=voidType;
         var graphics=Class.forName("aiwnios.runtime.HcrtGraphics",false,s.guest.getClassLoader());
+        for(var pair:Map.of("DCNew","createDevice", "DCAlias","aliasDevice", "DCDel","deleteDevice",
+                            "DCDepthBufAlloc","allocateDeviceDepth","DCDepthBufRst","resetDeviceDepth",
+                            "DCFill","fillDevice").entrySet()) {
+            var name=pair.getKey();
+            registerExport(s,KernelExports.target(name,lookup.findStatic(graphics,pair.getValue(),
+                KernelExports.signature(name).descriptor())));
+        }
         var globals=(Map<?,?>)lookup.findStatic(graphics,"promptGlobals",MethodType.methodType(Map.class)).invokeExact();
         for(var item:Map.of("winmgr","CWinMgrGlbls","cnts","CCntsGlbls").entrySet()) {
             Long address=(Long)globals.get(item.getKey());

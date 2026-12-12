@@ -16,7 +16,7 @@ def export_functions(work, lines):
                b"JVMInspectType", b"JVMInspectFunctions"}
     name = rb"[A-Za-z_][A-Za-z_0-9]*"
     result = name + rb":[0-9]+:-?[0-9]+"
-    argument = result + rb":[0-9]+:[01]"
+    argument = result + rb":[0-9]+:[01]:(?:-?[0-9]+|-)"
     functions = {}
     for line in lines:
         if not line.startswith(b"hcrt-fn "):
@@ -32,7 +32,7 @@ def export_functions(work, lines):
         functions[symbol] = b"\t".join((symbol, flags, attrs, argc, target, ret, *args))
     if not {b"Mat4x4IdentEqu", b"GrCircle", b"Fs", b"SqrI64"} <= functions.keys():
         raise ValueError("Incomplete native HCRT function inventory")
-    (work / "hcrt-functions.tsv").write_bytes(b"AIWNIOS-HCRT-FUNCTIONS-1\n" +
+    (work / "hcrt-functions.tsv").write_bytes(b"AIWNIOS-HCRT-FUNCTIONS-2\n" +
             b"\n".join(functions[k] for k in sorted(functions)) + b"\n")
 
 

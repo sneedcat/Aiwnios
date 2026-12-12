@@ -72,7 +72,8 @@ U0 JVMInspectFunctions()
   CHashTable *h=Fs->hash_table;
   CHashFun *fn;
   CMemberLst *m;
-  I64 slot,i;
+  CHashClass *field;
+  I64 slot,i,raw;
   while (h) {
     for (slot=0;slot<=h->mask;slot++)
       for (fn=h->body[slot];fn;fn=fn->next) {
@@ -83,6 +84,14 @@ U0 JVMInspectFunctions()
           for (i=0;i<fn->arg_cnt && m;i++,m=m->next) {
             JVMInspectType(m->member_class);
             ":%d:%d",m->flags,!!(m->flags&MLF_DFT_AVAILABLE && !m->dft_val);
+            field=m->member_class;
+            if (field) field=OptClassFwd(field);
+            raw=-1;
+            if (field) raw=field->raw_type;
+            if (field && m->flags&MLF_DFT_AVAILABLE && !(m->flags&MLF_FUN) && !field->ptr_stars_cnt &&
+                (RT_I8<=raw<=RT_U64 || raw==RT_F64))
+              ":%d",m->dft_val;
+            else ":-"; // Never serialize non-null pointers or function addresses.
           }
           "\n";
         }

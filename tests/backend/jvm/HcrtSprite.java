@@ -120,7 +120,13 @@ public final class HcrtSprite {
     }
 
     private static long interpolate(MethodHandle generated,double factor,long first,long second) throws Throwable {
-        if(!Double.isFinite(factor) || factor<0 || factor>1) throw malformed("interpolation outside [0,1]");
+        // GrSpritePlot.HC truncates GR_SCALE * t to an I64. A rounded
+        // triangle-wave seam can be just below zero but still has weight 0.
+        // Validate that same 32.32 weight; never clamp extrapolating inputs.
+        final long scale=1L<<32;
+        long weight=(long)(factor*scale);
+        if(!Double.isFinite(factor) || weight<0 || weight>scale)
+            throw malformed("interpolation outside [0,1]");
         var a=allocationTail(validated(first));
         var b=allocationTail(validated(second));
         for(long offset=0;;) {

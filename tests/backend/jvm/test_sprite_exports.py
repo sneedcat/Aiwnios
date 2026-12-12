@@ -16,6 +16,9 @@ SOURCE = b'''U8 *left_sprite=$IB,"Left",BI=2$;
 U8 *right_sprite=$IB,"Right",BI=3$;
 I64 *mx=Mat4x4TranslationEqu(Mat4x4IdentNew,6,-5,2);
 U8 *weighted_sprite=SpriteInterpolate(0.375,left_sprite,right_sprite);
+// The lowered remainder can put Tri a fraction of a fixed-point unit below 0.
+U8 *seam_sprite=SpriteInterpolate(Tri(17./5.,1./5.),left_sprite,right_sprite);
+U8 *start_sprite=SpriteInterpolate(0.,left_sprite,right_sprite);
 I64 SpriteHash(U8 *p) {
   I64 n=SpriteSize(p),i;
   U64 h=0;
@@ -32,6 +35,8 @@ EXPRESSIONS = (
     "SpriteSize(moved_sprite)",
     "SpriteHash(weighted_sprite)",
     "SpriteHash(moved_sprite)",
+    "SpriteHash(seam_sprite)",
+    "SpriteHash(start_sprite)",
     "moved_sprite[0]",
     "(moved_sprite+9)(I32 *)[0]-(weighted_sprite+9)(I32 *)[0]",
 )
@@ -82,11 +87,13 @@ def main():
             raise ValueError(f"Native sprite edit oracle failed: {native.stdout[-2000:]!r}")
         if expected[2]==expected[3]:
             raise ValueError("Native transform did not alter the interpolated model")
+        if expected[4]!=expected[5]:
+            raise ValueError("Native triangle-wave seam differed from the start pose")
         jar=args.jar.resolve()
         binaries=args.jdk.resolve()/"bin"
         subprocess.run([binaries/"javac","--release","24","-cp",jar,"-d",runtime,
                         HERE/"prompt/PromptOracle.java"],check=True,timeout=60)
-        cleanup='U0 ReleaseSprites(){Free(weighted_sprite);Free(moved_sprite);Free(mx);}\nReleaseSprites;\n'
+        cleanup='U0 ReleaseSprites(){Free(weighted_sprite);Free(moved_sprite);Free(seam_sprite);Free(start_sprite);Free(mx);}\nReleaseSprites;\n'
         commands=include+"".join(e+";\n" for e in EXPRESSIONS)+cleanup+"51;\n"
         java=subprocess.run([binaries/"java","-Xverify:all","--illegal-native-access=deny",
                              "-cp",f"{runtime}:{jar}","aiwnios.runtime.PromptOracle","--definitions"],

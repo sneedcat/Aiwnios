@@ -351,6 +351,25 @@ def intrinsic_truth(binary,native,env,argv,options):
                      b'session 10 0 51\ndefinitions 1')
 
 
+def comma_expressions(binary,native,env,argv,options):
+    cases=[
+        ('I64 SeqSteps(I64 n){I64 i,j,total=0;for(i=0,j=n;i<j;i++,j--) total+=10*i+j;return total;}',None),
+        ('SeqSteps(7);',82), ('SeqSteps(2);',2), ('SeqSteps(0);',0),
+        ('I64 StepsTrack=0;',None),
+        ('I64 TouchComma(I64 n){StepsTrack=StepsTrack*10+n;return n;}',None),
+        ('(TouchComma(1),TouchComma(2),TouchComma(3));',3), ('StepsTrack;',123),
+        ('I64 VarComma(I64 n){I64 a=0,b=0;return (a=n,b=a*2,b-1);}',None),
+        ('VarComma(26);',51),
+        ('F64 FloatComma(F64 n){F64 a=0.,b=0.;return (a=n+0.25,b=a*2.,b);}',None),
+        ('FloatComma(6.75);',14.0), ('FloatComma(-1.5);',-2.5),
+        ('I64 CommaShort(I64 n){I64 a=0;n&&(a=2,a+=3);return a;}',None),
+        ('CommaShort(0);',0), ('CommaShort(5);',5),
+        ('1+;','error'), ('VarComma(10);',19),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-comma',cases,
+                     b'session 11 1 19\ndefinitions 6')
+
+
 def addressable_locals(binary,native,env,argv,options):
     cases=[
         ('I64 Bump(I64 *p){*p=*p+3;return *p;}',None),
@@ -772,6 +791,7 @@ def run(binary,boot,jdk,air,out):
     scalar_records(binary,native,env,argv,options)
     integral_arguments(binary,native,env,argv,options)
     intrinsic_truth(binary,native,env,argv,options)
+    comma_expressions(binary,native,env,argv,options)
     addressable_locals(binary,native,env,argv,options)
     assignment_expressions(binary,native,env,argv,options)
     compound_division(binary,native,env,argv,options)

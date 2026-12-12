@@ -208,7 +208,7 @@ final class CirLoopLowering {
         update.put((long)control.invokeExact(13L),SUB);
         update.put((long)control.invokeExact(14L),SUB);
         long postInc=(long)control.invokeExact(12L), postDec=(long)control.invokeExact(14L);
-        long toBool=(long)control.invokeExact(31L);
+        long toBool=(long)control.invokeExact(31L), comma=(long)control.invokeExact(32L);
         // The linear CIR still references the real roots. A statement call
         // has effects but, unlike an expression, no consumer of its result.
         var used=new java.util.HashSet<Long>();
@@ -337,6 +337,14 @@ final class CirLoopLowering {
                     throw new IllegalArgumentException("Duplicate synthetic short-circuit label");
                 values=new ArrayList<>();
                 expr.push(new Operand(-1,-1,-1,0,I64,WORD,WORD,result.slot));
+            } else if(op==comma) {
+                if(expr.size()<2) throw new UnsupportedOperationException("Missing CIR comma operand");
+                var right=expr.pop();
+                expr.pop();
+                // Both operand subtrees have already run in source order.
+                // Native IC_COMMA discards the left value, and the right
+                // becomes an rvalue even when it came from an lvalue.
+                expr.push(new Operand(load(values,right),right.type(),raw));
             } else if(op==toBool) {
                 if(expr.isEmpty()) throw new UnsupportedOperationException("Missing CIR boolean operand");
                 expr.push(new Operand(truth(values,expr.pop()),I64,raw));

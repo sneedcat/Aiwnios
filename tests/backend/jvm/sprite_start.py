@@ -127,6 +127,13 @@ I64 SpriteAbi(I64 field) {
 
     queue = body("SpriteEd.HC", b"CSprite *Sprite2SpriteQue(", b"U0 SpriteEdUpdate(")
     queue = queue.replace(b"sprite_elem_base_sizes[SPT_END]", b"sizeof(CSpriteBase)")
+    # Sprite2SpriteQue only builds temporary nodes for SpriteTransform. Its
+    # reverse conversion and SpriteInterpolate return shared guest data.
+    nodes, result = queue.split(b"U8 *SpriteQue2Sprite(", 1)
+    if nodes.count(b"CAlloc(") != 1 or nodes.count(b"MAlloc(") != 1:
+        raise ValueError("Sprite queue allocation sites changed")
+    nodes = nodes.replace(b"CAlloc(", b"JvmQueueNode(").replace(b"MAlloc(", b"JvmQueueNode(")
+    queue = b"extern U8 *JvmQueueNode(I64 bytes);\n" + nodes + b"U8 *SpriteQue2Sprite(" + result
     transform_que = body("SpriteEd.HC", b"U0 SpriteTransformQue(", b"I64 SpriteQueSelCnt(")
     first, rest = transform_que.split(b"      switch (tmpg->type&SPG_TYPE_MASK) {\n", 1)
     handlers, last = rest.rsplit(b"      }\n", 1)
@@ -151,12 +158,17 @@ I64 SpriteAbi(I64 field) {
         body("SpriteEd.HC", b"public U8 *SpriteTransform("),
         body("GrSpritePlot.HC", b"public U8 *SpriteInterpolate("),
     ))
+    for old in (b"Free(tmpq);", b"Free(head);"):
+        if edits.count(old) != 1:
+            raise ValueError("Sprite queue cleanup sites changed")
+        edits = edits.replace(old, b"JvmQueue" + old)
+    edits = b"extern U0 JvmQueueFree(U8 *node);\n" + edits
     emit("HcrtSpriteEdit", edits,
          "SpriteSize,Sprite2SpriteQue,SpriteQue2Sprite,SpriteTransformQue,SpriteQueSelAll,QueDel,SpriteTransform,SpriteInterpolate,QueInit,QueIns,QueRem,LBEqu", {
             "MemCpy": f"{BRIDGE}.copy:(JJJ)J",
-            "CAlloc": "aiwnios/runtime/DataHeap.calloc:(JJ)J",
+            "JvmQueueNode": f"{BRIDGE}.queueNode:(J)J",
             "MAlloc": "aiwnios/runtime/DataHeap.malloc:(JJ)J",
-            "Free": f"{HOST}.free:(J)V",
+            "JvmQueueFree": f"{BRIDGE}.freeQueueNode:(J)V",
             "Mat4x4MulXYZ": "HcrtMatrixProduct.Mat4x4MulXYZ:(JJJJ)V@e",
             "Mat4x4NormSqr65536": "HcrtMatrixProduct.Mat4x4NormSqr65536:(J)J",
             "SpriteElemSize": f"{BRIDGE}.elementSize:(J)J",

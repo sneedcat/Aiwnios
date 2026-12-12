@@ -92,7 +92,10 @@ def main():
         jar=args.jar.resolve()
         binaries=args.jdk.resolve()/"bin"
         subprocess.run([binaries/"javac","--release","24","-cp",jar,"-d",runtime,
-                        HERE/"prompt/PromptOracle.java"],check=True,timeout=60)
+                        HERE/"prompt/PromptOracle.java",HERE/"SpriteQueueOracle.java"],check=True,timeout=60)
+        subprocess.run([binaries/"java","-Xverify:all","--illegal-native-access=deny",
+                        "-cp",f"{runtime}:{jar}","aiwnios.runtime.SpriteQueueOracle"],
+                       cwd=runtime,env={"PATH":"","LC_ALL":"C"},check=True,timeout=30)
         cleanup='U0 ReleaseSprites(){Free(weighted_sprite);Free(moved_sprite);Free(seam_sprite);Free(start_sprite);Free(mx);}\nReleaseSprites;\n'
         commands=include+"".join(e+";\n" for e in EXPRESSIONS)+cleanup+"51;\n"
         java=subprocess.run([binaries/"java","-Xverify:all","--illegal-native-access=deny",

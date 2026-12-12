@@ -104,6 +104,51 @@ public final class HcrtSprite {
         return (long)generated.invokeExact(validated(sprite));
     }
 
+    // Only the generated SpriteTransform queue uses these frames. Its serialized
+    // output remains an ordinary, shareable heap allocation. Keep a separate set
+    // per invocation: on failure the queue itself may not be traversable.
+    private static final ThreadLocal<QueueScope> queues=new ThreadLocal<>();
+    private static final class QueueScope implements AutoCloseable {
+        final DataHeap owner=DataHeap.currentOwner();
+        final QueueScope previous=queues.get();
+        final java.util.HashSet<Long> live=new java.util.HashSet<>();
+
+        QueueScope() { queues.set(this); }
+        @Override public void close() {
+            try {
+                for(long node:live) DataHeap.leaveFrame(node);
+            } finally {
+                if(previous==null) queues.remove(); else queues.set(previous);
+            }
+        }
+    }
+
+    private static QueueScope queueScope() {
+        var scope=queues.get();
+        if(scope==null || scope.owner!=DataHeap.currentOwner())
+            throw new IllegalStateException("No active sprite queue in this heap");
+        return scope;
+    }
+
+    public static long queueNode(long bytes) {
+        var scope=queueScope();
+        if(bytes<=0) throw malformed("invalid queue allocation");
+        long node=DataHeap.enterFrame(Math.toIntExact(bytes));
+        if(node==0) throw new OutOfMemoryError("HolyC sprite queue");
+        try {
+            scope.live.add(node);
+            return node;
+        } catch(Throwable failure) {
+            DataHeap.leaveFrame(node);
+            throw failure;
+        }
+    }
+
+    public static void freeQueueNode(long node) {
+        if(!queueScope().live.remove(node)) throw malformed("not a node of this sprite queue");
+        DataHeap.leaveFrame(node);
+    }
+
     private static long transform(MethodHandle generated,long sprite,long matrix) throws Throwable {
         var bytes=allocationTail(validated(sprite));
         for(long offset=0;;) {
@@ -114,7 +159,10 @@ public final class HcrtSprite {
             offset+=size(bytes,offset,true);
         }
         if(allocationTail(matrix).byteSize()<128) throw malformed("truncated transform matrix");
-        long result=(long)generated.invokeExact(sprite,matrix);
+        long result;
+        try(var ignored=new QueueScope()) {
+            result=(long)generated.invokeExact(sprite,matrix);
+        }
         try { return validated(result); }
         catch(RuntimeException invalid) { DataHeap.free(result); throw invalid; }
     }

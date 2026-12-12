@@ -110,6 +110,8 @@ U0 LoopBind(CCmpCtrl *cc) {
   CmpAddKw(h,"extern",KW_EXTERN);
   CmpAddKw(h,"class",KW_CLASS);
   CmpAddKw(h,"union",KW_UNION);
+  CmpAddKw(h,"reg",KW_REG);
+  CmpAddKw(h,"noreg",KW_NOREG);
   CmpAddKw(h,"while",KW_WHILE);
   CmpAddKw(h,"do",KW_DO);
   CmpAddKw(h,"goto",KW_GOTO);
@@ -136,6 +138,12 @@ I64 LoopRecordBytes(CHashClass *t) {
     return 0;
   if(0<t->size<=65536) return t->size;
   return 0;
+}
+I64 LoopFrameScalarBytes(CIRNode *node) {
+  if(node->type!=HC_C_BASE_PTR || node->local_id || node->ic_dim ||
+     !LoopDataType(node->ic_class)) return 0;
+  if(node->ic_class->ptr_stars_cnt) return 8;
+  return node->ic_class->size;
 }
 U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
   ManagedDeclScratch *decl;
@@ -200,7 +208,8 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
       if((!LoopDataType(m->member_class) && !LoopRecordBytes(m->member_class)) ||
          m->member_class->ptr_stars_cnt || m->offset>=0 || m->flags&MLF_STATIC)
         LexExcept(cc,"Expected a fixed array or record in the local frame");
-    } else if(!LoopDataType(m->member_class) || !m->cir_local_id)
+    } else if(!LoopDataType(m->member_class) ||
+              (!m->cir_local_id && (m->offset>=0 || m->flags&MLF_STATIC)))
       LexExcept(cc,"Only typed word locals or fixed arrays in the JVM profile");
   }
   return f->str;
@@ -217,7 +226,8 @@ I64 LoopSignature(CCmpCtrl *cc,I64 field) {
   if(!field) return cc->htc.fun->arg_cnt;
   if(field==4) {
     for(m=cc->htc.fun->member_lst_and_root;m;m=m->next)
-      if(m->dim.next || (m->offset<0 && !m->cir_local_id && LoopRecordBytes(m->member_class)))
+      if(m->dim.next || (m->offset<0 && !m->cir_local_id &&
+                         (LoopRecordBytes(m->member_class) || LoopDataType(m->member_class))))
         return -cc->htc.fun->size;
     return 0;
   }
@@ -310,7 +320,8 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
         // For a field at byte zero, PrsMembers omits the ADD entirely.
         if(arg->type!=IC_ADDR || !arg->arg1) return 0;
         arg=cc->ir->node[arg->arg1];
-        if(arg->type!=HC_C_BASE_PTR || (!arg->local_id && !LoopRecordBytes(arg->ic_class))) return 0;
+        if(arg->type!=HC_C_BASE_PTR || (!arg->local_id && !LoopRecordBytes(arg->ic_class) &&
+                                        !LoopFrameScalarBytes(arg))) return 0;
       }
     }
     if(!LoopDataType(node->ic_class)) return 0;
@@ -330,6 +341,7 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
   case 15: if(node->type==IC_STR_CONST) return node->ic_data(CCodeMisc*)->st_len; return 0;
   case 16: if(node->type==HC_C_BASE_PTR) return LoopRecordBytes(node->ic_class); return 0;
   case 17: return node->length==CIR_ADDR_FIELD;
+  case 18: return LoopFrameScalarBytes(node);
   }
   return 0;
 }

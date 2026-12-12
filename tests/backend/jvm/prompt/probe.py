@@ -370,6 +370,28 @@ def comma_expressions(binary,native,env,argv,options):
                      b'session 11 1 19\ndefinitions 6')
 
 
+def register_keywords(binary,native,env,argv,options):
+    cases=[
+        ('class HintRecord{I64 value;}; HintRecord hints;',None),
+        ('I64 RegHint(HintRecord *input){HintRecord reg *p=input;I64 noreg a=5;I64 reg b=11;'
+         'p->value=a+b;return p->value;}',None),
+        ('RegHint(&hints);',16), ('hints.value;',16),
+        ('I64 RegLoop(I64 n){I64 reg i;I64 noreg j=0;for(i=0;i<n;i++)j+=i;return j;}',None),
+        ('RegLoop(11);',55), ('RegLoop(0);',0),
+        ('I64 RegBump(I64 *p){*p+=11;return *p;}',None),
+        ('I64 AddressStack(){I64 noreg x=40;RegBump(&x);return x;}',None),
+        ('AddressStack;',51),
+        ('F64 FrameFloat(F64 n){F64 noreg a=n;a+=0.125;return a;}',None),
+        ('FrameFloat(-0.75);',-0.625),
+        ('I64 FrameWidths(){I8 noreg a=-2;U16 noreg b=4096;a--;return b+a;}',None),
+        ('FrameWidths;',4093),
+        ('I64 EscapeStack(){I64 noreg x=40;return &x;}','error'),
+        ('RegLoop(0);',0),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-register-keywords',cases,
+                     b'session 8 1 0\ndefinitions 7')
+
+
 def addressable_locals(binary,native,env,argv,options):
     cases=[
         ('I64 Bump(I64 *p){*p=*p+3;return *p;}',None),
@@ -792,6 +814,7 @@ def run(binary,boot,jdk,air,out):
     integral_arguments(binary,native,env,argv,options)
     intrinsic_truth(binary,native,env,argv,options)
     comma_expressions(binary,native,env,argv,options)
+    register_keywords(binary,native,env,argv,options)
     addressable_locals(binary,native,env,argv,options)
     assignment_expressions(binary,native,env,argv,options)
     compound_division(binary,native,env,argv,options)

@@ -29,7 +29,7 @@ METHODS=(
     'PushOpers','PrsPush','PrsPush2','PrsPush3','PrsPop','PrsPop2','PrsPop3',
     'PrsExpression','ExpressionSize','ExpressionTypes','ExpressionEOF',
     'ExpressionCount','ExpressionNode','ExpressionOpcode',
-    'PrsClass','PrsMembers','PrsClassNew','LoopDataType','LoopRecordBytes','LoopPrimitive','LoopBind','LoopExceptBuiltin','LoopExceptionLayout','LoopOpcode','LoopData','COCInit','COCMiscNew','COCGoToLabelFind','QueInit','QueIns',
+    'PrsClass','PrsMembers','PrsClassNew','LoopDataType','LoopRecordBytes','LoopFrameScalarBytes','LoopPrimitive','LoopBind','LoopExceptBuiltin','LoopExceptionLayout','LoopOpcode','LoopData','COCInit','COCMiscNew','COCGoToLabelFind','QueInit','QueIns',
     'HashStr','HashMix','HashIdx','HashFind','HashAdd','HashAddAfter','HashTableNew','CmpAddKw',
     'MemberFind','OptClassFwd','PrsKeyWord','PrsTryBlk','PrsWhile','PrsDoWhile','PrsIf','PrsFor','PrsStmtNext','PrsStmt','COCPush','COCPop','COCPopNoFree','COCAppend','PrsFunJoin','PrsFunNew','PrsType','PrsVarLst',
     'LexBackupLastChar','LexPush','LexPopRestore','LexPopNoRestore','MemberAdd','MemberLstNew',
@@ -157,6 +157,12 @@ def build(work,binary,boot,jdk,prompt=False):
             &tmpm->fun_ptr,NULL,&tmpm->dim,0);
       tmpc1=scratch->klass; mode=scratch->mode;
       Free(scratch);''')
+    # Keep the original reg/noreg parser hints. The live JVM has no
+    # native named registers, so the lookahead must not consume any name.
+    register_match=b'DefineMatch(cc->cur_str,"ST_U64_REGS")'
+    if var.count(register_match)!=2:
+        raise ValueError("HolyC register hint lookahead changed")
+    var=var.replace(register_match,b'(-1)')
     # In this target AIR virtual slots carry the actual JVM value type;
     # claiming a typed F64 slot does not imply a native integer register.
     scalar=(b'tmpm->member_class->size==8 && '

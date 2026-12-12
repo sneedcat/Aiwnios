@@ -222,6 +222,7 @@ final class CirLoopLowering {
         // variable id. Carry their addresses only through field/subscript
         // arithmetic into a dereference or call. Do not return or store them.
         var recordBases=new java.util.HashSet<Long>();
+        var memoryLocals=new HashMap<Long,Integer>();
         var recordAddresses=new java.util.HashSet<Long>();
         var localNodes=new HashMap<Long,Integer>();
         var addresses=new HashMap<Long,Integer>();
@@ -244,6 +245,14 @@ final class CirLoopLowering {
                         if(offset < -frameBytes || offset > -size)
                             throw new UnsupportedOperationException("Record outside live HolyC frame");
                         recordBases.add(id);
+                    } else {
+                        int bytes=Math.toIntExact((long)detail.invokeExact(cc,i,18L));
+                        if(bytes!=0) {
+                            long offset=(long)node.invokeExact(cc,i,1L);
+                            if(offset < -frameBytes || offset > -bytes)
+                                throw new UnsupportedOperationException("Scalar outside live HolyC frame");
+                            memoryLocals.put(id,bytes);
+                        }
                     }
                 }
             }
@@ -261,6 +270,8 @@ final class CirLoopLowering {
                     safeUses.add(operand);
                     recordAddresses.add(id);
                 }
+                if(opcode==addressOf && memoryLocals.containsKey(operand))
+                    recordAddresses.add(id);
                 if(recordBases.contains(operand)) {
                     if(opcode!=addressOf)
                         throw new UnsupportedOperationException("Local records require a field or address");
@@ -392,7 +403,12 @@ final class CirLoopLowering {
             } else if(op==base) {
                 long local=(long)detail.invokeExact(cc,i,3L);
                 int var=variables.indexOf(local);
-                if(local==0 && aggregateBytes>0 && bits>=-aggregateBytes && bits<0 &&
+                int stored=memoryLocals.getOrDefault((long)detail.invokeExact(cc,i,0L),0);
+                if(stored!=0) {
+                    var type=(long)detail.invokeExact(cc,i,8L)!=0?F64:I64;
+                    int addr=add(values,FRAME_ADDR,frameBytes,0,frameBytes+bits);
+                    expr.push(new Operand(addr,-1,-1,stored,type,raw));
+                } else if(local==0 && aggregateBytes>0 && bits>=-aggregateBytes && bits<0 &&
                    ((long)detail.invokeExact(cc,i,9L)!=0 ||
                     recordBases.contains((long)detail.invokeExact(cc,i,0L)))) {
                     expr.push(new Operand(add(values,FRAME_ADDR,frameBytes,0,frameBytes+bits),-1,-1));

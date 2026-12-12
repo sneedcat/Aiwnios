@@ -57,6 +57,8 @@ def emit(java, output, classes, args, startup_flags, checked):
                     for path in sorted((classes/"lex-tables").glob("*.bin")):
                         jar.write(path,str(path.relative_to(classes)))
             jar.write(classes / "tables.txt", "boot/tables.txt")
+            for path in sorted(classes.glob("talons-bitmap-*.bin")):
+                jar.write(path,path.name)
             for cls in sorted(classes.rglob("*.class")):
                 jar.write(cls, str(cls.relative_to(classes)))
         # The archive must run from an empty directory with no native binary
@@ -72,7 +74,7 @@ def emit(java, output, classes, args, startup_flags, checked):
                              check=True, timeout=60, text=True, capture_output=True, input=input_command)
         if prompt and not terminal:
             verify_smoke(run.stdout)
-        proof = r"^(?:boot-(?:def|cmp|misc|key|keyboard|mouse|mouse-sdl|kmain|prompt|terminal|graphics|graphics-frame|graphics-manager|graphics-jobs|graphics-menu|graphics-circle|doldoc-write|doldoc-key|doldoc-style|doldoc-open)|task-(?:second|yield|spawn)|JVM HCRT initializers:) [^\r\n]+$"
+        proof = r"^(?:boot-(?:def|cmp|misc|key|keyboard|mouse|mouse-sdl|kmain|prompt|terminal|graphics|graphics-frame|graphics-manager|graphics-jobs|graphics-menu|graphics-circle|graphics-raster3d|graphics-sprite|doldoc-write|doldoc-key|doldoc-style|doldoc-open)|task-(?:second|yield|spawn)|JVM HCRT initializers:) [^\r\n]+$"
         if re.findall(proof, run.stdout, re.M) != re.findall(proof, checked, re.M):
             raise ValueError("Standalone boot differs from the checked JVM transcript")
         os.link(staged, output)

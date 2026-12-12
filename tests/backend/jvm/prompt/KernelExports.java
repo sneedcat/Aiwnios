@@ -216,6 +216,22 @@ final class KernelExports {
         return List.copyOf(result.values());
     }
 
+    static List<Target> sprites(ClassLoader loader) throws ReflectiveOperationException {
+        var lookup=MethodHandles.publicLookup();
+        var owner=Class.forName("HcrtSpriteRaster",false,loader);
+        var guard=lookup.findStatic(Class.forName("aiwnios.runtime.HcrtSprite",false,loader),"checked",
+            MethodType.methodType(MethodHandle.class,MethodHandle.class));
+        var result=new ArrayList<Target>();
+        for(String name:List.of("Sprite3","Sprite3B")) {
+            var method=lookup.findStatic(owner,name,signature(name).descriptor());
+            try {result.add(target(name,(MethodHandle)guard.invokeExact(method)));}
+            catch(ReflectiveOperationException ex) {throw ex;}
+            catch(RuntimeException | Error ex) {throw ex;}
+            catch(Throwable ex) {throw new IllegalStateException("Could not validate sprite binding "+name,ex);}
+        }
+        return List.copyOf(result);
+    }
+
     private static long wordTruth(long value) { return value==0?0:1; }
 
     static List<Target> scalars() throws ReflectiveOperationException {

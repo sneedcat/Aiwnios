@@ -313,6 +313,7 @@ public final class PromptHost {
         var lookup=MethodHandles.publicLookup();
         for(var target:KernelExports.desktop(s.guest.getClassLoader(),raster)) registerExport(s,target);
         for(var target:KernelExports.raster(s.guest.getClassLoader())) registerExport(s,target);
+        for(var target:KernelExports.sprites(s.guest.getClassLoader())) registerExport(s,target);
         var method=lookup.findStatic(raster,"GrCircle",
                     MethodType.methodType(long.class,long.class,long.class,long.class,long.class,
                                           long.class,double.class,double.class));

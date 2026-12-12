@@ -204,3 +204,10 @@ prompt discards the result of a bare bit intrinsic, so those checks consume
 its result in an expression. `BOOT` is
 the matching native boot directory with `Src`, `Doc`, `God`, `HCRT2.BIN` and
 `HCRT2.DBG.Z`. Only the differential oracle needs this directory.
+
+The JVM sprite renderer currently accepts bitmap, point, line, polyline,
+and their color, thick, shift and transform operations. It validates the
+complete sprite before drawing. The native/JVM graphics oracle draws the
+two original Talons claw bitmap attachments and compares the full PAL8
+surface. Mesh, curved, text, flood-fill and other sprite operations are
+not covered by the `Sprite3`/`Sprite3B` bindings yet.

@@ -332,6 +332,8 @@ def prepare(binary, root, out, env):
     prepare_matrix(binary,root,out,env)
     from raster3d_start import prepare as prepare_raster
     prepare_raster(binary,root,out,env)
+    from sprite_start import prepare as prepare_sprite
+    prepare_sprite(binary,root,out,env)
     from settings_start import prepare as prepare_settings
     prepare_settings(binary,root,out,env)
     from game_input_start import prepare as prepare_game_input
@@ -340,6 +342,9 @@ def prepare(binary, root, out, env):
 
 def reference(binary, root, env):
     import hashlib
+    from sprite_start import stock_bitmaps
+    for name,payload in stock_bitmaps().items():
+        (root / name).write_bytes(payload)
     script = root / "GraphicsOracle.HC"
     script.write_bytes(body("Job.HC",b"CJob *TaskMsg(",b"Bool JobResScan(")+body("WinMgr.HC",b"U0 WinMgrStart(",b"U0 WinMgrTaskLoop(")+
         body("WinMgr.HC",b"I64 WinMgrRenderFrame(",b"I64 WinMgrSleep(")+
@@ -379,6 +384,15 @@ DCDepthBufAlloc(raster_frame);
 FileWrite("GraphicsRaster3D.bin",raster_frame->body,64*64);
 FileWrite("GraphicsRasterDepth.bin",raster_frame->depth_buf,4*64*64);
 DCDel(raster_frame);
+CDC *sprite_frame=DCNew(64,64,Fs);
+U8 *claw7=FileRead("talons-bitmap-7.bin"),*claw8=FileRead("talons-bitmap-8.bin");
+DCFill(sprite_frame,BLACK);
+DCSymmetrySet(sprite_frame,29,0,29,1);
+sprite_frame->flags|=DCF_SYMMETRY;
+Sprite3B(sprite_frame,16,34,0,claw7);
+Sprite3B(sprite_frame,31,9,0,claw8);
+FileWrite("GraphicsSprite.bin",sprite_frame->body,64*64);
+Free(claw7);Free(claw8);DCDel(sprite_frame);
 "boot-graphics-settings %d\\n",GameSettingsCheck;
 "boot-graphics-random %d %d %d\\n",GameRandomCheck(1),GameRandomCheck(-37),GameRandomCheck(0x123456789abcdef0);
 "boot-graphics-math %016X %016X %016X %016X\\n",GameMathCheck(0),GameMathCheck(1),GameMathCheck(2),GameMathCheck(3);
@@ -438,7 +452,11 @@ ExitAiwnios(0);
     raster_result = re.findall(r"^boot-graphics-raster3d (\d+)$",run.stdout,re.M)
     if len(raster)!=4096 or len(depth)!=16384 or len(set(raster))<6 or len(raster_result)!=1:
         raise ValueError(f"Native raster/transform/depth checks did not render: {raster_result!r}")
+    sprite = (root / "GraphicsSprite.bin").read_bytes()
+    if len(sprite)!=4096 or len(set(sprite))<2:
+        raise ValueError("Native fixture did not render the stock Talons bitmap sprites")
+    sprite_proof=f"boot-graphics-sprite {hashlib.sha256(sprite).hexdigest()}"
     raster_proof=f"boot-graphics-raster3d {raster_result[0]} {hashlib.sha256(raster+depth).hexdigest()}"
     return [f"boot-graphics-frame {i} {hashlib.sha256(frame).hexdigest()}"
-            for i,frame in enumerate(frames)] + values + jobs + random + math + matrix + [raster_proof, f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}"] + settings + [
+            for i,frame in enumerate(frames)] + values + jobs + random + math + matrix + [raster_proof, sprite_proof, f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}"] + settings + [
                             f"boot-graphics-menu {hashlib.sha256(menu).hexdigest()}"]

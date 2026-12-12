@@ -43,6 +43,7 @@ I64 RasterAbi(I64 field) {
     case 16: return offset(CDC.thick);
     case 17: return offset(CDC.dc_signature);
     case 18: return DCS_SIGNATURE_VAL;
+    case 19: return DCF_SYMMETRY;
   }
   return -1;
 }

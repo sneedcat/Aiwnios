@@ -1,0 +1,149 @@
+package aiwnios.runtime;
+
+import air.runtime.NativeMemory;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+
+/** Checked consumption of type-tagged HolyC sprite records. */
+public final class HcrtSprite {
+    private static final ValueLayout.OfInt INT=ValueLayout.JAVA_INT_UNALIGNED;
+    private static final ValueLayout.OfByte BYTE=ValueLayout.JAVA_BYTE;
+    private static final long MAX_BYTES=1L<<20;
+    private HcrtSprite() {}
+
+    private static final class Layout {
+        static final MethodHandle BASE=method("SpriteElementBase"), MODE=method("SpriteMode"), ABI=method("SpriteAbi");
+        static final long TYPE_MASK=get(ABI,0), WIDTH=get(ABI,1), HEIGHT=get(ABI,2),
+                          COUNT=get(ABI,3), POINT_BYTES=get(ABI,4), HEADER=get(ABI,5), SYM_SIZE=get(ABI,6);
+        static MethodHandle method(String name) {
+            try {
+                return MethodHandles.publicLookup().findStatic(Class.forName("HcrtSpriteLayout"),name,
+                    MethodType.methodType(long.class,long.class));
+            } catch(ReflectiveOperationException ex) { throw new ExceptionInInitializerError(ex); }
+        }
+        static long get(MethodHandle method,long i) {
+            try { return (long)method.invokeExact(i); }
+            catch(RuntimeException | Error ex) { throw ex; }
+            catch(Throwable ex) { throw new IllegalStateException("HolyC sprite layout",ex); }
+        }
+    }
+
+    private static IllegalArgumentException malformed(String error) {
+        return new IllegalArgumentException("HolyC sprite: "+error);
+    }
+
+    private static MemorySegment allocationTail(long pointer) {
+        var bytes=HcrtGraphics.rasterSpan(pointer);
+        if(bytes==null) throw malformed("invalid guest memory");
+        return bytes;
+    }
+
+    /** Return a checked prefix length for each native operation. */
+    private static long size(MemorySegment bytes,long offset,boolean render) {
+        if(offset<0 || offset>=bytes.byteSize()) throw malformed("missing end marker");
+        long type=Byte.toUnsignedInt(bytes.get(BYTE,offset))&Layout.TYPE_MASK;
+        long base=Layout.get(Layout.BASE,type);
+        if(base<=0 || base>bytes.byteSize()-offset) throw malformed("truncated or unknown element "+type);
+        if(type==0) return base;
+        long mode=Layout.get(Layout.MODE,type);
+        if(mode==0 && render) throw malformed("renderer does not yet support element "+type);
+        long len=base;
+        if(mode==2) {
+            long width=bytes.get(INT,offset+Layout.WIDTH), height=bytes.get(INT,offset+Layout.HEIGHT);
+            if(width<1 || height<1 || width>8192 || height>8192)
+                throw malformed("invalid bitmap size");
+            len+=((width+7)&~7L)*height;
+        } else if(mode==3) {
+            long count=bytes.get(INT,offset+Layout.COUNT);
+            if(count<1 || count>8192) throw malformed("invalid point list");
+            len+=count*Layout.POINT_BYTES;
+        }
+        if(len>bytes.byteSize()-offset || offset+len>MAX_BYTES) throw malformed("truncated variable element");
+        return len;
+    }
+
+    public static long elementSize(long node) {
+        // CSprite prefixes list pointers before the serialized slot. No
+        // read is made from the synthetic header outside that allocation.
+        long payload=Math.addExact(node,Layout.HEADER);
+        return size(allocationTail(payload),0,true);
+    }
+
+    private static long validated(long data) {
+        var bytes=allocationTail(data);
+        for(long offset=0;;) {
+            long count=size(bytes,offset,true);
+            if((Byte.toUnsignedInt(bytes.get(BYTE,offset))&Layout.TYPE_MASK)==0) return data;
+            offset+=count;
+        }
+    }
+
+    public static long copy(long dst,long src,long size) {
+        // Sprite3 just preserves a CGrSym between the CDC and its private
+        // frame. Passing an arbitrary span from generated code is rejected.
+        if(size!=Layout.SYM_SIZE) throw malformed("invalid symmetry copy");
+        int count=Math.toIntExact(size);
+        var source=NativeMemory.frameBytesRemaining(src)>=size
+            ? MemorySegment.ofArray(NativeMemory.readFrame(src,count))
+            : allocationTail(src).asSlice(0,size);
+        if(NativeMemory.frameBytesRemaining(dst)>=size) NativeMemory.writeFrame(dst,source.toArray(BYTE),count);
+        else MemorySegment.copy(source,0,allocationTail(dst),0,size);
+        return dst;
+    }
+
+    static String verify() {
+        try {
+            var lookup=MethodHandles.publicLookup();
+            var g=Class.forName("HcrtCompiledGraphics");
+            var storage=Class.forName("HcrtGameStorage");
+            var raster=Class.forName("HcrtSpriteRaster");
+            var create=lookup.findStatic(g,"DCNew",MethodType.methodType(long.class,long.class,long.class,long.class,long.class));
+            var drop=lookup.findStatic(g,"DCDel",MethodType.methodType(void.class,long.class));
+            var fill=lookup.findStatic(g,"DCFill",MethodType.methodType(void.class,long.class,long.class));
+            var symmetry=lookup.findStatic(storage,"DCSymmetrySet",
+                MethodType.methodType(long.class,long.class,long.class,long.class,long.class,long.class));
+            var plot=checked(lookup.findStatic(raster,"Sprite3B",
+                MethodType.methodType(void.class,long.class,long.class,long.class,long.class,long.class)));
+            long dc=(long)create.invokeExact(64L,64L,0L,0L);
+            try {
+                fill.invokeExact(dc,0L);
+                long sym=(long)symmetry.invokeExact(dc,29L,0L,29L,1L);
+                if(sym!=1) throw new AssertionError("Native sprite fixture symmetry failed");
+                var state=allocationTail(dc);
+                long flagOffset=HcrtRaster.layout(4);
+                state.set(INT,flagOffset,state.get(INT,flagOffset)|(int)HcrtRaster.layout(19));
+                for(int number : new int[]{7,8}) {
+                    try(var input=HcrtSprite.class.getResourceAsStream("/talons-bitmap-"+number+".bin")) {
+                        if(input==null) throw new IllegalStateException("Absent stock Talons fixture "+number);
+                        byte[] bytes=input.readAllBytes();
+                        long pointer=DataHeap.calloc(bytes.length,0);
+                        if(pointer==0) throw new OutOfMemoryError("HolyC sprite fixture");
+                        try {
+                            MemorySegment.copy(MemorySegment.ofArray(bytes),0,allocationTail(pointer),0,bytes.length);
+                            plot.invokeExact(dc,number==7?16L:31L,number==7?34L:9L,0L,pointer);
+                            try {
+                                plot.invokeExact(dc,0L,0L,0L,pointer+bytes.length);
+                                throw new AssertionError("Expired sprite start after binary payload accepted");
+                            } catch(IllegalArgumentException rejected) {}
+                        } finally { DataHeap.free(pointer); }
+                    }
+                }
+                var body=allocationTail(state.get(ValueLayout.JAVA_LONG_UNALIGNED,HcrtRaster.layout(5))).asSlice(0,4096);
+                var sha=java.security.MessageDigest.getInstance("SHA-256");
+                return "boot-graphics-sprite "+java.util.HexFormat.of().formatHex(sha.digest(body.toArray(BYTE)));
+            } finally { drop.invokeExact(dc); }
+        } catch(RuntimeException | Error failure) { throw failure; }
+        catch(Throwable failure) { throw new IllegalStateException("Verify original HolyC sprites",failure); }
+    }
+
+    public static MethodHandle checked(MethodHandle target) throws ReflectiveOperationException {
+        var lookup=MethodHandles.lookup();
+        var wellFormed=lookup.findStatic(HcrtSprite.class,"validated",MethodType.methodType(long.class,long.class));
+        var dc=lookup.findStatic(HcrtRaster.class,"spriteContext",MethodType.methodType(long.class,long.class));
+        var coord=lookup.findStatic(HcrtRaster.class,"bounded",MethodType.methodType(long.class,long.class));
+        return MethodHandles.filterArguments(target,0,dc,coord,coord,coord,wellFormed);
+    }
+}

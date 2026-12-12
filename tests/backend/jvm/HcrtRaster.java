@@ -21,7 +21,7 @@ public final class HcrtRaster {
             try {
                 var layout=Class.forName("HcrtRasterLayout");
                 var abi=MethodHandles.publicLookup().findStatic(layout,"RasterAbi",MethodType.methodType(long.class,long.class));
-                var values=new long[19];
+                var values=new long[20];
                 for(int i=0;i<values.length;i++) values[i]=(long)abi.invokeExact((long)i);
                 return values;
             } catch(Throwable failure) { throw new ExceptionInInitializerError(failure); }
@@ -72,7 +72,7 @@ public final class HcrtRaster {
         }
     }
 
-    private static long bounded(long value) {
+    static long bounded(long value) {
         // Original raster steps use 32:32 fixed point and signed pixel
         // counts. Reject values that can overflow that representation.
         if(value<-(1L<<20) || value>(1L<<20))
@@ -107,6 +107,17 @@ public final class HcrtRaster {
             bounded(dc.get(INT,abi[16]));
         }
         return address;
+    }
+
+    static long layout(int field) { return Layout.ABI[field]; }
+
+    static long spriteContext(long address) {
+        long dc=context(false,address);
+        var abi=Layout.ABI;
+        var state=range(dc,abi[0]);
+        range(state.get(LONG,abi[9]),16*8);
+        if(state.get(LONG,abi[10])==0) throw new IllegalArgumentException("Missing managed sprite transform");
+        return dc;
     }
 
     public static MethodHandle checked(String name,MethodHandle method) throws ReflectiveOperationException {

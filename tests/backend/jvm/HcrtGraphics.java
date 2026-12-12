@@ -145,6 +145,7 @@ public final class HcrtGraphics implements AutoCloseable {
                                   math.invoke(null,1L),math.invoke(null,2L),math.invoke(null,3L));
                 System.out.println(HcrtMatrix.verify());
                 System.out.println(HcrtRaster.verify());
+                System.out.println(HcrtSprite.verify());
                 System.out.printf("boot-graphics-circle %s%n",g.circleDigest());
                 var gameSettings=g.settings.getMethod("GameSettingsCheck");
                 System.out.printf("boot-graphics-settings %d%n",gameSettings.invoke(null));

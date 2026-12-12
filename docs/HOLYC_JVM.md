@@ -82,6 +82,43 @@ the native library and pass `--enable-native-access=ALL-UNNAMED` for the
 classpath example. This does not resolve Aiwnios globals, execute its HCRT on
 the JVM, or turn the whole operating environment into a Java library.
 
+## Automatically populate HCRT exports
+
+The desktop and prompt images built by `tools/build-jvm-image.py` read the
+native HCRT function inventory, including source links and parameter defaults,
+at build time. For each eligible scalar routine they recover the original
+source body and its HCRT function dependencies from the staged kernel sources,
+then compile that closure through the ordinary HolyC/AIR JVM exporter. This is
+offline generation: the running JAR does not need a native compiler or Wasm.
+
+The generated `hcrt-auto.tsv` records what was emitted and why other symbols
+were skipped. The JVM binds only the named method from each successful
+generated class and checks its exact descriptor against the native inventory.
+Existing checked host and HCRT adapters take precedence. No raw executable
+addresses or arbitrary class scans are used to make runtime bindings.
+
+`--module --frame-only` allows scalar routines to spill into bounded private
+frames. It rejects pointer parameters/results, unbound memory loads or stores,
+external data, and indirect call mappings. This is deliberately not generic
+parity for pointer, callback, varargs, asm, kernel, or platform ABIs. A routine
+whose exact source or dependency closure cannot be resolved is reported, not
+silently replaced. The source locator deliberately supports ordinary named
+kernel definitions; it does not reconstruct arbitrary preprocessor scopes.
+
+To check the generated exports against native Aiwnios (same source and boot
+image as the export):
+
+```sh
+python3 tests/backend/jvm/test_hcrt_exports.py Aiwnios.jar \
+  --jdk /path/to/jdk --native /path/to/aiwnios --boot /path/to/boot --automatic
+python3 tools/audit-jvm-exports.py Aiwnios.jar --jdk /path/to/jdk
+```
+
+The regression also verifies that a scalar argument cast to a pointer cannot
+bypass the private-frame exporter. On this x64 checkpoint, build the native
+oracle with `AIWN_JVM_HCRT_PROBE=ON`, `AIWN_BOOT_DEBUG=ON` and `AIWN_LTO=ON`;
+the non-LTO bootstrap currently fails in native `Misc_Caller`.
+
 ## Regression test
 
 On Linux with a JDK 22+ and native C compiler:

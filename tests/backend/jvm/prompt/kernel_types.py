@@ -34,6 +34,15 @@ def export_functions(work, lines):
         raise ValueError("Incomplete native HCRT function inventory")
     (work / "hcrt-functions.tsv").write_bytes(b"AIWNIOS-HCRT-FUNCTIONS-2\n" +
             b"\n".join(functions[k] for k in sorted(functions)) + b"\n")
+    sources = {}
+    pattern = rb"hcrt-src ([A-Za-z_]\w*) FL:(?:[A-Za-z]:|::)/Src/([A-Za-z_][A-Za-z0-9_]*\.(?:HC|HH)),(\d+)"
+    for line in lines:
+        match = re.fullmatch(pattern, line)
+        if match and match[1] in functions:
+            sources[match[1]] = (match[2], match[3])
+    (work / "hcrt-sources.tsv").write_bytes(
+        b"\n".join(b"\t".join((name, *sources[name])) for name in sorted(sources)) + b"\n")
+
 
 
 def export(work, binary, boot):
@@ -79,6 +88,12 @@ def export(work, binary, boot):
     # Hash bucket enumeration order is not meaningful.
     rows.sort(key=lambda p: p[1])
     (work / RESOURCE).write_bytes(b"AIWNIOS-KERNEL-TYPES-1\n" + b"\n".join(b"\t".join(p) for p in rows) + b"\n")
+    # All source harvesting and AIR emission is offline, tied to the same
+    # native image that supplied the live hash table and function ABI.
+    import sys
+    subprocess.run([sys.executable,HERE/"auto_hcrt.py",binary,boot,work],
+                   check=True,timeout=180,env=env)
+
 
 def compile_guest(work, binary, boot, root):
     import sys

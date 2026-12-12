@@ -838,6 +838,8 @@ public final class PromptHost {
             long i64=(long)s.typeInfo.invokeExact(0L,19L), f64=(long)s.typeInfo.invokeExact(0L,18L);
             registerKernelContext(s);
             registerDesktop(s,i64,f64);
+            for (var target : KernelExports.automatic(s.guest.getClassLoader(), s.platformFunctions.keySet()))
+                registerExport(s,target);
         }
         bindRecords(s);
         var bind=method(s.guest,"PromptBindSymbol",void.class,5);

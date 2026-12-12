@@ -78,6 +78,7 @@ U0 JVMInspectFunctions()
     for (slot=0;slot<=h->mask;slot++)
       for (fn=h->body[slot];fn;fn=fn->next) {
         if (fn->type&HTT_FUN && fn->str && HashFind(fn->str,Fs->hash_table,HTT_FUN)==fn) {
+          if (fn->src_link) "hcrt-src %s %s\n",fn->str,fn->src_link;
           "hcrt-fn %s %d %d %d %d",fn->str,fn->type,fn->flags,fn->arg_cnt,!!fn->exe_addr;
           JVMInspectType(fn->return_class);
           m=fn->member_lst_and_root;

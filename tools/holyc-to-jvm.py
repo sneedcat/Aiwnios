@@ -17,6 +17,8 @@ def main():
     parser.add_argument("output", type=Path, help="new .class file (basename is the class name)")
     parser.add_argument("--unsafe", action="store_true",
                         help="allow native pointers and scalar memory access; requires NativeMemory")
+    parser.add_argument("--frame-only", action="store_true",
+                        help="allow bounded local frame spills, but no raw guest memory or pointers")
     parser.add_argument("--module", action="store_true", help="link the named HolyC functions into one class")
     parser.add_argument("--globals", default="", help="comma-separated I64/U64 globals for --module")
     parser.add_argument("--initialize",
@@ -33,6 +35,9 @@ def main():
     parser.add_argument("--managed-indirect", default="", metavar="METHOD[,METHOD...]",
                         help="allow selected module methods to call registered JVM handles indirectly")
     args = parser.parse_args()
+    if args.frame_only and (not args.module or args.unsafe or args.globals or args.data_import
+                            or args.code_address or args.managed_indirect):
+        parser.error("--frame-only requires --module and cannot enable external memory or indirect calls")
     output = args.output.absolute()
     methods = args.function.split(",") if args.module else [args.function]
     globals_ = args.globals.split(",") if args.globals else []
@@ -120,7 +125,8 @@ def main():
             'Cmp("Module.HC",NULL,NULL);\nExitAiwnios(0);\n')
         staged = work / "Export.class"
         env.update(AIWN_AIR_JVM_FUNCTION=args.function, AIWN_AIR_JVM_CLASS=output.stem,
-                   AIWN_AIR_JVM_OUTPUT=str(staged), AIWN_AIR_JVM_UNSAFE=str(int(args.unsafe)))
+                   AIWN_AIR_JVM_OUTPUT=str(staged), AIWN_AIR_JVM_UNSAFE=str(int(args.unsafe)),
+                   AIWN_AIR_JVM_FRAME_ONLY=str(int(args.frame_only)))
         try:
             result = subprocess.run([binary, "-F", "-dc", "Export.HC"], env=env, cwd=work,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

@@ -5,6 +5,7 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 from prompt.probe import persistent_cases
@@ -167,6 +168,39 @@ GEOMETRY_CASES = [
     ("1+;", "error"), ("51;", 51),
 ]
 
+# Calls exercising the automatic HCRT path, not seed names for the generator.
+# These routines had neither a JVM binding nor an emitted body in the baseline.
+AUTOMATIC_CASES = [
+    ("Bcd2Bin(0);", 0),
+    ("Bcd2Bin(0x19075);", 19075),
+    ("Bcd2Bin(0x9876543210123456);", 9876543210123456),
+    ("I64 DecodeThenAdd(U64 code,I64 extra){return Bcd2Bin(code)+extra;}", None),
+    ("DecodeThenAdd(0x124,7);", 131),
+    ("Note2Ona(3);", 51),
+    ("Note2Ona(2,5);", 74),
+    ("Ona2Note(Note2Ona(2,5));", 2),
+    ("Ona2Octave(Note2Ona(2,5));", 5),
+    ("Cosh(0.);", 1.0), ("Sinh(0.);", 0.0),
+    ("LowPass1(0.,2.5,19.5);", 2.5),
+    ("1+;", "error"),
+    ("Bcd2Bin(0x51);", 51),
+]
+
+
+def verify_frame_guard(binary, boot, work):
+    """Compile only: scalar ABI must not be a backdoor to raw guest memory."""
+    source = work / "NotAFrame.HC"
+    source.write_text("I64 NonFrameRead(I64 address) {return address(I64*)[0];}\n")
+    output = work / "NotAFrame.class"
+    exporter = HERE.parents[2] / "tools/holyc-to-jvm.py"
+    run = subprocess.run([sys.executable, exporter, "--module", "--frame-only",
+                          binary, boot, source, "NonFrameRead", output],
+                         capture_output=True, text=True, timeout=30)
+    if run.returncode == 0 or output.exists() or "not rooted in a private frame" not in run.stderr:
+        raise ValueError(f"Expected JVM private-frame guard: {run.stderr[-1200:]!r}")
+    print("Private-frame exporter rejected a load not derived from its frame.")
+
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -174,6 +208,8 @@ def main():
     parser.add_argument("--native", type=Path, required=True)
     parser.add_argument("--boot", type=Path, required=True)
     parser.add_argument("--jdk", type=Path, required=True)
+    parser.add_argument("--automatic", action="store_true",
+                        help="exercise automatically emitted and linked HCRT functions")
     args = parser.parse_args()
     jdk = args.jdk.resolve() / "bin"
     with tempfile.TemporaryDirectory(prefix="aiwn-hcrt-exports-") as directory:
@@ -195,6 +231,11 @@ def main():
                 "-cp", os.pathsep.join(map(str, (isolate, jar))), "aiwnios.runtime.PromptOracle"]
         options = dict(cwd=isolate, env={"PATH": "", "LC_ALL": "C"},
                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if args.automatic:
+            verify_frame_guard(args.native.resolve(), args.boot.resolve(), work)
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "automatic-exports", AUTOMATIC_CASES, b"session 12 1 51\ndefinitions 1")
+            return
         subprocess.run([*java[:-1], "aiwnios.runtime.StorageExportOracle"], cwd=isolate,
                        env=options["env"], check=True, timeout=30)
         persistent_cases(args.native.resolve(), native, env, java, options,

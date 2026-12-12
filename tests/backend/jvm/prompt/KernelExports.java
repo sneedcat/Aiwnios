@@ -114,6 +114,55 @@ final class KernelExports {
         return new Target(fn, handle);
     }
 
+    /** Load only entries explicitly emitted into the image manifest. Existing
+     * checked host or HCRT bindings take precedence over automatic exports. */
+    static List<Target> automatic(ClassLoader loader, java.util.Set<String> existing)
+            throws ReflectiveOperationException {
+        var list = new ArrayList<Target>();
+        var seen = new java.util.HashSet<String>();
+        try (var in = KernelExports.class.getResourceAsStream("/hcrt-auto.tsv")) {
+            if (in == null)
+                return List.of(); // compatible with pre-automatic images
+            try (var lines = new BufferedReader(new InputStreamReader(in, StandardCharsets.US_ASCII))) {
+                if (!"AIWNIOS-HCRT-AUTO-1".equals(lines.readLine()))
+                    throw new IllegalStateException("Unexpected automatic HCRT manifest");
+                for (String line; (line = lines.readLine()) != null;) {
+                    var fields = line.split("\t", -1);
+                    if (line.length() > 4096 || fields.length != 4 ||
+                        !fields[0].matches("[A-Za-z_][A-Za-z_0-9]*") ||
+                        !FUNCTIONS.containsKey(fields[0]) || !seen.add(fields[0]))
+                        throw new IllegalStateException("Malformed automatic HCRT manifest");
+                    String name = fields[0];
+                    if (!fields[2].equals("emitted")) {
+                        if (!fields[1].equals("-") ||
+                            !List.of("not-emitted", "blocked-dependency", "compiler-rejected").contains(fields[2]))
+                            throw new IllegalStateException("Invalid automatic HCRT state: " + name);
+                        continue;
+                    }
+                    String owner = fields[1];
+                    var fn = signature(name);
+                    if (!owner.equals("HcrtAuto_" + name) || !autoScalar(fn.result()) ||
+                        fn.args().stream().anyMatch(a -> !autoScalar(a) || (a.flags() & 30) != 0))
+                        throw new IllegalStateException("Invalid automatic HCRT binding: " + name);
+                    if (existing.contains(name))
+                        continue;
+                    var klass = Class.forName(owner, false, loader);
+                    var handle = MethodHandles.publicLookup().findStatic(klass, name, fn.descriptor());
+                    list.add(target(name, handle));
+                }
+                if (!seen.equals(FUNCTIONS.keySet()))
+                    throw new IllegalStateException("Incomplete automatic HCRT manifest");
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot read automatic HCRT manifest", e);
+        }
+        return List.copyOf(list);
+    }
+
+    private static boolean autoScalar(Type type) {
+        return type.depth() == 0 && type.raw() >= 1 && type.raw() <= 10 && type.raw() != 9;
+    }
+
     private static long record(long size, long address) {
         var tail = DataHeap.currentOwner().allocationTail(address);
         if (tail == null || tail.byteSize() < size)

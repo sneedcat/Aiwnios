@@ -25,6 +25,15 @@ CLASSES = {
 def resources(root):
     yield from (root / name for name in RESOURCES)
     yield from sorted((root / "lex-tables").glob("*.bin"))
+    auto = root / "hcrt-auto.tsv"
+    if auto.is_file():
+        yield auto
+        for line in auto.read_text("ascii").splitlines()[1:]:
+            name, owner, status, _ = line.split("\t")
+            if status == "emitted":
+                if not re.fullmatch(r"[A-Za-z_]\w*", name, re.ASCII) or owner != "HcrtAuto_" + name:
+                    raise ValueError("Invalid automatic HCRT class")
+                yield root / (owner + ".class")
 
 
 def prepare(binary, root, out, air, jdk):

@@ -111,17 +111,30 @@ I64 SpriteAbi(I64 field) {
     if len(cases) != len(SUPPORTED):
         raise ValueError("Original HolyC sprite renderer layout changed")
     plot = first + b"    switch (tmpg->type&SPG_TYPE_MASK) {\n" + b"".join(cases) + b"    }\n    if (just_one_elem) break;" + last
+    # Only these two Sprite3 handlers own mutable point copies. Do not
+    # route caller-owned geometry to the in-place Gr3Mesh specialization.
+    for field in (b"mu", b"pmu"):
+        count = b"tmpg->" + field + b".vertex_cnt"
+        if (plot.count(b"p2=p=MAlloc(" + count + b"*sizeof(CD3I32));") != 1 or
+                plot.count(b"Gr3Mesh(dc," + count + b",p,") != 1):
+            raise ValueError("Sprite3 mesh copy changed")
+    if plot.count(b"Gr3Mesh(") != 2 or plot.count(b"Free(p);") != 2:
+        raise ValueError("Unexpected Sprite3 mesh call")
+    plot = (b"extern U8 *JvmDrawAlloc(I64 size); extern U0 JvmDrawFree(U8 *p);\n"
+            + plot.replace(b"p2=p=MAlloc(", b"p2=p=JvmDrawAlloc(")
+                  .replace(b"Free(p);", b"JvmDrawFree(p);"))
     emit("HcrtSpriteRaster", body("GrMath.HC",b"public U0 DCThickScale(",b"public I64 *Mat4x4TranslationEqu(")
          + b"\n" + plot, "DCThickScale,Sprite3,Sprite3B", {
             "MemCpy": f"{BRIDGE}.copy:(JJJ)J@3",
             "CAlloc": "aiwnios/runtime/DataHeap.calloc:(JJ)J",
-            "MAlloc": "aiwnios/runtime/DataHeap.malloc:(JJ)J",
+            "JvmDrawAlloc": f"{BRIDGE}.drawAlloc:(J)J",
+            "JvmDrawFree": f"{BRIDGE}.drawFree:(J)V",
             "Free": f"{HOST}.free:(J)V",
             "GrPlot3": "HcrtRaster3D.GrPlot3:(JJJJ)J",
             "GrLine3": "HcrtRaster3D.GrLine3:(JJJJJJJJJ)J",
             "GrBlot3": "HcrtRaster3D.GrBlot3:(JJJJJ)J",
             "GrRect3": "HcrtRasterRectangle.GrRect3:(JJJJJJ)J",
-            "Gr3Mesh": "HcrtRasterMesh.Gr3Mesh:(JJJJJ)J",
+            "Gr3Mesh": "HcrtRasterMesh.JvmSpriteMesh:(JJJJJ)J",
             "SpriteElemSize": f"{BRIDGE}.elementSize:(J)J",
          })
 

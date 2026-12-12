@@ -262,11 +262,76 @@ public final class HcrtSprite {
         catch(Throwable failure) { throw new IllegalStateException("Verify original HolyC sprites",failure); }
     }
 
+    // The internal point buffer belongs to this Sprite3 invocation, but
+    // lighting callbacks can borrow it on another thread. Keep it shared.
+    // On a thrown callback, release only live blocks from this invocation.
+    private static final ThreadLocal<DrawScope> draws=new ThreadLocal<>();
+    private static final class DrawScope implements AutoCloseable {
+        final DataHeap owner=DataHeap.currentOwner();
+        final DrawScope previous=draws.get();
+        final java.util.HashMap<Long,MemorySegment> live=new java.util.HashMap<>();
+
+        DrawScope() { draws.set(this); }
+        @Override public void close() {
+            try {
+                synchronized(owner) {
+                    for(var block:live.values())
+                        if(block.scope().isAlive()) DataHeap.free(block.address());
+                }
+            } finally {
+                if(previous==null) draws.remove(); else draws.set(previous);
+            }
+        }
+    }
+
+    private static DrawScope drawScope() {
+        var scope=draws.get();
+        if(scope==null || scope.owner!=DataHeap.currentOwner())
+            throw new IllegalStateException("No active sprite draw in this heap");
+        return scope;
+    }
+
+    public static long drawAlloc(long bytes) {
+        var scope=drawScope();
+        if(bytes==0) return 0;
+        long p=DataHeap.malloc(bytes,0);
+        if(p==0) throw new OutOfMemoryError("HolyC sprite vertices");
+        try {
+            scope.live.put(p,scope.owner.allocation(p));
+            return p;
+        } catch(Throwable failure) {
+            DataHeap.free(p);
+            throw failure;
+        }
+    }
+
+    public static void drawFree(long p) {
+        if(p==0) return;
+        var scope=drawScope();
+        synchronized(scope.owner) {
+            var block=scope.live.remove(p);
+            if(block==null || !block.scope().isAlive()) throw malformed("not a live sprite vertex buffer");
+            DataHeap.free(p);
+        }
+    }
+
+    private static void draw(MethodHandle generated,long dc,long x,long y,long z,long sprite,long one)
+            throws Throwable {
+        try(var ignored=new DrawScope()) {
+            generated.invokeExact(dc,x,y,z,sprite,one);
+        }
+    }
+
     public static MethodHandle checked(MethodHandle target) throws ReflectiveOperationException {
         var lookup=MethodHandles.lookup();
         var wellFormed=lookup.findStatic(HcrtSprite.class,"validated",MethodType.methodType(long.class,long.class));
         var dc=lookup.findStatic(HcrtRaster.class,"spriteContext",MethodType.methodType(long.class,long.class));
         var coord=lookup.findStatic(HcrtRaster.class,"bounded",MethodType.methodType(long.class,long.class));
-        return MethodHandles.filterArguments(target,0,dc,coord,coord,coord,wellFormed);
+        boolean translated=target.type().parameterCount()==5;
+        if(translated) target=MethodHandles.dropArguments(target,5,long.class);
+        var scoped=lookup.findStatic(HcrtSprite.class,"draw",
+            target.type().insertParameterTypes(0,MethodHandle.class)).bindTo(target);
+        if(translated) scoped=MethodHandles.insertArguments(scoped,5,0L);
+        return MethodHandles.filterArguments(scoped,0,dc,coord,coord,coord,wellFormed);
     }
 }

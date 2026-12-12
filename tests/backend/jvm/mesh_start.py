@@ -26,15 +26,34 @@ def prepare(binary, root, out, env):
         "GrHLine": "HcrtRaster3D.GrHLine:(JJJJJJ)J",
         "GrVLine": "HcrtRaster3D.GrVLine:(JJJJJJ)J",
     })
+    mesh = body("GrComposites.HC", b"public I64 Gr3Mesh(", b"#help_index")
+    # Only Sprite3 passes a freshly allocated vertex copy. Read each point
+    # before overwriting it, retain the shared lifetime for managed lighting,
+    # and leave the separate reflected buffer untouched. Public Gr3Mesh must
+    # still preserve its caller's input.
+    owned = mesh
+    for old, new in (
+        (b"public I64 Gr3Mesh(", b"I64 JvmSpriteMesh("),
+        (b"dst=pt=MAlloc(sizeof(CD3I32)*vertex_cnt);", b"dst=pt=p;"),
+        (b"Free(pt);", b""),
+        (b"dst=pt_sym=MAlloc(", b"dst=pt_sym=JvmDrawAlloc("),
+        (b"Free(pt_sym);", b"JvmDrawFree(pt_sym);"),
+    ):
+        if owned.count(old) != 1:
+            raise ValueError("Gr3Mesh scratch ownership changed")
+        owned = owned.replace(old, new)
     program = (
-        body("GrComposites.HC", b"public I64 GrFillPoly3(", b"public I64 GrRectB(")
-        + body("GrComposites.HC", b"public I64 Gr3Mesh(", b"#help_index")
+        b"extern U8 *JvmDrawAlloc(I64 size); extern U0 JvmDrawFree(U8 *p);\n"
+        + body("GrComposites.HC", b"public I64 GrFillPoly3(", b"public I64 GrRectB(")
+        + mesh + owned
     )
     program = (b"extern U0 JvmBorrowTransform(I64 target,CDC *dc,I64 *x,I64 *y,I64 *z);\n"
                b"extern U0 JvmBorrowLighting(I64 target,CDC *dc,CD3I32 *a,CD3I32 *b,CD3I32 *c,CColorROPU32 color);\n"
                + re.sub(rb"\(\*dc->transform\)\(dc,", b"JvmBorrowTransform(dc->transform,dc,", program))
     program = re.sub(rb"\(\*dc->lighting\)\(dc,", b"JvmBorrowLighting(dc->lighting,dc,", program)
-    emit("HcrtRasterMesh", program, "GrFillPoly3,Gr3Mesh", {
+    emit("HcrtRasterMesh", program, "GrFillPoly3,Gr3Mesh,JvmSpriteMesh", {
+        "JvmDrawAlloc": "aiwnios/runtime/HcrtSprite.drawAlloc:(J)J",
+        "JvmDrawFree": "aiwnios/runtime/HcrtSprite.drawFree:(J)V",
         "DCReflect": "HcrtGameStorage.DCReflect:(JJJJ)V@e",
         "GrFillTri0": "HcrtRasterTriangle.GrFillTri0:(JJJJ)J@e",
         "MAlloc": "aiwnios/runtime/DataHeap.malloc:(JJ)J",

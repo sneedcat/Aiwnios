@@ -672,6 +672,11 @@ def package(image,out):
     write_relocations(out,data,uses,report,callbacks,memory,records)
     (out/"hcrt-auto.tsv").write_text("AIWNIOS-HCRT-AUTO-1\n" +
         "".join("\t".join(r)+"\n" for r in report),encoding="ascii")
+    kernel_manifest=image/"kernel.tsv"
+    if kernel_manifest.is_file():
+        shutil.copyfile(kernel_manifest,out/"hcrt-kernel.tsv")
+        for cls in sorted(image.glob("HcrtKernel_*.class")):
+            shutil.copyfile(cls,out/cls.name)
     print(f"Automatic HCRT: {seen} Cmp definitions, {written} AIR classes, "
           f"{sum(r[2]=='emitted' for r in report)}/{len(symbols)} public ABI exports",flush=True)
 

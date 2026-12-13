@@ -33,6 +33,7 @@ typedef struct {
   size_t count, cap;
   uint64_t bytes;
 } AirJvmImageInit;
+typedef struct AirJvmRawNode AirJvmRawNode;
 typedef struct {
   const char *dir;
   FILE *report, *symbols;
@@ -47,6 +48,7 @@ typedef struct {
   unsigned char ambiguous[JVM_IMAGE_LIMIT];
   size_t nrecords;
   AirJvmImageNode *nodes;
+  AirJvmRawNode *raw;
   size_t count;
   char *excludes;
   const char *excluded[JVM_MODULE_LIMIT];
@@ -253,6 +255,7 @@ static int air_jvm_image_id(const HcCHashFun *fun) {
   return (int)img->count++;
 }
 
+static void air_jvm_drop_raw_id(int id);
 static AirJvmImageNode *air_jvm_image_begin(CCmpCtrl *cc, const CLFuncInfo *info) {
   AirJvmImage *img = &air_jvm_image;
   if (!img->nodes || img->failed || !info->is_aot || !cc->backend_user_data4 ||
@@ -268,6 +271,7 @@ static AirJvmImageNode *air_jvm_image_begin(CCmpCtrl *cc, const CLFuncInfo *info
    * identity and final code offset again at seal. */
   if (node->seen) {
     air_jvm_drop_body(&node->body);
+    air_jvm_drop_raw_id(id);
     *node = (AirJvmImageNode){.fun=fun};
   }
   node->seen = 1;
@@ -1068,8 +1072,12 @@ static int air_jvm_image_owned(AirJvmCapture *c, const int *ids) {
   return 1;
 }
 
+#include "backend/jvm_kernel_image.inc"
+
 static void air_jvm_image_capture(AirJvmImageNode *node, const CLFuncInfo *info,
                                   const AirFunction *f, const DataItem *data, unsigned ndata) {
+  air_jvm_image_capture_raw(air_jvm_image.raw + (node - air_jvm_image.nodes),
+                            node->fun, info, f, data, ndata);
   AirJvmModuleCapture *m = &air_jvm_module;
   AirJvmCapture *c = &node->body;
   AirJvmRequest req = {.module_methods="image", .checked_memory=1, .image=1};
@@ -1392,6 +1400,7 @@ static int64_t air_jvm_image_scope(void *table, int64_t op) {
         !(img->init = calloc(JVM_IMAGE_LIMIT,sizeof *img->init)) ||
         !(img->data = calloc(JVM_IMAGE_LIMIT,sizeof *img->data)) ||
         !(img->nodes = calloc(JVM_IMAGE_LIMIT,sizeof *img->nodes)) ||
+        !(img->raw = calloc(JVM_IMAGE_LIMIT,sizeof *img->raw)) ||
         air_jvm_read_imports(m,air_jvm_config()->module_imports,0)) img->failed = 1;
     if (!img->failed) {
       img->nexcluded = air_jvm_split(img->excludes,img->excluded,1,&ok);
@@ -1409,6 +1418,7 @@ static int64_t air_jvm_image_scope(void *table, int64_t op) {
   if (op==1 && !img->failed) air_jvm_image_seal_data();
   for (size_t i = 0; op==1 && !img->failed && i < img->count; ++i)
     if (img->nodes[i].seen) { ++seen; emitted += air_jvm_image_emit((unsigned)i); }
+  if (op==1 && !img->failed) air_jvm_image_emit_kernel();
   if (op==1 && !img->failed) air_jvm_seal_records();
   if (img->symbols) {
     if (op==1 && !img->failed) fprintf(img->symbols,"end\n");
@@ -1423,9 +1433,12 @@ static int64_t air_jvm_image_scope(void *table, int64_t op) {
   int ok = !img->failed && op == 1;
   if (!ok) fprintf(stderr,"air-jvm: incomplete AOT image, discard generated files\n");
   else fprintf(stderr,"air-jvm: Cmp captured %zu bodies and emitted %zu classes\n",seen,emitted);
-  for (size_t i = 0; i < img->count; ++i) air_jvm_drop_body(&img->nodes[i].body);
+  for (size_t i = 0; i < img->count; ++i) {
+    air_jvm_drop_body(&img->nodes[i].body);
+    if (img->raw) air_jvm_drop_raw(&img->raw[i]);
+  }
   for (size_t i = 0; i < img->ndata; ++i) free(img->init[i].v);
-  free(img->init); free(img->data); free(img->nodes); free(img->excludes); free(img->literals);
+  free(img->init); free(img->data); free(img->nodes); free(img->raw); free(img->excludes); free(img->literals);
   *img = (AirJvmImage){0};
   air_jvm_module_drop();
   return ok;

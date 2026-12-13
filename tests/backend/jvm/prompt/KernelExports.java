@@ -65,6 +65,16 @@ final class KernelExports {
             }
             return Map.copyOf(defaults);
         }
+
+        Map<Integer, Long> kernelDefaults() {
+            var defaults = new LinkedHashMap<Integer, Long>();
+            for (int i = 0; i < args.size(); i++) {
+                var arg = args.get(i);
+                if (arg.scalarDefault() != null) defaults.put(i, arg.scalarDefault());
+                else if ((arg.flags() & 1) != 0) defaults.put(i, 0L);
+            }
+            return Map.copyOf(defaults);
+        }
     }
 
     record Target(Prototype signature, MethodHandle handle) {}
@@ -551,10 +561,20 @@ final class KernelExports {
     }
 
     private static long wordTruth(long value) { return value==0?0:1; }
+    public static double arg(double x, double y) { return Math.atan2(y, x); }
+    public static double log2(double x) { return Math.log(x) / Math.log(2.0); }
+    public static double pow10(double x) { return Math.pow(10.0, x); }
+    public static double round(double x) {
+        if (!Double.isFinite(x) || x == 0.0) return x;
+        return x > 0.0 ? Math.floor(x + 0.5) : Math.ceil(x - 0.5);
+    }
+    public static long bsf(long x) { return x == 0 ? -1L : Long.numberOfTrailingZeros(x); }
+    public static long bsr(long x) { return x == 0 ? -1L : 63L - Long.numberOfLeadingZeros(x); }
 
     static List<Target> scalars() throws ReflectiveOperationException {
         var result = new ArrayList<Target>();
         var lookup = MethodHandles.publicLookup();
+        var self = MethodHandles.lookup();
         for (String name : List.of("Sin", "Cos", "Tan", "ASin", "ACos", "ATan", "Exp", "Log10",
                                    "Ln", "Floor", "Ceil", "MinI64", "MaxI64")) {
             String method = switch (name) {
@@ -565,9 +585,13 @@ final class KernelExports {
             };
             result.add(target(name, lookup.findStatic(Math.class, method, signature(name).descriptor())));
         }
+        for (String name : List.of("Arg", "Log2", "Pow10", "Round", "Bsf", "Bsr")) {
+            result.add(target(name, self.findStatic(KernelExports.class,
+                name.toLowerCase(Locale.ROOT), signature(name).descriptor())));
+        }
         result.add(target("BCnt", lookup.findStatic(Long.class, "bitCount",
             MethodType.methodType(int.class, long.class)).asType(signature("BCnt").descriptor())));
-        result.add(target("ToBool", MethodHandles.lookup().findStatic(KernelExports.class,
+        result.add(target("ToBool", self.findStatic(KernelExports.class,
             "wordTruth", signature("ToBool").descriptor())));
         for (String name : List.of("ToF64", "ToI64")) {
             var type = signature(name).descriptor();

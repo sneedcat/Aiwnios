@@ -51,6 +51,7 @@ public final class PromptHost {
 
     private static final class Session {
         final BoundedLinks.Cache boundedCache=new BoundedLinks.Cache();
+        double volume=1.0;
         final Map<String,Forward> forwards=new LinkedHashMap<>();
         final DataHeap heap;
         final GuestTerminal terminal;
@@ -623,9 +624,14 @@ public final class PromptHost {
     }
 
     private static void registerExport(Session s,KernelExports.Target target,boolean guestMemory) throws ReflectiveOperationException {
+        registerExport(s,target,guestMemory,target.signature().defaults());
+    }
+
+    private static void registerExport(Session s,KernelExports.Target target,boolean guestMemory,
+                                       Map<Integer,Long> defaults) throws ReflectiveOperationException {
         var fn=target.signature();
         var handle=target.handle();
-        if(fn.name().equals("DirCur") || fn.name().equals("StrNew") ||
+        if(fn.name().equals("DirCur") || fn.name().equals("StrNew") || fn.name().equals("__StrNew") ||
              fn.name().startsWith("Mat4x4") && fn.name().endsWith("New")) {
             var lookup=MethodHandles.lookup();
             var unary=MethodType.methodType(long.class,Session.class,long.class);
@@ -641,7 +647,7 @@ public final class PromptHost {
         }
         registerPlatform(s,fn.name(),handle,parameter(fn.result()),carrier(fn.result()),
             fn.args().stream().map(PromptHost::parameter).toList(),
-            fn.args().stream().map(PromptHost::carrier).toList(),fn.defaults(),guestMemory);
+            fn.args().stream().map(PromptHost::carrier).toList(),defaults,guestMemory);
     }
 
     // Per-session data survives compiler resets. Never carry the previous
@@ -915,6 +921,40 @@ public final class PromptHost {
         }
     }
 
+    private static final java.security.SecureRandom ENTROPY=new java.security.SecureRandom();
+    private static long csprng(long buf,long sz) {
+        if(buf==0 || sz<0) return 0;
+        if(sz==0) return 1;
+        if(sz>(1<<20)) throw new IllegalArgumentException("CSPRNG request exceeds limit");
+        var view=DataHeap.currentOwner().viewTail(buf);
+        if(view==null || view.byteSize()<sz) throw new IndexOutOfBoundsException("CSPRNG buffer outside guest memory");
+        byte[] bytes=new byte[(int)sz];
+        ENTROPY.nextBytes(bytes);
+        DataHeap.View.copy(MemorySegment.ofArray(bytes),0,view,0,bytes.length);
+        return 1;
+    }
+    private static long isCmdLineMode(Session s) { return s.terminal==null ? 1L : 0L; }
+    private static long isValidPtr(long p) { return p!=0 && DataHeap.currentOwner().containsRange(p,1) ? 1L : 0L; }
+    private static double getVolume(Session s) { return s.volume; }
+    private static void setVolume(Session s,double v) { s.volume=Math.max(0.0,Math.min(1.0,Double.isFinite(v)?v:0.0)); }
+    private static long sixtyFps() { return 1L; }
+    private static void sleepMillis(long ms) {
+        if(ms<=0) return;
+        try { Thread.sleep(Math.min(ms,60_000L)); }
+        catch(InterruptedException ex) { Thread.currentThread().interrupt(); }
+    }
+    private static void sleepMicros(long us) {
+        if(us<=0) return;
+        long capped=Math.min(us,60_000_000L);
+        try { Thread.sleep(capped/1000L,(int)((capped%1000L)*1000L)); }
+        catch(InterruptedException ex) { Thread.currentThread().interrupt(); }
+    }
+    private static void writeProtectMemCpy(long dst,long src,long n) { LiveDataMemory.MemCpy(dst,src,n); }
+    private static long nowCDate(MethodHandle unix2CDate) throws Throwable {
+        return (long)unix2CDate.invokeExact(GuestHostIO.unixNow());
+    }
+    private static void vfsTruncate(long ptr,long size) { GuestHostIO.truncate(ptr,size); }
+
     private static void registerKernelContext(Session s) throws Throwable {
         try {
             Class.forName("HolyCKernelTypes",false,s.guest.getClassLoader());
@@ -935,14 +975,62 @@ public final class PromptHost {
             registerExport(s,KernelExports.target(name,lookup.findStatic(LiveDataMemory.class,method,
                 KernelExports.signature(name).descriptor())),true);
         }
-        for(var name:List.of("MAlloc","CAlloc"))
+        for(var name:List.of("MAlloc","CAlloc","__MAlloc","__CAlloc"))
             registerExport(s,KernelExports.target(name,lookup.findVirtual(DataHeap.GuestBlocks.class,"allocate",
                 KernelExports.signature(name).descriptor()).bindTo(s.ownedBlocks)));
         registerExport(s,KernelExports.target("MSize",lookup.findStatic(DataHeap.class,"msize",
             KernelExports.signature("MSize").descriptor())),true);
-        registerExport(s,KernelExports.target("StrNew",lookup.findStatic(GuestStrings.class,"strNew",
-            KernelExports.signature("StrNew").descriptor())));
-        registerExport(s,KernelExports.target("Unix2CDate",kernelMethod(s,"Unix2CDate",long.class,1)));
+        for(var name:List.of("StrNew","__StrNew"))
+            registerExport(s,KernelExports.target(name,lookup.findStatic(GuestStrings.class,"strNew",
+                KernelExports.signature(name).descriptor())));
+        var unix2CDate=kernelMethod(s,"Unix2CDate",long.class,1);
+        registerExport(s,KernelExports.target("Unix2CDate",unix2CDate));
+        registerExport(s,KernelExports.target("Now",lookup.findStatic(PromptHost.class,"nowCDate",
+            MethodType.methodType(long.class,MethodHandle.class)).bindTo(unix2CDate)));
+        registerExport(s,KernelExports.target("UnixNow",lookup.findStatic(GuestHostIO.class,"unixNow",
+            KernelExports.signature("UnixNow").descriptor())));
+        registerExport(s,KernelExports.target("FUnixTime",lookup.findStatic(GuestHostIO.class,"fileUnixTime",
+            KernelExports.signature("FUnixTime").descriptor())),true);
+        for(var pair:Map.ofEntries(
+                Map.entry("VFsSetDrv","setDrive"),Map.entry("VFsSetPwd","setPwd"),
+                Map.entry("VFsExists","exists"),Map.entry("VFsIsDir","isDir"),
+                Map.entry("VFsFSize","fileSize"),Map.entry("VFsDirMk","mkdir"),
+                Map.entry("VFsFRead","read"),Map.entry("VFsFWrite","write"),
+                Map.entry("VFsDir","list"),Map.entry("VFsFOpen","open"),
+                Map.entry("VFsFClose","closeFile"),Map.entry("VFsFSeek","seek"),
+                Map.entry("VFsFBlkRead","blockRead"),Map.entry("VFsFBlkWrite","blockWrite"),
+                Map.entry("VFsDel","delete"),Map.entry("PutS2","putS"),
+                Map.entry("DbgPutS","putS"),Map.entry("CmdLineGetStr","cmdLineGetStr")).entrySet()) {
+            var fn=KernelExports.signature(pair.getKey());
+            var mh=lookup.findStatic(GuestHostIO.class,pair.getValue(),fn.descriptor());
+            if(pair.getKey().equals("VFsFRead") || pair.getKey().equals("VFsDir") || pair.getKey().equals("CmdLineGetStr")) {
+                var owned=lookup.findStatic(PromptHost.class,"rememberAllocation",
+                    MethodType.methodType(long.class,Session.class,long.class)).bindTo(s);
+                mh=MethodHandles.filterReturnValue(mh,owned);
+            }
+            registerExport(s,KernelExports.target(pair.getKey(),mh),true);
+        }
+        registerExport(s,KernelExports.target("VFsFTrunc",lookup.findStatic(PromptHost.class,"vfsTruncate",
+            KernelExports.signature("VFsFTrunc").descriptor())),true);
+        registerExport(s,KernelExports.target("CSPRNG",lookup.findStatic(PromptHost.class,"csprng",
+            KernelExports.signature("CSPRNG").descriptor())),true);
+        for(var name:List.of("IsCmdLineMode","IsCmdLineMode2"))
+            registerExport(s,KernelExports.target(name,lookup.findStatic(PromptHost.class,"isCmdLineMode",
+                MethodType.methodType(long.class,Session.class)).bindTo(s)));
+        registerExport(s,KernelExports.target("IsValidPtr",lookup.findStatic(PromptHost.class,"isValidPtr",
+            KernelExports.signature("IsValidPtr").descriptor())),true);
+        registerExport(s,KernelExports.target("GetVolume",lookup.findStatic(PromptHost.class,"getVolume",
+            MethodType.methodType(double.class,Session.class)).bindTo(s)));
+        registerExport(s,KernelExports.target("SetVolume",lookup.findStatic(PromptHost.class,"setVolume",
+            MethodType.methodType(void.class,Session.class,double.class)).bindTo(s)));
+        registerExport(s,KernelExports.target("_SixtyFPS",lookup.findStatic(PromptHost.class,"sixtyFps",
+            KernelExports.signature("_SixtyFPS").descriptor())));
+        registerExport(s,KernelExports.target("__Sleep",lookup.findStatic(PromptHost.class,"sleepMillis",
+            KernelExports.signature("__Sleep").descriptor())));
+        registerExport(s,KernelExports.target("__SleepHP",lookup.findStatic(PromptHost.class,"sleepMicros",
+            KernelExports.signature("__SleepHP").descriptor())));
+        registerExport(s,KernelExports.target("WriteProtectMemCpy",lookup.findStatic(PromptHost.class,"writeProtectMemCpy",
+            KernelExports.signature("WriteProtectMemCpy").descriptor())),true);
         for(var name:List.of("DefineLoad","DefineLstLoad","Define","DefineSub","DefineCnt",
                              "FileRead","FileFind","FilesFind","FileExtDot","FileExtRem","WildMatch","DirTreeDel","DirEntryDel"))
             registerExport(s,KernelExports.target(name,lookup.findStatic(PromptHost.class,name,
@@ -963,6 +1051,8 @@ public final class PromptHost {
                          new Parameter(pointer,"CTask",1),AirWordClass.Type.I64,List.of(),List.of(),Map.of());
         registerPlatform(s,"Gs",lookup.findStatic(PromptHost.class,"currentCpu",result),
                          new Parameter(pointer,"CCPU",1),AirWordClass.Type.I64,List.of(),List.of(),Map.of());
+        registerExport(s,KernelExports.target("__Fs",lookup.findStatic(PromptHost.class,"currentTask",result)));
+        registerExport(s,KernelExports.target("__Gs",lookup.findStatic(PromptHost.class,"currentCpu",result)));
     }
 
     private static long currentTask() { return TaskContext.load(0,FS); }
@@ -977,9 +1067,12 @@ public final class PromptHost {
             return;
         }
         var lookup=MethodHandles.publicLookup();
-        for(var target:KernelExports.desktop(s.guest.getClassLoader(),raster)) registerExport(s,target);
-        for(var target:KernelExports.raster(s.guest.getClassLoader())) registerExport(s,target);
-        for(var target:KernelExports.sprites(s.guest.getClassLoader())) registerExport(s,target);
+        for(var target:KernelExports.desktop(s.guest.getClassLoader(),raster))
+            if(!s.platformFunctions.containsKey(target.signature().name())) registerExport(s,target);
+        for(var target:KernelExports.raster(s.guest.getClassLoader()))
+            if(!s.platformFunctions.containsKey(target.signature().name())) registerExport(s,target);
+        for(var target:KernelExports.sprites(s.guest.getClassLoader()))
+            if(!s.platformFunctions.containsKey(target.signature().name())) registerExport(s,target);
         // Reuse the generated layout switch built from SpriteNew.HC, including
         // variable-length records for which only the header is in this table.
         var layout=Class.forName("HcrtSpriteLayout",false,s.guest.getClassLoader());
@@ -1790,6 +1883,88 @@ public final class PromptHost {
         return new String(chars,0,chars.length-1,StandardCharsets.ISO_8859_1);
     }
 
+    static BoundedLinks.Cache boundedCache() { return current().boundedCache; }
+
+    static long kernelGlobal(String name) {
+        var s=current();
+        var g=s.platformGlobals.get(name);
+        if(g!=null) return g.address();
+        var h=s.hostStorage.get(name);
+        if(h!=null) return h;
+        throw new UnsupportedOperationException("Unbound kernel global: "+name);
+    }
+
+    static long kernelFunctionToken(String name) {
+        var s=current();
+        var def=s.platformFunctions.get(name);
+        if(def!=null && def.token()!=0) return def.token();
+        throw new UnsupportedOperationException("Unbound kernel function token: "+name);
+    }
+
+    static Object kernelCall(String name,MethodType type,Object[] args) throws Throwable {
+        var s=current();
+        if(name.equals("throw")) {
+            long code=args.length>0 ? (long)args[0] : 0L;
+            throw new GuestExceptions.Thrown(code);
+        }
+        var def=s.platformFunctions.get(name);
+        if(def!=null && !s.variadicTargets.containsKey(name)) {
+            var handle=def.handle();
+            Object[] callArgs=args;
+            int expected=handle.type().parameterCount();
+            if(args.length<expected) {
+                callArgs=new Object[expected];
+                System.arraycopy(args,0,callArgs,0,args.length);
+                for(int i=args.length;i<expected;i++) {
+                    long bits=def.defaults().getOrDefault(i,0L);
+                    callArgs[i]=handle.type().parameterType(i)==double.class ? Double.longBitsToDouble(bits) : bits;
+                }
+            }
+            Object r=handle.invokeWithArguments(callArgs);
+            if(type.returnType()==void.class) return null;
+            return r;
+        }
+        var varTarget=s.variadicTargets.get(name);
+        if(varTarget!=null && args.length>=2) {
+            int fixed=varTarget.type().parameterCount()-1;
+            if(args.length==fixed+2) {
+                long argc=(long)args[fixed];
+                long argv=(long)args[fixed+1];
+                if(argc<0 || argc>256) throw new IllegalArgumentException("Invalid kernel varargs count: "+argc);
+                long[] tail=new long[(int)argc];
+                for(int i=0;i<tail.length;i++) tail[i]=s.heap.load(argv+8L*i,8);
+                Object[] callArgs=new Object[fixed+1];
+                System.arraycopy(args,0,callArgs,0,fixed);
+                callArgs[fixed]=tail;
+                Object r=varTarget.invokeWithArguments(callArgs);
+                if(type.returnType()==void.class) return null;
+                return r;
+            }
+        }
+        throw new UnsupportedOperationException("Unlinked kernel host function: "+name);
+    }
+
+    private static Object variadicKernelInvoke(MethodHandle body,int fixed,Object[] allArgs) throws Throwable {
+        long[] tail=(long[])allArgs[fixed];
+        long argv=0;
+        if(tail.length>0) {
+            argv=DataHeap.enterFrame(Math.multiplyExact(tail.length,Long.BYTES));
+            if(argv==0) throw new OutOfMemoryError("HolyC variadic argv");
+            var heap=DataHeap.currentOwner();
+            for(int i=0;i<tail.length;i++) heap.store(argv+8L*i,tail[i],8);
+        }
+        try {
+            Object[] callArgs=new Object[fixed+2];
+            System.arraycopy(allArgs,0,callArgs,0,fixed);
+            callArgs[fixed]=(long)tail.length;
+            callArgs[fixed+1]=argv;
+            Object r=body.invokeWithArguments(callArgs);
+            return body.type().returnType()==void.class ? 0L : r;
+        } finally {
+            if(argv!=0) DataHeap.leaveFrame(argv);
+        }
+    }
+
     static Object callBounded(MethodHandle body,KernelExports.Prototype fn,Object[] args) throws Throwable {
         var s=current();
         if(s.task!=currentTask() || s.heap!=DataHeap.currentOwner()) throw new SourceFailure("Foreign AOT task");
@@ -1928,6 +2103,10 @@ public final class PromptHost {
     }
 
     private static long resolveType(Session s,Parameter type) throws Throwable {
+        if(type.name()!=null && type.depth()>0 &&
+           !s.externalRecordNames.contains(type.name()) && !s.records.containsKey(type.name())) {
+            return (long)s.typeResolve.invokeExact(s.cc,2L,0L,type.depth());
+        }
         long name=type.name()==null?0:allocateString(s,type.name(),StandardCharsets.ISO_8859_1);
         try { return (long)s.typeResolve.invokeExact(s.cc,type.raw(),name,type.depth()); }
         finally { if(name!=0) DataHeap.free(name); }
@@ -1992,6 +2171,7 @@ public final class PromptHost {
             var sig=handle.type().descriptorString().replace("(","").replace(')',':');
             exports.put("hcrt."+fn.name(),new ProgramLinker.Code(handle,sig));
         }
+        linkKernelModules(s,exports,audit);
         if(exports.isEmpty()) return;
         var module=s.program.publish(new ProgramLinker.Definition("prompt.hcrt",exports,Map.of()));
         s.code.add(module);
@@ -2004,6 +2184,55 @@ public final class PromptHost {
             s.platformFunctions.put(name,linked);
             s.functions.set(i,linked);
         }
+    }
+
+    private static void linkKernelModules(Session s,Map<String,ProgramLinker.Export> exports,boolean audit)
+            throws ReflectiveOperationException {
+        var loader=s.guest.getClassLoader();
+        try(var in=loader.getResourceAsStream("hcrt-kernel.tsv")) {
+            if(in==null) return;
+            var lookup=MethodHandles.publicLookup();
+            var varAdapter=MethodHandles.lookup().findStatic(PromptHost.class,"variadicKernelInvoke",
+                MethodType.methodType(Object.class,MethodHandle.class,int.class,Object[].class));
+            var lines=new String(in.readAllBytes(),StandardCharsets.US_ASCII).split("\\R");
+            if(lines.length==0 || !lines[0].equals("AIWNIOS-AIR-KERNEL-1"))
+                throw new IllegalStateException("Unexpected hcrt-kernel.tsv header");
+            for(int i=1;i<lines.length;i++) {
+                if(lines[i].isEmpty()) continue;
+                var f=lines[i].split("\t",-1);
+                if(f.length!=3) continue;
+                String name=f[0], owner=f[1], desc=f[2];
+                if(s.platformFunctions.containsKey(name) || s.variadicTargets.containsKey(name) ||
+                   s.platformGlobals.containsKey(name)) continue;
+                if(s.functions.size()>=CirLoopLowering.MODULE_SLOTS-4) break;
+                KernelExports.Prototype fn;
+                try { fn=KernelExports.signature(name,false); }
+                catch(IllegalStateException nonFixed) {
+                    try { fn=KernelExports.signature(name,true); }
+                    catch(IllegalStateException missing) { continue; }
+                }
+                MethodType rawType=MethodType.fromMethodDescriptorString(desc,loader);
+                var mh=lookup.findStatic(Class.forName(owner,false,loader),name,rawType);
+                if(fn.variadic()) {
+                    int fixed=fn.args().size();
+                    if(rawType.parameterCount()!=fixed+2) continue;
+                    var retType=fn.result().carrier()==double.class ? double.class : long.class;
+                    var adapterType=fn.descriptor().appendParameterTypes(long[].class).changeReturnType(retType);
+                    var adapter=MethodHandles.insertArguments(varAdapter,0,mh,fixed)
+                        .asCollector(Object[].class,fixed+1).asType(adapterType);
+                    registerExport(s,new KernelExports.Target(fn,adapter.asCollector(long[].class,0)),true,fn.kernelDefaults());
+                    s.variadicTargets.put(fn.name(),adapter);
+                    if(audit) System.err.println("hcrt-kernel "+name);
+                    continue;
+                }
+                if(!rawType.equals(fn.descriptor())) continue;
+                registerExport(s,KernelExports.target(name,mh),true,fn.kernelDefaults());
+                if(audit) System.err.println("hcrt-kernel "+name);
+                var handle=s.platformFunctions.get(name).handle();
+                var sig=handle.type().descriptorString().replace("(","").replace(')',':');
+                exports.put("hcrt."+name,new ProgramLinker.Code(handle,sig));
+            }
+        } catch(java.io.IOException e) { throw new IllegalStateException(e); }
     }
 
     private static void bindDefinitions(Session s) throws Throwable {

@@ -18,7 +18,7 @@ def verify_smoke(stdout):
 
 RESOURCES = ("expression-argc.bin", "prompt-bitmap.bin", "kernel-types.tsv", "hcrt-functions.tsv", "hcrt-symbols.tsv")
 CLASSES = {
-    "HolyCLex", "HolyCLoop", "AirWordClass", "PromptHost", "LoopHost", "KernelTypes", "KernelExports", "HcrtSymbols", "GuestSymbols", "DesktopLinks", "BoundedLinks", "HolyCKernelTypes",
+    "HolyCLex", "HolyCLoop", "AirWordClass", "PromptHost", "LoopHost", "KernelTypes", "KernelExports", "HcrtSymbols", "GuestSymbols", "DesktopLinks", "BoundedLinks", "KernelHost", "HolyCKernelTypes",
     "LiveDataMemory", "LoopUnavailable", "GuestExceptions", "LexUnavailable", "HolyCLexHost", "CirLoopLowering", "CirWordLowering",
 }
 
@@ -32,6 +32,9 @@ def resources(root):
     links=root/"hcrt-links.tsv"
     if links.is_file():
         yield links
+    kernel=root/"hcrt-kernel.tsv"
+    if kernel.is_file():
+        yield kernel
 
 
 def automatic_classes(root):
@@ -43,6 +46,7 @@ def automatic_classes(root):
                 if not re.fullmatch(r"[A-Za-z_]\w*", name, re.ASCII) or owner != "HcrtAuto_" + name:
                     raise ValueError("Invalid automatic HCRT class")
                 yield root / (owner + ".class")
+    yield from sorted(root.glob("HcrtKernel_*.class"))
 
 
 def prepare(binary, root, out, air, jdk):

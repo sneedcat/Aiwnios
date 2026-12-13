@@ -464,6 +464,20 @@ CALLBACK_CASES = [
 ]
 
 
+OWNED_CASES = [
+    ("I64 MemberProbe(I64 r){CMemberLst *p=MemberLstNew(r);I64 v=p->reg;Free(p);return v;}", None),
+    ("MemberProbe(-12);", -12),
+    ("I64 ClassProbe(){CHashClass *p=PrsClassNew();I64 v=p[3].ptr_stars_cnt*100+p[4].size;Free(p);return v;}", None),
+    ("ClassProbe;", 308),
+    ("I64 FunProbe(){CHashFun *p=PrsFunNew();I64 v=p[2].ptr_stars_cnt*100+p[4].size;Free(p);return v;}", None),
+    ("FunProbe;", 208),
+    ("CMemberLst *owned1=MemberLstNew(47);", None),
+    ("owned1->reg;", 47),
+    ("I64 DropOwned(){Free(owned1);return 1;}", None),
+    ("DropOwned;", 1), ("DropOwned;", "error"), ("MemberProbe(51);", 51),
+]
+
+
 def verify_environment(jar):
     from prompt.auto_hcrt import ENVIRONMENT, environment, inventory, service
     from dataclasses import replace
@@ -487,6 +501,11 @@ def verify_environment(jar):
                 or service(symbols["__GetTicksHP"],"host-required") is not None
                 or service(symbols["Free"],"host-provided") is not None):
             raise ValueError("HCRT dependency does not respect the checked service ABI")
+        for name in ("MemberLstNew","PrsClassNew","PrsFunNew"):
+            owner,state,detail=status[name]
+            if (state!="emitted" or ";owned:" not in detail or
+                    b"allocateResult" not in image.read(owner+".class")):
+                raise ValueError("Unlinked checked constructor: "+name)
         for name,(owner,state,detail) in status.items():
             if state=="emitted" and detail.startswith(("data:","checked:","graph:","cursor:")):
                 data=image.read(owner+".class")
@@ -598,7 +617,12 @@ def main():
             verify_environment(jar)
             verify_frame_guard(args.native.resolve(), args.boot.resolve(), work)
             subprocess.run([jdk / "javac", "--release", "24", "-cp", jar, "-d", isolate,
-                            HERE / "prompt/CheckedExportOracle.java"], check=True, timeout=60)
+                            HERE / "prompt/CheckedExportOracle.java", HERE / "prompt/OwnedResultOracle.java"],
+                           check=True, timeout=60)
+            subprocess.run([*java[:-1], "aiwnios.runtime.OwnedResultOracle"], cwd=isolate,
+                           env=options["env"], check=True, timeout=30)
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "owned-exports", OWNED_CASES, b"session 6 1 51\ndefinitions 5")
             subprocess.run([*java[:-1], "aiwnios.runtime.CheckedExportOracle"], cwd=isolate,
                            env=options["env"], check=True, timeout=30)
             persistent_cases(args.native.resolve(), native, env, java, options,

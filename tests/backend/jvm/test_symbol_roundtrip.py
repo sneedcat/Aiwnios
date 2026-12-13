@@ -23,7 +23,29 @@ public I64 VAWord(I64 index,...){return argv[index];}
 public I64 VANonNull(...){return argv!=NULL;}
 public I64 VARead(I64 index,...){return *argv[index](I64 *);}
 public U0 VASet(I64 *dst,...){*dst=argv[0]+argv[1];}
+public I64 VADirect(I64 n){return VASum(n,13,26);}
+public I64 VANested(I64 x,...){return VASum(argv[0],13,26)+argv[1]+x;}
+public I64 VAEmpty(I64 x,...){return VASum(x)+argc;}
+public I64 VADefault(){return VASum();}
+public I64 VAJoin(I64 x){return VARepeat(VASum(x,1),20,-8);}
+public I64 VAMix(I64 i){return VAWord(i,-123,15.25,8);}
+public F64 VADouble(F64 x){return VAMul(x,12.75);}
+public I64 VABadIndex(I64 n){return VAWord(n,15);}
+public I64 VANoTail(I64 n){return VAWord(n);}
+public I64 VADeepIndex(I64 n){return VASum(VABadIndex(n),36);}
+public I64 VADirectRead(I64 n){return VARead(0,n);}
+public I64 VADirectSet(I64 *dst){VASet(dst,-10,61);return *dst;}
+public I64 VAMax(){return VACount(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16);}
+public I64 VAOver(){return VACount(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17);}
+public I64 VALoop(I64 n){I64 x=0;while(n-->0)x=VASum(x,5,-4);return x;}
 public I64 *VAEscape(...){return argv;}
+public I64 *OwnDirect(I64 bytes) { return CAlloc(bytes); }
+public I64 *OwnInit(I64 n) { I64 *p=MAlloc(16); p[0]=n; p[1]=n+5; return p; }
+public I64 *OwnChoice(I64 n) { if (n<0) return NULL; return CAlloc(n); }
+public I64 *OwnOffset(I64 n) { I64 *p=MAlloc(16); return p+n; }
+public I64 *OwnLeak(I64 *sink) { I64 *p=MAlloc(16); *sink=p; return p; }
+public I64 *OwnOther(CTask *t) { return CAlloc(8,t); }
+public I64 OwnUse(I64 n) { return *OwnInit(n); }
 public I64 LinkRoundtripCounter;
 public I64 LinkRoundtripBump(I64 delta) {
   LinkRoundtripCounter += delta;
@@ -56,6 +78,23 @@ extern I64 VAWord(I64 index,...);
 extern I64 VANonNull(...);
 extern I64 VARead(I64 index,...);
 extern U0 VASet(I64 *dst,...);
+extern I64 VADirect(I64 n);
+extern I64 VANested(I64 x,...);
+extern I64 VAEmpty(I64 x,...);
+extern I64 VADefault();
+extern I64 VAJoin(I64 x);
+extern I64 VAMix(I64 i);
+extern F64 VADouble(F64 x);
+extern I64 VABadIndex(I64 n);
+extern I64 VANoTail(I64 n);
+extern I64 VADeepIndex(I64 n);
+extern I64 VADirectRead(I64 n);
+extern I64 VADirectSet(I64 *dst);
+extern I64 VAMax();
+extern I64 VALoop(I64 n);
+extern I64 *OwnDirect(I64 bytes);
+extern I64 *OwnInit(I64 n);
+extern I64 *OwnChoice(I64 n);
 extern I64 LinkRoundtripCounter;
 extern I64 LinkRoundtripBump(I64 delta);
 extern I64 LinkRoundtripRead();
@@ -82,6 +121,20 @@ CASES = (
     ("VAMul(,4.)==10.;", 1),
     ("VARepeat(VASum(1,2),VAWord(0,20),-8);", 51),
     ("VANonNull();", 1),
+    ("VADirect(12);", 51),
+    ("VADeepIndex(0);", 51),
+    ("VAMax();", 16),
+    ("VADirectSet(PTCells);", 51),
+    ("PTCells[0];", 51),
+    ("VANested(9,4,-1);", 51),
+    ("VAEmpty(49,4,-1);", 51),
+    ("VADefault();", 2),
+    ("VAJoin(2);", 51),
+    ("VAMix(0);", -123),
+    ("VAMix(1);", 0x402e800000000000),
+    ("VAMix(2);", 8),
+    ("VADouble(4.)==51.;", 1),
+    ("VALoop(1031);", 1031),
     ("LinkRoundtripCounter;", 0),
     ("LinkRoundtripBump(7);", 7),
     ("LinkRoundtripCounter;", 7),
@@ -89,6 +142,13 @@ CASES = (
     ("LinkRoundtripRead();", 41),
     ("LinkRoundtripBump(1);", 42),
     ("LinkRoundtripCounter;", 42),
+    ("(PTCells[0]=OwnInit(39))!=0;", 1),
+    ("PTCells[0](I64 *)[1];", 44),
+    ("Free(PTCells[0]),51;", 51),
+    ("(PTCells[0]=OwnDirect(16))!=0;", 1),
+    ("PTCells[0](I64 *)[1];", 0),
+    ("Free(PTCells[0]),51;", 51),
+    ("OwnChoice(-1)==NULL;", 1),
     ("PTCells[1]=37;", 37),
     ("PTSelect(PTCells,PTCells,1)==PTCells+1;", 1),
     ("PTSelect(PTCells,PTCells,-1)==NULL;", 1),
@@ -169,13 +229,23 @@ def verify(binary, jdk, work):
         exports = {name: (owner, state) for name, owner, state, _ in rows}
         for name in ("LinkRoundtripBump", "LinkRoundtripRead", "PTSelect", "PTIndirect",
                      "PTNullable", "PTGlobal", "PTZero", "VACount", "VASum", "VARepeat",
-                     "VAMul", "VAWord", "VANonNull", "VARead", "VASet"):
+                     "VAMul", "VAWord", "VANonNull", "VARead", "VASet",
+                     "VADirect", "VANested", "VAEmpty", "VADefault", "VAJoin",
+                     "VAMix", "VADouble", "VABadIndex", "VALoop", "VANoTail", "VADeepIndex",
+                     "VADirectRead", "VADirectSet", "VAMax"):
             owner, state = exports.get(name, ("", "missing"))
             if state != "emitted" or owner + ".class" not in image.namelist():
                 raise AssertionError(f"{name} must come from the AOT image, got {state}")
-        for name in ("PTRaw","PTLocal","VAEscape"):
+        for name in ("PTRaw","PTLocal","VAEscape","VAOver"):
             if "HcrtAuto_"+name+".class" in image.namelist():
                 raise AssertionError(f"Unproven pointer result escaped: {name}")
+        for name in ("OwnInit","OwnDirect","OwnChoice"):
+            owner,state=exports.get(name,("", "missing"))
+            if state!="emitted" or b"allocateResult" not in image.read(owner+".class"):
+                raise AssertionError(f"Unverified constructor: {name}")
+        for name in ("OwnOffset","OwnLeak","OwnOther","OwnUse"):
+            if "HcrtAuto_"+name+".class" in image.namelist():
+                raise AssertionError(f"Unproven allocation escape: {name}")
     print(f"AOT/JIT shared data, pointer results and varargs: {len(CASES)} values match the native prompt.")
 
 

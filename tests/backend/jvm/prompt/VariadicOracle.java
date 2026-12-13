@@ -19,10 +19,27 @@ public final class VariadicOracle {
         throw new AssertionError("Invalid varargs access succeeded");
     }
 
+    private static void directFault(MethodHandle fn,long first) throws Throwable {
+        try {
+            long answer=(long)fn.invokeExact(first);
+            throw new AssertionError("Invalid nested access succeeded: "+answer);
+        } catch(PromptHost.SourceFailure expected) {
+            // A mismatched unwind must not mask the real guest failure.
+            if(!expected.getMessage().equals("Guest varargs: Access outside checked HCRT operands")) throw expected;
+        }
+    }
+
+    private static void released(long address) {
+        try {
+            Checked.load64(address);
+            throw new AssertionError("Expired argv was still accessible");
+        } catch(IndexOutOfBoundsException expected) {}
+    }
+
     public static void main(String[] args) throws Throwable {
         var methods=new HashMap<String, MethodHandle>();
         for(var target:KernelExports.automatic(VariadicOracle.class.getClassLoader(),Set.of()))
-            if(target.signature().variadic()) methods.put(target.signature().name(),target.handle());
+            methods.put(target.signature().name(),target.handle());
         var word=methods.get("VAWord");
         var read=methods.get("VARead");
         var set=methods.get("VASet");
@@ -41,12 +58,34 @@ public final class VariadicOracle {
                 fault(word,0L,new long[16]);
                 if((long)count.invokeExact(new long[16])!=16L)
                     throw new AssertionError("Lost maximum guest arity");
-                for(int i=0;i<1024;i++) fault(word,1L,11L);
+                long older=Checked.beginArgv(1);
+                Checked.store64(older,51);
+                long newer=Checked.beginArgv(0);
+                if(newer==0) throw new AssertionError("Null empty argv");
+                released(newer);
+                try {
+                    Checked.endArgv(older);
+                    throw new AssertionError("Out-of-order argv release");
+                } catch(IllegalStateException expected) {}
+                Checked.endArgv(newer);
+                if(Checked.load64(older)!=51L) throw new AssertionError("Lost outer argv");
+                Checked.endArgv(older);
+                released(older);
+                directFault(methods.get("VADirectRead"),dst);
+                directFault(methods.get("VANoTail"),0L);
+                directFault(methods.get("VABadIndex"),-1L);
+                var deep=methods.get("VADeepIndex");
+                for(int i=0;i<1024;i++) {
+                    fault(word,1L,11L);
+                    directFault(deep,1L);
+                }
+                if((long)deep.invokeExact(0L)!=51L)
+                    throw new AssertionError("Nested call did not recover");
                 if((long)word.invokeExact(1L,new long[]{1L,51L})!=51L || Checked.load64(dst)!=51L)
                     throw new AssertionError("Failed to restore caller or failed to rewind argv");
             }
             DataHeap.free(dst);
         }
-        System.out.println("Checked varargs: pointer, void, bounds, no grants and 1024 guest faults passed.");
+        System.out.println("Checked varargs: pointer, void, bounds, no grants and 1024 + 1024 nested guest faults passed.");
     }
 }

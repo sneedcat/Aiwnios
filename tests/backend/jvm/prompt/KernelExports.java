@@ -198,9 +198,10 @@ final class KernelExports {
     }
 
     private record CheckedPlan(long[] widths,Shape[] types,Map<String,LiveDataMemory.Checked.Global> globals,
-                               long resultWidth,boolean variadic,Map<Integer,String> callbacks) {}
+                               long resultWidth,boolean variadic,boolean hasVectors,Map<Integer,String> callbacks,boolean owned) {}
     private static Object checked(MethodHandle target,CheckedPlan plan,Object[] args) throws Throwable {
-        try(var scope=new LiveDataMemory.Checked.Scope(plan.widths(),args,plan.types(),plan.globals())) {
+        try(var pending=plan.owned()?PromptHost.beginOwnedResult():null;
+            var scope=new LiveDataMemory.Checked.Scope(plan.widths(),args,plan.types(),plan.globals(),pending)) {
             if(plan.variadic()) {
                 // fixed arguments are already typed and checked. Only this
                 // adapter supplies the count and scoped argv, never the caller.
@@ -217,12 +218,17 @@ final class KernelExports {
                 scope.bindCallback(token,key,PromptHost.imageCallback(token,key));
             }
             Object value=target.invokeWithArguments(args);
+            if(plan.owned()) {
+                scope.ownedResult((long)value,plan.resultWidth());
+                return value;
+            }
             if(plan.resultWidth()==0) return value;
             long p=(long)value;
             return LiveDataMemory.Checked.borrowResult(p,p,plan.resultWidth());
         } catch(IndexOutOfBoundsException | IllegalStateException | IllegalArgumentException bad) {
+            if(plan.owned()) throw new PromptHost.SourceFailure("Guest allocation: "+bad.getMessage());
             if(!plan.callbacks().isEmpty()) throw new PromptHost.SourceFailure("Guest callback: "+bad.getMessage());
-            if(plan.variadic()) throw new PromptHost.SourceFailure("Guest varargs: "+bad.getMessage());
+            if(plan.hasVectors()) throw new PromptHost.SourceFailure("Guest varargs: "+bad.getMessage());
             if(!plan.globals().isEmpty()) throw new PromptHost.SourceFailure("Guest data: "+bad.getMessage());
             if(plan.types()==null) throw bad;
             throw new PromptHost.SourceFailure("Guest graph: "+bad.getMessage());
@@ -276,12 +282,22 @@ final class KernelExports {
         String prefix=cursor?"cursor:":graph?"graph:":"checked:";
         long resultWidth=fn.result().depth()==1?pointee(fn.result()):0;
         if(cursor && resultWidth!=0) throw new IllegalStateException("Cursor result cannot escape");
-        boolean checked=hasPointers || !callbacks.isEmpty() || !globals.isEmpty() || resultWidth!=0 || fn.variadic();
+        // A non-variadic entry point can have a variadic callee. Its checked
+        // scope starts empty and grants only the compiler's outgoing vectors.
+        boolean hasVectors=fn.variadic();
+        for(String name:closure.substring(closure.lastIndexOf(';')+1).split(",")) {
+            var dependency=FUNCTIONS.get(name);
+            if(dependency!=null && dependency.variadic()) hasVectors=true;
+        }
+        boolean checked=hasPointers || !callbacks.isEmpty() || !globals.isEmpty() || resultWidth!=0 || hasVectors;
         if(!globals.isEmpty()) prefix="data:"+prefix;
         String policy=checked?prefix+java.util.Arrays.stream(widths)
             .mapToObj(Long::toString).collect(java.util.stream.Collectors.joining(","))+";":"";
         if(fn.variadic()) policy+="argv;";
-        if(resultWidth!=0) policy+="borrow:"+resultWidth+";";
+        boolean owned=resultWidth!=0 && !hasPointers && globals.isEmpty() &&
+            callbacks.isEmpty() && !hasVectors &&
+            closure.equals(policy+"owned:"+resultWidth+";"+fn.name());
+        if(resultWidth!=0) policy+=(owned?"owned:":"borrow:")+resultWidth+";";
         if(!callbacks.isEmpty()) {
             policy+="callback:";
             for(var entry:callbacks.entrySet()) {
@@ -298,7 +314,7 @@ final class KernelExports {
         if(!closure.startsWith(policy) || !closure.substring(policy.length()).matches(
                 "(?:[A-Za-z_][A-Za-z_0-9]*,)*"+fn.name()))
             throw new IllegalStateException("Incorrect automatic policy: "+fn.name());
-        return checked?new CheckedPlan(widths,graph?types:null,globals,resultWidth,fn.variadic(),Map.copyOf(callbacks)):null;
+        return checked?new CheckedPlan(widths,graph?types:null,globals,resultWidth,fn.variadic(),hasVectors,Map.copyOf(callbacks),owned):null;
     }
 
     private static boolean autoScalar(Type type) {

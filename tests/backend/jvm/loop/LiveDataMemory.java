@@ -99,7 +99,7 @@ public final class LiveDataMemory {
                 return entry!=null && entry.getValue().covers(p,width)?entry.getValue():null;
             }
         }
-        private record Frame(long raw,Span data,Frame next) {}
+        private record Frame(long raw,Span data,Frame next,boolean vector) {}
         private static final ThreadLocal<Scope> active = new ThreadLocal<>();
         // The JVM carrier for a callback is a word, never a data grant.
         // Generated helpers resolve only the caller's synchronous capabilities:
@@ -127,9 +127,23 @@ public final class LiveDataMemory {
             final Graph graph;
             final Map<String,Global> globals;
             Frame top;
+            private final DataHeap.GuestBlocks.Pending pending;
+            private Span fresh;
+            long ownedResult(long pointer,long width) {
+                if(scope()!=this || pending==null || top!=null)
+                    throw new IllegalStateException("Invalid guest result scope");
+                return pending.commit(pointer,width);
+            }
             Scope(long[] widths,Object[] args) {this(widths,args,null);}
             Scope(long[] widths,Object[] args,Shape[] types) {this(widths,args,types,Map.of());}
             Scope(long[] widths,Object[] args,Shape[] types,Map<String,Global> globals) {
+                this(widths,args,types,globals,null);
+            }
+            Scope(long[] widths,Object[] args,Shape[] types,Map<String,Global> globals,
+                  DataHeap.GuestBlocks.Pending pending) {
+                if(pending!=null && (!globals.isEmpty() || types!=null || java.util.Arrays.stream(widths).anyMatch(w->w!=0)))
+                    throw new IllegalStateException("An owned constructor cannot borrow inputs");
+                this.pending=pending;
                 this.globals=Map.copyOf(globals);
                 for(var value:this.globals.values())
                     if(value.owner!=owner) throw new IllegalStateException("Foreign HCRT image");
@@ -153,10 +167,7 @@ public final class LiveDataMemory {
             // graph. An extra word does not authorize what it points at.
             long pack(long[] words) {
                 if(scope()!=this || words.length>16) throw new IllegalArgumentException("Invalid guest varargs");
-                int bytes=words.length*Long.BYTES;
-                allocateFrame(Math.max(1,bytes),0);
-                long address=top.data.address;
-                if(bytes==0) top=new Frame(top.raw,new Span(address,top.data.bytes.asSlice(0,0)),top.next);
+                long address=beginArgv(words.length);
                 for(int i=0;i<words.length;i++)
                     top.data.bytes.set(ValueLayout.JAVA_LONG_UNALIGNED,i*8L,words[i]);
                 return address;
@@ -180,6 +191,10 @@ public final class LiveDataMemory {
         private static Span borrow(long p,int width) {
             var scope=scope();
             for(var f=scope.top;f!=null;f=f.next) if(f.data.covers(p,width)) return f.data;
+            if(scope.fresh!=null && scope.fresh.covers(p,width)) {
+                scope.pending.check();
+                return scope.fresh;
+            }
             if(scope.graph!=null) {
                 var linked=scope.graph.find(p,width);
                 if(linked!=null) return linked;
@@ -187,6 +202,18 @@ public final class LiveDataMemory {
             for(var span:scope.allowed) if(span!=null && span.covers(p,width)) return span;
             for(var value:scope.globals.values()) if(value.span.covers(p,width)) return value.span;
             throw new IndexOutOfBoundsException("Access outside checked HCRT operands");
+        }
+
+        /** The only allocating edge in a checked leaf. Authority comes from
+         * this creation site, not from resolving the returned word later. */
+        public static long allocateResult(long size,long task) {
+            var call=scope();
+            if(call.pending==null) throw new IllegalStateException("No owned result contract");
+            var view=call.pending.allocate(size,task);
+            if(view==null) return 0;
+            long address=view.address();
+            call.fresh=new Span(address,view);
+            return address;
         }
 
         /** Called at every generated pointer return, including direct calls
@@ -200,7 +227,7 @@ public final class LiveDataMemory {
             if(parent==0 || Long.compareUnsigned(p,parent)<0)
                 throw new IndexOutOfBoundsException("Result precedes its guest parent");
             var span=borrow(parent,1);
-            if(span.projection!=null || !span.covers(p,(int)width))
+            if(span==active.fresh || span.projection!=null || !span.covers(p,(int)width))
                 throw new IndexOutOfBoundsException("Result outside its guest parent");
             for(var frame=active.top;frame!=null;frame=frame.next)
                 if(frame.data==span) throw new IllegalStateException("Checked frame result");
@@ -208,6 +235,25 @@ public final class LiveDataMemory {
             // the heap lock, even when the slot was freed and recycled.
             span.bytes.asSlice(p-span.address,width);
             return p;
+        }
+
+        /** Checked argument storage for a generated direct call. The payload
+         * has precisely argc slots, including a non-null empty vector. */
+        public static long beginArgv(long count) {
+            if(count<0 || count>16) throw new IllegalArgumentException("Invalid guest varargs count");
+            var scope=scope();
+            long size=count*Long.BYTES;
+            allocateFrame(Math.max(1,size),0);
+            var f=scope.top;
+            Span data=size==0?new Span(f.data.address,f.data.bytes.asSlice(0,0)):f.data;
+            scope.top=new Frame(f.raw,data,f.next,true);
+            return data.address;
+        }
+        public static void endArgv(long address) {
+            var f=scope().top;
+            if(f==null || !f.vector || f.data.address!=address)
+                throw new IllegalStateException("Unbalanced guest argument vector");
+            freeFrame(f.raw);
         }
 
         public static long allocateFrame(long size,long padding) {
@@ -219,7 +265,7 @@ public final class LiveDataMemory {
             try {
                 long low=((raw+15)&~15L)+padding;
                 var frame=new Span(low,range(low,size).asSlice(0,size));
-                scope.top=new Frame(raw,frame,scope.top);
+                scope.top=new Frame(raw,frame,scope.top,false);
                 return raw;
             } catch(Throwable failure) {
                 DataHeap.leaveFrame(raw);
@@ -228,8 +274,17 @@ public final class LiveDataMemory {
         }
         public static void freeFrame(long raw) {
             var scope=scope();
-            if(scope.top==null || scope.top.raw!=raw)
+            // The AIR catch-all frees its own private frame on an exception
+            // before the outer Scope closes. Only compiler-created argument
+            // vectors above that exact frame may be unwound with it.
+            var target=scope.top;
+            while(target!=null && target.raw!=raw && target.vector) target=target.next;
+            if(target==null || target.raw!=raw)
                 throw new IllegalStateException("Unbalanced checked frame");
+            while(scope.top!=target) {
+                DataHeap.leaveFrame(scope.top.raw);
+                scope.top=scope.top.next;
+            }
             scope.top=scope.top.next;
             DataHeap.leaveFrame(raw);
         }

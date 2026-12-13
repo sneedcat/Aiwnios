@@ -68,7 +68,8 @@ public final class PromptHost {
         final ArrayList<Definition> functions=new ArrayList<>();
         final ArrayList<ProgramLinker.Publication> code=new ArrayList<>();
         final ArrayList<Long> applicationTasks=new ArrayList<>();
-        final Set<Long> ownedBlocks=java.util.concurrent.ConcurrentHashMap.newKeySet();
+        final DataHeap.GuestBlocks ownedBlocks=new DataHeap.GuestBlocks();
+        final long task=currentTask();
         boolean reportedExports;
         MethodHandle appSpawn,appKill,appRun;
         long voidType;
@@ -545,9 +546,14 @@ public final class PromptHost {
 
     private static void freeAllocation(Session s,long address) {
         if(address==0) return;
-        if(!s.ownedBlocks.remove(address))
+        if(!s.ownedBlocks.release(address))
             throw new SourceFailure("Free requires a live application allocation");
-        DataHeap.free(address);
+    }
+
+    static DataHeap.GuestBlocks.Pending beginOwnedResult() {
+        var s=current();
+        if(s.task!=currentTask()) throw new SourceFailure("Foreign application task");
+        return s.ownedBlocks.new Pending(s.compilerScope);
     }
 
     private static long spriteTransform(Session s,MethodHandle transform,long source,long matrix) throws Throwable {

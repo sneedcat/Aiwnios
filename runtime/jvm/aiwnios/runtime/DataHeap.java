@@ -287,6 +287,7 @@ public final class DataHeap implements AutoCloseable {
             return bytes;
         }
         long byteSize() {return bytes.byteSize();}
+        long address() {synchronized(owner){return checked().address();}}
         View asSlice(long start,long size) {
             synchronized(owner){return new View(owner,token,checked().asSlice(start,size));}
         }
@@ -775,6 +776,94 @@ public final class DataHeap implements AutoCloseable {
         if(bytes==0) return 0;
         var scope=active();
         return scope.owner.allocate(bytes,heapOrTask==0?scope.defaultHeap:heapOrTask,false,true);
+    }
+
+    /** HolyC Free accepts application blocks, not all live payloads.
+     * Hold block identity through publication and release. A stale numeric
+     * key must never authorize the new occupant of a recycled slot. */
+    static final class GuestBlocks {
+        private final Scope durable=active();
+        private final DataHeap owner=durable.owner;
+        private final Map<Long,Block> live=new HashMap<>();
+
+        boolean add(long address) {
+            synchronized(owner) {
+                var block=owner.lookup(address);
+                if(owner!=currentOwner() || block.frameOwner!=null)
+                    throw new IllegalStateException("Foreign or local application allocation");
+                var old=live.get(address);
+                if(old!=null && old.live) return false;
+                live.put(address,block);
+                return true;
+            }
+        }
+        boolean contains(long address) {
+            synchronized(owner) {
+                var block=live.get(address);
+                return owner==currentOwner() && block!=null && block.live;
+            }
+        }
+        boolean release(long address) {
+            synchronized(owner) {
+                if(!contains(address)) return false;
+                owner.release(address,false);
+                live.remove(address);
+                return true;
+            }
+        }
+
+        /** One fresh root per checked invocation. Always charge the durable
+         * application heap, never a transient parser heap. Only the exact
+         * owning session may name its temporary compiler scope. */
+        final class Pending implements AutoCloseable {
+            private final Scope caller=active();
+            private Block block;
+            private boolean used,finished;
+
+            Pending(Scope compiler) {
+                if(caller!=durable && (caller!=compiler || caller.previous!=durable || caller.owner!=owner))
+                    throw new IllegalStateException("Foreign application scope");
+            }
+            void check() {
+                if(finished || active()!=caller)
+                    throw new IllegalStateException("Expired application call");
+            }
+            View allocate(long bytes,long task) {
+                synchronized(owner) {
+                    check();
+                    if(used || task!=0) throw new IllegalStateException("Unexpected allocation or task");
+                    used=true;
+                    long p=guestAlloc(bytes,durable.defaultHeap);
+                    if(p==0) return null;
+                    block=owner.lookup(p);
+                    return new View(owner,block,block.payload);
+                }
+            }
+            long commit(long pointer,long width) {
+                synchronized(owner) {
+                    check();
+                    if(pointer==0) {
+                        if(block!=null) throw new IllegalStateException("Missing owned result");
+                    } else {
+                        if(block==null || !block.live || block.frameOwner!=null ||
+                           block.heap!=owner.heaps.get(durable.defaultHeap) || block.payload.address()!=pointer ||
+                           width<1 || width>65536 || width>block.payload.byteSize())
+                            throw new IllegalStateException("Not a live owned guest result");
+                        if(!add(pointer)) throw new IllegalStateException("Duplicate application result");
+                        block=null;
+                    }
+                    finished=true;
+                    return pointer;
+                }
+            }
+            @Override public void close() {
+                synchronized(owner) {
+                    if(block!=null && block.live) owner.release(block.payload.address(),false);
+                    block=null;
+                    finished=true;
+                }
+            }
+        }
     }
 
     // The JIT can grant one producer permission to return a frame block

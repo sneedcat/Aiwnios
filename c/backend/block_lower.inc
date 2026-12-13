@@ -73,6 +73,7 @@ typedef struct {
   unsigned sub_ret_var;
   unsigned argv_var;
   int has_argv_var;
+  int jvm_image;
   const char *err;
 } AirLower;
 
@@ -120,6 +121,7 @@ static void air_reset_ctx(AirLower *al) {
   al->sealed = 0;
   al->line = 0;
   al->has_argv_var = 0;
+  al->jvm_image = 0;
   al->err = NULL;
 }
 
@@ -2015,6 +2017,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           ret = air_emit(al, AIR_BITCAST_I2F, AIR_F64, ret, 0, 0, 0, 0);
           ret_is_f64 = 1;
         }
+#if AIWN_BLOCK_NATIVE
+        if (al->jvm_image && has_vargs_node && nargs == orig_nargs)
+          air_emit_call(al, 0, 1, JVM_END_ARGV, &ca[nargs-1], 1, 0, 0, 0, 0, 0);
+#endif
         /* Only imported relocations are eligible, never an internal direct
          * branch or an indirect call. Bootstrap imports are resolved by the
          * same fixed host ABI when this image is loaded. */
@@ -2047,7 +2053,17 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         AirVal v = stack[--sp];
         vals[cnt - 1 - i] = air_ensure_bits(al, &v);
       }
-      unsigned slot = air_alloc_extra_frame(al, cnt * 8);
+      unsigned slot;
+#if AIWN_BLOCK_NATIVE
+      /* Only the checked JVM image needs a guest-call vector. The native
+       * path keeps its original outgoing stack layout. No private AIR
+       * frame address crosses an invocation boundary. */
+      if (al->jvm_image) {
+        AirCallArg count = {.val=air_imm(al, (uint64_t)cnt, AIR_I64)};
+        slot = air_emit_call(al, 0, 1, JVM_BEGIN_ARGV, &count, 1, 0, 0, 0, 0, 0);
+      } else
+#endif
+        slot = air_alloc_extra_frame(al, cnt * 8);
       for (int i = 0; i < cnt; i++) {
         unsigned a = i ? air_emit(al, AIR_ADD, AIR_I64, slot, air_imm(al, (uint64_t)(i * 8), AIR_I64), 0, 0, 0)
                        : slot;
@@ -2810,6 +2826,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   if (image) {
     /* The native ABI returns floating-point bits as integers. Lower the
      * very same typed CIR for the JVM ABI before using native scratch. */
+    al->jvm_image = 1;
     if (!air_lower_full(al, cc, ir, info, air_jvm_holyc_result(cc)))
       image->why = "cannot lower CIR for JVM";
     else

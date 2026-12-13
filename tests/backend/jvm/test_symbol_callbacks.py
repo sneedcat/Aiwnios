@@ -26,9 +26,38 @@ public I64 CBVarBridge(I64 (*cb)(I64 x),I64 y,...) {
  if (argc) delta=argv[0];
  return (*cb)(y)+argc+delta;
 }
+public I64 CBField(I64 (*cb)(I64 x),I64 y) {return (*cb)(y.i32[1]);}
+public I64 CBPartial(I64 (*cb)(I64 x),I64 y) {return (*cb)(y)+(&cb)(U8 *)[1];}
+public I64 CBAlias(I64 (*left)(I64 x),I64 (*right)(I64 x),I64 y) {
+  I64 (*visit)(I64 x);
+  if(y>0) visit=left;else visit=right;
+  return (*visit)(y);
+}
+public I64 CBLocal(I64 (*left)(I64 x),I64 y) {
+  I64 (*visit)(I64 x);visit=left;
+  return (*visit)(y);
+}
+public I64 CBBad(I64 (*left)(I64 x),I64 y) {
+  I64 (*visit)(I64 x);visit=left;
+  if(y<3) visit=y;
+  return (*visit)(y);
+}
+public I64 CBHalf(I64 (*left)(I64 x),I64 y) {
+  I64 (*visit)(I64 x);
+  if(y>0) visit=left;
+  return (*visit)(y);
+}
+public I64 CBWrong(I64 (*left)(I64 x),I64 (*right)(U64 x),I64 y) {
+  I64 (*visit)(I64 x);
+  if(y>0) visit=left;else visit=right;
+  return (*visit)(y);
+}
 #endif
 """
 DECLARATIONS = b"""
+extern I64 CBField(I64 (*cb)(I64 x),I64 y);
+extern I64 CBAlias(I64 (*left)(I64 x),I64 (*right)(I64 x),I64 y);
+extern I64 CBLocal(I64 (*left)(I64 x),I64 y);
 extern I64 CBAsk(I64 (*cb)(I64 x),I64 y);
 extern F64 CBMix(F64 (*cb)(F64 x,I64 z),F64 y);
 extern I64 CBNow(U0 (*cb)());
@@ -49,6 +78,14 @@ CASES = [
     ("px[0]=0;", 0), ("Circle(px,0,0,0,4,&NestedCB);", 0), ("px[0];", 3),
     ("I64 NextCB(I64 i){return i+1;}", None),
     ("CBAsk(&NextCB,37);", 42),
+    ("px[0]=0;", 0), ("RegPoly(px,0,0,0,4,4,4,&NestedCB);", 0), ("px[0];", 3),
+    ("Bool CoordCB(U8 *aux,I64 x,I64 y,I64 z){*aux=*aux+x*10+y+z;return x>2;}", None),
+    ("px[0]=0;", 0), ("RegPoly(px,0,0,1,4,4,4,&CoordCB);", 0), ("px[0];", 90),
+    ("I64 PrevCB(I64 i){return i-1;}", None),
+    ("CBAlias(&NextCB,&PrevCB,7);", 8),
+    ("CBAlias(&NextCB,&PrevCB,-7);", -8),
+    ("CBField(&NextCB,0x0000002900000000);", 42),
+    ("CBLocal(&NextCB,41);", 42),
     ("U0 NowCB(){px[0]=15;return;}", None),
     ("CBNow(&NowCB);", 88), ("px[0];", 15),
     ("CBBoth(&NextCB,&NextCB);", 17),
@@ -81,10 +118,11 @@ def verify(binary, jdk, work):
     finally:
         probe.ROOT = ROOT
     with zipfile.ZipFile(jar) as image:
-        for name in ("CBAsk","CBMix","CBNow","CBBoth","CBVarBridge","QSortI64","Circle","Ellipse","Bezier2","Bezier3"):
+        for name in ("CBAsk","CBMix","CBNow","CBBoth","CBVarBridge","QSortI64","Circle","Ellipse","Bezier2","Bezier3",
+                     "Line","RegPoly","CBField","CBAlias","CBLocal"):
             if "aiwnios/runtime/HcrtSymbols".encode() not in image.read(f"HcrtAuto_{name}.class"):
                 raise AssertionError(f"Missing typed adapter: {name}")
-        for name in ("CBEscape","CBStore"):
+        for name in ("CBEscape","CBStore","CBPartial","CBHalf","CBBad","CBWrong"):
             if f"HcrtAuto_{name}.class" in image.namelist():
                 raise AssertionError(f"Unproven callback escape: {name}")
     subprocess.run([jdk / "bin/javac","--release","24","-cp",jar,"-d",work,
@@ -96,7 +134,7 @@ def verify(binary, jdk, work):
     subprocess.run([*java,"aiwnios.runtime.CallbackOracle"],**options,check=True,timeout=60)
     options.update(stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
     persistent_cases(binary,source,env,[*java,"aiwnios.runtime.PromptOracle"],options,
-                     "callback-image",CASES,b"session 15 0 33\ndefinitions 8")
+                     "callback-image",CASES,b"session 25 0 33\ndefinitions 10")
 
 
 if __name__=="__main__":

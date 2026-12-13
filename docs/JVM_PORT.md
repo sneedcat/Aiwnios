@@ -63,7 +63,7 @@ leaves its dependent export unbound.
 The symbol round-trip test builds a fixture using ordinary HolyC
 declarations, with no Java mappings for its names. It checks AOT writes
 read by JIT, JIT writes read by AOT, and an additional AOT update. The
-20 data and pointer results must match the native prompt. It also checks that the two
+data, pointer and variadic results must match the native prompt. It also checks that the two
 fixture functions came from the AOT image, not live compilation.
 
 The automatic path supports bounded scalar and aggregate storage whose
@@ -72,7 +72,11 @@ return NULL or borrow from a proven argument or global guest allocation.
 The emitter records the source in the manifest and checks the result
 against the live view before returning, including in an internal AOT
 call. A result cannot lend storage from a private frame or another
-unrelated allocation. This does not infer ownership of fresh allocations.
+unrelated allocation. For a fresh pointer result, the current compiler admits simple
+constructors using one approved allocation for the current task. The
+runtime adopts the returned base only after checking the exact block
+and extent. It discards the block on failure. This does not infer
+ownership through arbitrary calls, objects or interior pointers.
 
 The automatic linker does not replace the explicit imports in every
 legacy boot-module recipe. Indirect calls, variadic arguments,
@@ -86,21 +90,23 @@ which typed argument holds its token. The runtime validates the active
 session, exact HolyC signature, token lifetime, and the callback's
 authorized data views. This is not a native function pointer and cannot
 be stored for a later task. The stock `QSortI64`, `Circle`, `Ellipse`,
-`Bezier2` and `Bezier3` exports use this path. One mixed floating/integer
+`Bezier2`, `Bezier3` and `RegPoly` exports use this path. One mixed floating/integer
 callback yields the expected value on JVM; the native x64 backend has
 an independent argument-passing mismatch on that fixture.
 
 A JIT caller can invoke a variadic AOT entry through checked, scoped
 `argc`/`argv` storage. Integer and floating words, default arguments,
 empty tails and synchronous callbacks through the same entry are
-covered by native differential tests. Direct AOT-to-AOT variadic calls
-and lifetime transfer for newly allocated pointer results are separate
-work. No stock variadic function was promoted by this slice.
+covered by native differential tests. Direct AOT-to-AOT calls also
+work for compiler-built, count-known argument vectors. Those vectors
+have a checked scope with deterministic release. Indirect variadic
+calls, unproven forwarded vectors and variadic pointer results remain
+unsupported. No stock variadic function was promoted by this slice.
 
 ## Status and verification
 
-The shared-symbol build has **384 of 1,741 HCRT symbols callable from the
-shell**. Of the original 1,723 symbols, 42 additional symbols now bind
+The shared-symbol build has **388 of 1,741 HCRT symbols callable from the
+shell**. Of the original 1,723 symbols, 46 additional symbols now bind
 and none stopped binding. Typed compiler metadata adds 18 names to the
 inventory; 17 bind. This count measures registration, not full behavior
 coverage.

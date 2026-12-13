@@ -55,9 +55,10 @@ public final class CallbackOracle {
                 "I64 WrongArg(U64 i){return i;}\nCBAsk(&WrongArg,1);\n"+
                 "I64 WrongDepth(I64 *p){return 9;}\nCBAsk(&WrongDepth,1);\n"+
                 "I64 WrongCount(I64 i,I64 j){return j;}\nCBAsk(&WrongCount,1);\n"+
-                "CBAsk(&PlusOne,37);\n",8);
+                "CBAlias(&PlusOne,&WrongArg,1);\n"+
+                "CBAsk(&PlusOne,37);\n",9);
             if(result!=42) throw new AssertionError("Guest did not recover after invalid callbacks: "+result);
         }
-        System.out.println("Image callback: stale, foreign, null, bogus and four wrong ABIs rejected, prompt recovered.");
+        System.out.println("Image callback: stale, foreign, null, bogus and wrong ABIs (even on an unselected branch) rejected, prompt recovered.");
     }
 }

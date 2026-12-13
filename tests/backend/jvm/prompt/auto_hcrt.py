@@ -66,6 +66,15 @@ def service(symbol,status):
     return None
 
 
+def allocation_service(symbol,status):
+    # The environment owns the allocator implementation. Only its exact
+    # guest declaration, not just a (JJ)J carrier, may create an owned lease.
+    return (status=="host-provided" and symbol.name in ("CAlloc","MAlloc")
+            and symbol.code and not symbol.qualifiers&0x40800000
+            and not symbol.attrs&0x7f00 and symbol.result=="U8i:1:2"
+            and symbol.args==("I64i:0:7:0:0:-","CTask:1:9:1:1:-"))
+
+
 WORDS = {1:1, 2:1, 3:2, 4:2, 5:4, 6:4, 7:8, 8:8, 10:8}
 
 
@@ -186,7 +195,8 @@ def _descriptor(symbol):
         if depth!="0": return "J"
         if raw=="10": return "D"
         return "V" if raw in ("-1","-2") else "J"
-    return "("+''.join(map(carrier,symbol.args))+")"+carrier(symbol.result)
+    tail="JJ" if symbol.variadic else ""
+    return "("+''.join(map(carrier,symbol.args))+tail+")"+carrier(symbol.result)
 
 
 def relocations(path,out,symbols,emitted,callbacks=None):
@@ -384,15 +394,19 @@ def package(image,out):
             bad=symbols[dep].reject(records)
             if bad:
                 return name,"-","blocked-dependency","dependency "+dep+": "+bad
+        owned=False
         for dep in imports:
+            if (dep in policy and allocation_service(symbols[dep],policy[dep][0])):
+                owned=True
+                continue
             if dep in HOST_MATH and dep not in policy: continue
             if (checked or dep not in policy or
                     not service(symbols[dep],policy[dep][0])):
                 raise ValueError("Incompatible external ABI: "+dep)
         widths=[pointee(a,records) for a in symbols[name].args]
         result_width=pointee(symbols[name].result,records)
-        if bool(checked)!=(any(widths) or name in callbacks or name in uses
-                           or bool(result_width) or symbols[name].variadic):
+        has_vectors=any(symbols[dep].variadic for dep in direct)
+        if bool(checked)!=(any(widths) or name in callbacks or name in uses or bool(result_width) or has_vectors):
             raise ValueError("AOT pointer ABI does not match the live HCRT: "+name)
         graph=any(depth=="2" or (depth=="1" and raw=="9" and typ in graphs)
                   for typ,depth,raw,*_ in (arg.split(":") for arg in symbols[name].args))
@@ -402,7 +416,10 @@ def package(image,out):
         kind="cursor:" if cursor else "graph:" if graph else "checked:"
         shape=kind+",".join(map(str,widths))+";" if checked else ""
         if symbols[name].variadic: shape+="argv;"
-        if result_width: shape+=f"borrow:{result_width};"
+        if owned and (checked!=1 or any(widths) or name in uses or name in callbacks or has_vectors or not result_width or
+                      direct!=[name] or len(imports)!=1):
+            raise ValueError("Unverified allocating leaf: "+name)
+        if result_width: shape+=("owned:" if owned else "borrow:")+f"{result_width};"
         if name in callbacks:
             shape+="callback:"+",".join(f"{i}={key}" for i,key in sorted(callbacks[name].items()))+";"
         if name in uses: shape="data:"+shape

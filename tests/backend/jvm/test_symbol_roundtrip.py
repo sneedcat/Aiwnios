@@ -96,6 +96,11 @@ public I64 PTIndirect(I64 *first,I64 *second,I64 index) {
 }
 #endif
 """
+# A compiled caller passes a checked vector, not 256 JVM parameters.
+# Reject a longer literal pack rather than silently truncating its count.
+for name, width in ((b"VAWide", 256), (b"VATooWide", 257)):
+    FIXTURE += (b"\n#ifdef STAGE1\npublic I64 " + name + b"(){return VARelay(5,"
+                + b",".join([b"1"] * width) + b");}\n#endif\n")
 # Required by the native HCRT loader so the same fixture is callable there.
 # The JVM linker must use the typed definition, not an explicit Java mapping.
 DECLARATIONS = b"""
@@ -116,6 +121,7 @@ extern I64 VAMore(...);
 extern I64 VABadRelay(I64 a);
 extern I64 VAMixed(I64 index,...);
 extern I64 VAOver();
+extern I64 VAWide();
 extern I64 VASum(I64 x=2,...);
 extern I64 VARepeat(I64 x,...);
 extern F64 VAMul(F64 y=2.5,...);
@@ -173,6 +179,7 @@ CASES = (
     ("VADeepIndex(0);", 51),
     ("VAMax();", 16),
     ("VAOver();", 17),
+    ("VAWide();", 261),
     ("VARelay();", 3),
     ("VARelay(,-1,50,-1);", 51),
     ("VARelay(1," + ",".join(["1"]*50) + ");", 51),
@@ -314,7 +321,31 @@ def verify(binary, jdk, work):
             faults.stdout.count(b"Read-only HCRT data symbol")!=1 or
             faults.stdout.count(b"Access outside checked HCRT operands")!=2):
         raise AssertionError(f"Literal mutation/bounds recovery: {faults.stdout!r} {faults.stderr[-500:]!r}")
+    # The *live* adapter flattens the tail into a JVM descriptor. Its limit
+    # applies to fixed and extra words together. Both malformed signatures
+    # and a nested bounds fault must leave subsequent expressions runnable.
+    calls = [
+        "VACount(" + ",".join(["1"] * 128) + ");",
+        "VARelay(1," + ",".join(["1"] * 127) + ");",
+        "VARelay(1," + ",".join(["1"] * 126) + ");",
+        "VABadRelay(2);",
+        "VARelay(1,50);",
+    ]
+    limits = subprocess.run([jdk / "bin/java", "-Xverify:all", "--illegal-native-access=deny",
+                             "-cp", os.pathsep.join(map(str, (work, jar))),
+                             "aiwnios.runtime.PromptOracle", "--session"],
+                            input=("\n".join(calls) + "\n").encode(),
+                            cwd=work, env={"PATH": "", "LC_ALL": "C"},
+                            capture_output=True, check=True, timeout=60)
+    if (b"session 2 3 51" not in limits.stdout or
+            re.findall(rb"ans=0x[0-9a-fA-F]+=(-?[0-9]+)", limits.stdout) != [b"127", b"51"] or
+            b"Unsupported CIR operand count" not in limits.stdout or
+            b"Unsupported indirect or oversized variadic call" not in limits.stdout or
+            b"Guest varargs: Access outside checked HCRT operands" not in limits.stdout):
+        raise AssertionError(f"Variadic bounds/recovery: {limits.stdout!r} {limits.stderr[-500:]!r}")
     with zipfile.ZipFile(jar) as image:
+        if "HcrtAuto_VATooWide.class" in image.namelist():
+            raise AssertionError("Truncated oversized checked argument vector")
         rows = (line.split("\t") for line in
                 image.read("hcrt-auto.tsv").decode("ascii").splitlines()[1:])
         exports = {name: (owner, state) for name, owner, state, _ in rows}
@@ -325,7 +356,7 @@ def verify(binary, jdk, work):
                      "VADirect", "VANested", "VAEmpty", "VADefault", "VAJoin",
                      "VAMix", "VADouble", "VABadIndex", "VALoop", "VANoTail", "VADeepIndex",
                      "VARelay", "VAChain", "VAFold", "VAPair", "VALink", "VASkip", "VAAlias",
-                     "VAMixed", "VABadRelay", "VAMore", "VAOver",
+                     "VAMixed", "VABadRelay", "VAMore", "VAOver", "VAWide",
                      "VADirectRead", "VADirectSet", "VAMax"):
             owner, state = exports.get(name, ("", "missing"))
             if state != "emitted" or owner + ".class" not in image.namelist():

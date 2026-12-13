@@ -32,6 +32,36 @@ public final class DesktopLinkOracle {
                 }
             }
         }
-        System.out.println("Desktop constructor budget, partial rollback, stale alias, commit: OK");
+        try(var heap=new DataHeap(8192);var scope=heap.enter(heap.registerHeap())) {
+            try {
+                heap.openLinear(8192);
+                throw new AssertionError("Guest segment not charged to heap");
+            } catch(IllegalStateException expected) { }
+            long stale;
+            try(var slab=heap.openLinear(4096)) {
+                stale=slab.base;
+                heap.store(stale+4088,57,8);
+                if(heap.load(stale+4088,8)!=57 || heap.viewTail(stale)!=null || heap.containsRange(stale,1))
+                    throw new AssertionError("Guest region leaked to a host capability");
+                for(long p:new long[]{stale-1,stale+4089,stale+4096,Long.MAX_VALUE}) {
+                    try {
+                        heap.store(p,0,8);
+                        throw new AssertionError("Unbounded guest store");
+                    } catch(IndexOutOfBoundsException expected) { }
+                    try {
+                        heap.load(p,8);
+                        throw new AssertionError("Unbounded guest load");
+                    } catch(IndexOutOfBoundsException expected) { }
+                }
+            }
+            try(var slab=heap.openLinear(4096)) {
+                if(stale==slab.base || heap.guestTail(stale)!=null) throw new AssertionError("Retired guest offset");
+                try {
+                    heap.load(stale,1);
+                    throw new AssertionError("Reused guest region");
+                } catch(IndexOutOfBoundsException expected) { }
+            }
+        }
+        System.out.println("Desktop constructor budget, partial rollback, stale alias, bounded guest region: OK");
     }
 }

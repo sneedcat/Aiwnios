@@ -6,7 +6,6 @@ import java.io.InputStreamReader;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.instruction.InvokeDynamicInstruction;
 import java.lang.classfile.instruction.InvokeInstruction;
-import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -33,10 +32,9 @@ import java.util.TreeMap;
  */
 final class DesktopLinks {
     private static final String VERSION="AIWNIOS-DESKTOP-LINKS-1";
-    private static final String WIN="HcrtCompiledGraphics", MOUSE="HcrtCompiledMouse", DOC="HcrtCompiledDolDoc";
+    private static final String WIN="HcrtCompiledGraphics", MOUSE="HcrtCompiledMouse";
     private enum Effect {
-        POINTER_INPUT, SLEEP, PIXEL, WINDOW, WINDOW_LOCKED, TASK_UPDATE, SCROLL,
-        DOC_CREATE, DOC_DESTROY, DOC_READ
+        POINTER_INPUT, SLEEP, PIXEL, WINDOW, WINDOW_LOCKED, TASK_UPDATE, SCROLL
     }
     private record Rule(String owner,String source,String shape,Effect effect,Set<String> imports) {
         Rule(String owner,String source,String shape,Effect effect,String... imports) {
@@ -60,14 +58,7 @@ final class DesktopLinks {
                  "BreakLock","HcrtGraphics.pause","HcrtKernel.ctrls","HcrtKernel.semas",
                  "HcrtTaskRuntime.breakUnlock","WinDerivedValsUpdate",
                  "air/runtime/NativeCalls.invokeManaged","air/runtime/TaskContext.load"),
-        new Rule(WIN,"Win.HC","U0(CTask*,CD3I64*)",Effect.SCROLL),
-        new Rule(DOC,"DocNew.HC","CDoc*(U8i*,CTask*)",Effect.DOC_CREATE,
-                 "DataHeap.objectPart","DocRst","HcrtDolDoc.blkdev",
-                 "HcrtDolDoc.leftClick","HcrtDolDoc.stringCopy","air/runtime/TaskContext.load"),
-        new Rule(DOC,"DocNew.HC","U0(CDoc*)",Effect.DOC_DESTROY,
-                 "DocLock","DocRst","DocUnlock","HcrtDolDoc.free"),
-        new Rule(DOC,"DocRecalcLib.HC","I64i(CDoc*,I64i,I64i)",Effect.DOC_READ,
-                 "HcrtCompiledGraphics.SqrI64")
+        new Rule(WIN,"Win.HC","U0(CTask*,CD3I64*)",Effect.SCROLL)
     );
 
     private static String type(KernelExports.Type t) {
@@ -205,40 +196,11 @@ final class DesktopLinks {
     }
 
     private final MethodHandle graphics;
-    private final Map<Long,OwnedDoc> documents=new HashMap<>();
     private DesktopLinks(MethodHandle graphics) {this.graphics=graphics;}
     private static void require(boolean valid) {
         if(!valid) throw new IllegalArgumentException("Invalid desktop object, coordinate or task");
     }
     private static void self(long address,long fs) {require(address==0 || address==fs);}
-    private static long field(String name) {return KernelTypes.memberOffset("CDoc",name);}
-    private static final ValueLayout.OfLong LONG=ValueLayout.JAVA_LONG_UNALIGNED;
-    private record OwnedDoc(long task,DataHeap.View doc,DataHeap.View find,DataHeap.View buffer,
-                            long findAddress,long bufferAddress,int signature) {
-        static OwnedDoc track(DataHeap heap,long fs,long address) {
-            var doc=heap.viewBase(address);
-            require(doc.byteSize()==KernelTypes.recordBytes("CDoc"));
-            long find=doc.get(LONG,field("find_replace")),buffer=doc.get(LONG,field("dollar_buf"));
-            return new OwnedDoc(fs,doc,heap.viewBase(find),heap.viewBase(buffer),find,buffer,
-                doc.get(ValueLayout.JAVA_INT_UNALIGNED,field("doc_signature")));
-        }
-        // Views retain allocation identity, not merely an address that can be recycled.
-        void check(long fs,long address) {
-            require(fs==task && signature!=0 && doc.get(ValueLayout.JAVA_INT_UNALIGNED,field("doc_signature"))==signature);
-            require(doc.get(LONG,field("find_replace"))==findAddress && doc.get(LONG,field("dollar_buf"))==bufferAddress);
-            find.get(ValueLayout.JAVA_BYTE,0);
-            buffer.get(ValueLayout.JAVA_BYTE,0);
-            require(doc.get(LONG,field("mem_task"))==task && doc.get(LONG,field("win_task"))==task);
-            require(doc.get(LONG,field("locked_flags"))==0 && doc.get(LONG,field("owning_task"))==0);
-            // Destruction walks these three intrusive lists. Only empty rings
-            // are supported until the editor also tracks its owned nodes.
-            for(String head:List.of("head","undo_head","bin_head")) {
-                long offset=field(head);
-                if(doc.get(LONG,offset)!=address+offset || doc.get(LONG,offset+8)!=address+offset)
-                    throw new PromptHost.SourceFailure("Desktop: only linked empty documents are supported");
-            }
-        }
-    }
     private long invoke(Effect effect,MethodHandle call,long[] args) throws Throwable {
         try {
             return checked(effect,call,args);
@@ -274,34 +236,6 @@ final class DesktopLinks {
                 synchronized(heap) {
                     require(args[0]==fs && heap.containsRange(args[1],KernelTypes.recordBytes("CD3I64")));
                     return (long)call.invokeExact(args);
-                }
-            }
-            case DOC_CREATE -> {
-                self(args[1],fs);
-                synchronized(heap) {
-                    require(documents.size()<128);
-                    if(args[0]!=0)
-                        require(PromptHost.desktopString(args[0]).length<=KernelTypes.recordBytes("CEdFileName")-
-                            KernelTypes.memberOffset("CEdFileName","name"));
-                    try(var parts=new DataHeap.Construction(3)) {
-                        long address=(long)call.invokeExact(args);
-                        var doc=OwnedDoc.track(heap,fs,address);
-                        doc.check(fs,address);
-                        parts.commit();
-                        documents.put(address,doc);
-                        return address;
-                    }
-                }
-            }
-            case DOC_DESTROY,DOC_READ -> {
-                synchronized(heap) {
-                    if(effect==Effect.DOC_DESTROY && args[0]==0) return 0L;
-                    var doc=documents.get(args[0]);
-                    require(doc!=null);
-                    doc.check(fs,args[0]);
-                    long result=(long)call.invokeExact(args);
-                    if(effect==Effect.DOC_DESTROY) documents.remove(args[0]);
-                    return result;
                 }
             }
         }

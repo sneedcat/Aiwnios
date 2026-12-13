@@ -18,7 +18,7 @@ def verify_smoke(stdout):
 
 RESOURCES = ("expression-argc.bin", "prompt-bitmap.bin", "kernel-types.tsv", "hcrt-functions.tsv", "hcrt-symbols.tsv")
 CLASSES = {
-    "HolyCLex", "HolyCLoop", "AirWordClass", "PromptHost", "LoopHost", "KernelTypes", "KernelExports", "HcrtSymbols", "GuestSymbols", "DesktopLinks", "HolyCKernelTypes",
+    "HolyCLex", "HolyCLoop", "AirWordClass", "PromptHost", "LoopHost", "KernelTypes", "KernelExports", "HcrtSymbols", "GuestSymbols", "DesktopLinks", "GuestArena", "BoundedLinks", "HolyCKernelTypes",
     "LiveDataMemory", "LoopUnavailable", "GuestExceptions", "LexUnavailable", "HolyCLexHost", "CirLoopLowering", "CirWordLowering",
 }
 
@@ -59,5 +59,8 @@ def prepare(binary, root, out, air, jdk):
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, dest)
     subprocess.run([jdk/"bin/java","-cp",out,"aiwnios.runtime.DesktopLinks",out,
+                    work/"hcrt-sources.tsv",Path(__file__).parent/"prompt/hcrt_environment.tsv"],
+                   check=True,timeout=30)
+    subprocess.run([jdk/"bin/java","-cp",out,"aiwnios.runtime.BoundedLinks",out,
                     work/"hcrt-sources.tsv",Path(__file__).parent/"prompt/hcrt_environment.tsv"],
                    check=True,timeout=30)

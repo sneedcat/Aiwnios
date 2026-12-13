@@ -145,6 +145,12 @@ final class KernelExports {
                         throw new IllegalStateException("Malformed automatic HCRT manifest");
                     String name = fields[0];
                     var memory=HcrtSymbols.MEMORY.get(name);
+                    if(fields[2].equals("emitted") && fields[3].startsWith("linear:")) {
+                        if(memory!=null) throw new IllegalStateException("Rebound memory import: "+name);
+                        if(symbols!=null && !existing.contains(name))
+                            list.add(BoundedLinks.bind(loader,signature(name),fields[1],fields[3]));
+                        continue;
+                    }
                     if (!fields[2].equals("emitted")) {
                         if (!fields[1].equals("-") ||
                             !List.of("not-emitted", "blocked-dependency", "compiler-rejected",

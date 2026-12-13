@@ -199,6 +199,27 @@ final class KernelTypes {
         return "callback_"+fn.result().raw()+"_p"+fn.args().getFirst().raw();
     }
 
+    // Bound a host C-string import to the declared byte array, including
+    // nested embedded records. Do not write through an ambiguous union.
+    static long byteArrayCapacity(String record,long offset) {
+        for(int depth=0;depth<32;depth++) {
+            var type=Image.GRAPH.types().get(record);
+            if(type==null || offset<0 || offset>=type.size()) return 0;
+            Field field=null;
+            for(var f:type.fields()) if(offset>=f.offset() && offset-f.offset()<f.bytes()) {
+                if(field!=null) return 0;
+                field=f;
+            }
+            if(field==null || field.stars()!=0 || field.offset()<0 || field.bytes()>type.size()-field.offset())
+                return 0;
+            offset-=field.offset();
+            if(field.raw()==2 || field.raw()==1) return field.bytes()-offset;
+            if(field.raw()!=9) return 0;
+            record=field.type();
+        }
+        return 0;
+    }
+
     static long memberOffset(String record,String name) {
         var type=Image.GRAPH.types().get(record);
         if(type!=null) for(var f:type.fields())

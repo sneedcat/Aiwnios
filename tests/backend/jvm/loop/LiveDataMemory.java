@@ -11,7 +11,7 @@ import java.util.TreeMap;
 public final class LiveDataMemory {
     private LiveDataMemory() {}
     private static DataHeap.View range(long addr,long width) {
-        var tail=DataHeap.currentOwner().viewTail(addr);
+        var tail=DataHeap.currentOwner().guestTail(addr);
         if(width<0 || tail==null || tail.byteSize()<width)
             throw new IndexOutOfBoundsException("Live HolyC access is outside a guest allocation");
         return tail;

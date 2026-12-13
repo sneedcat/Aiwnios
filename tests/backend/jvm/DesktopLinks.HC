@@ -21,7 +21,14 @@ I64 CheckDesktopLinks() {
   "LINK doc %d\n",DocCharDist(doc,3,4);
   DocDel(doc);
   doc=DocNew("abc");
+  "LINK proof %d %d %d %d %d %d %d %d %d\n",doc->doc_signature,doc->head.next==doc,doc->head.last==doc,
+    doc->find_replace->scan_fwd,doc->find_replace->match_case,doc->find_replace->pmt,
+    doc->dollar_buf_size,doc->win_task==Fs,doc->mem_task==Fs;
   "LINK doc2 %s\n",doc->filename.name;
+  doc->dollar_buf_ptr=82;
+  doc->dollar_buf[0]=42;
+  ChkDollarBufSize(doc);
+  "LINK expand %d %d\n",doc->dollar_buf_size,doc->dollar_buf[0];
   DocDel(doc);
   return 85;
 }

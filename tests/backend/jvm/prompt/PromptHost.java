@@ -50,6 +50,7 @@ public final class PromptHost {
     private record Forward(int slot, java.lang.invoke.VolatileCallSite site) {}
 
     private static final class Session {
+        GuestArena arena;
         final Map<String,Forward> forwards=new LinkedHashMap<>();
         final DataHeap heap;
         final GuestTerminal terminal;
@@ -521,6 +522,24 @@ public final class PromptHost {
     private static void registerPlatform(Session s,String name,MethodHandle target,Parameter returnType,
                                          AirWordClass.Type result,List<Parameter> params,
                                          List<AirWordClass.Type> arguments,Map<Integer,Long> defaults) {
+        registerPlatform(s,name,target,returnType,result,params,arguments,defaults,false);
+    }
+
+    private static long hostPointer(long value) {
+        if(value>>>56==0x3a) throw new SourceFailure("Guest offset cannot enter native host code");
+        return value;
+    }
+    private static final MethodHandle HOST_POINTER;
+    static {
+        try {
+            HOST_POINTER=MethodHandles.lookup().findStatic(PromptHost.class,"hostPointer",
+                MethodType.methodType(long.class,long.class));
+        } catch(ReflectiveOperationException ex) {throw new ExceptionInInitializerError(ex);}
+    }
+
+    private static void registerPlatform(Session s,String name,MethodHandle target,Parameter returnType,
+                                         AirWordClass.Type result,List<Parameter> params,
+                                         List<AirWordClass.Type> arguments,Map<Integer,Long> defaults,boolean guestMemory) {
         if(s.platformFunctions.containsKey(name) || s.functions.size()>=CirLoopLowering.MODULE_SLOTS-1 ||
             params.size()!=arguments.size() || params.size()>16 ||
             defaults.keySet().stream().anyMatch(i->i<0 || i>=params.size()))
@@ -529,6 +548,10 @@ public final class PromptHost {
             arguments.stream().map(t->t==AirWordClass.Type.F64?double.class:long.class).toArray(Class<?>[]::new));
         if(!signature.equals(target.type()))
             throw new IllegalArgumentException("Wrong managed target descriptor for "+name);
+        // Raw boot modules cannot consume virtual guest addresses. Only
+        // checked AIR exports and the bounded managed memory ABI may do so.
+        if(!guestMemory) for(int i=0;i<params.size();i++) if(params.get(i).depth()>0)
+            target=MethodHandles.filterArguments(target,i,HOST_POINTER);
         var prototype=new AirWordClass.Function(name,params.size(),0,List.of(),List.of(),result,arguments,List.of());
         var binding=new Definition(prototype,target,returnType,params,defaults,0);
         s.platformFunctions.put(name,binding);
@@ -588,6 +611,10 @@ public final class PromptHost {
     }
 
     private static void registerExport(Session s,KernelExports.Target target) throws ReflectiveOperationException {
+        registerExport(s,target,false);
+    }
+
+    private static void registerExport(Session s,KernelExports.Target target,boolean guestMemory) throws ReflectiveOperationException {
         var fn=target.signature();
         var handle=target.handle();
         if(fn.name().equals("MAlloc") || fn.name().equals("CAlloc") || fn.name().equals("DirCur") || fn.name().equals("StrNew") ||
@@ -606,7 +633,7 @@ public final class PromptHost {
         }
         registerPlatform(s,fn.name(),handle,parameter(fn.result()),carrier(fn.result()),
             fn.args().stream().map(PromptHost::parameter).toList(),
-            fn.args().stream().map(PromptHost::carrier).toList(),fn.defaults());
+            fn.args().stream().map(PromptHost::carrier).toList(),fn.defaults(),guestMemory);
     }
 
     // Per-session data survives compiler resets. Never carry the previous
@@ -898,7 +925,7 @@ public final class PromptHost {
             default -> name;
             };
             registerExport(s,KernelExports.target(name,lookup.findStatic(LiveDataMemory.class,method,
-                KernelExports.signature(name).descriptor())));
+                KernelExports.signature(name).descriptor())),true);
         }
         for(var name:List.of("MAlloc","CAlloc","MSize")) {
             var method=lookup.findStatic(DataHeap.class,name.equals("MSize")?"msize":"guestAlloc",KernelExports.signature(name).descriptor());
@@ -1747,10 +1774,16 @@ public final class PromptHost {
         return new String(chars,0,chars.length-1,StandardCharsets.ISO_8859_1);
     }
 
+    static GuestArena guestArena() {
+        var s=current();
+        if(s.task!=currentTask() || s.heap!=DataHeap.currentOwner()) throw new SourceFailure("Foreign AOT task");
+        if(s.arena==null) s.arena=new GuestArena(s.heap,s.task);
+        return s.arena;
+    }
     static byte[] desktopString(long address) {return cString(current(),address);}
 
     private static byte[] cString(Session s,long address) {
-        var tail=s.heap.viewTail(address);
+        var tail=s.heap.guestTail(address);
         if(tail==null) {
             for(Class<?> owner:new Class<?>[]{s.guest,s.lexer}) {
                 byte[] blob=ModuleBlobs.readCString(owner,address);
@@ -1935,7 +1968,7 @@ public final class PromptHost {
                 registerVariadic(s,fn,target.handle());
                 continue; // no fixed-ABI token for a call-site-dependent method
             }
-            registerExport(s,target);
+            registerExport(s,target,true);
             var handle=s.platformFunctions.get(fn.name()).handle();
             var sig=handle.type().descriptorString().replace("(","").replace(')',':');
             exports.put("hcrt."+fn.name(),new ProgramLinker.Code(handle,sig));
@@ -2469,6 +2502,7 @@ public final class PromptHost {
                     if(session.queue!=null) session.queue.close();
                     session.jobs.close();
                     for(var publication:session.code.reversed()) publication.close();
+                    if(session.arena!=null) session.arena.close();
                     ACTIVE.remove();
                     LoopHost.clearCompiler();
                 }

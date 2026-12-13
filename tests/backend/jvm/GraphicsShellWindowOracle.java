@@ -494,6 +494,7 @@ public final class GraphicsShellWindowOracle {
                 type(keyboard,"IsPixCovered0(Fs,-1,0);");
                 type(keyboard,"WinScrollNull(Fs,NULL);");
                 type(keyboard,"CDoc *owned=DocNew;");
+                type(keyboard,"DocClear(owned,FALSE);");
                 type(keyboard,"owned->head.next=NULL;");
                 type(keyboard,"DocDel(owned);");
                 type(keyboard,"owned->head.next=owned;");
@@ -561,11 +562,12 @@ public final class GraphicsShellWindowOracle {
         } else if(links) {
             output.println("DESKTOP_TRACE\n"+transcript+"END_DESKTOP_TRACE");
             if(!transcript.contains("=85\n") || !transcript.contains("=51\n") ||
-               transcript.lines().filter(line->line.startsWith("Compiler:")).count()!=4 ||
+               transcript.lines().filter(line->line.startsWith("Compiler:")).count()!=5 ||
+               !transcript.contains("Compiler: Guest offset cannot enter native host code") ||
                !transcript.contains("Compiler: Desktop PIXEL:") ||
                !transcript.contains("Compiler: Desktop SCROLL:") ||
-               !transcript.contains("Compiler: Desktop: only linked empty documents") ||
-               !transcript.contains("Compiler: Desktop DOC_DESTROY:"))
+               !transcript.contains("Compiler: Bounded guest: Address outside guest region") ||
+               !transcript.contains("Compiler: Bounded guest: Unknown guest record"))
                 throw new AssertionError("Unexpected desktop link recovery: "+transcript);
         }
         else if(tic || checkBreak) {

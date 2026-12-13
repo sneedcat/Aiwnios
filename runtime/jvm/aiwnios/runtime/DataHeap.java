@@ -541,7 +541,52 @@ public final class DataHeap implements AutoCloseable {
         return entry.getValue();
     }
 
+    /** A task's bounded AOT address space. These virtual addresses are not
+     * DataHeap allocations, native addresses or arguments to host Free.
+     * Only guest scalar access and explicit byte borrows can resolve them. */
+    private final ThreadLocal<Linear> linear=new ThreadLocal<>();
+    private static final java.util.concurrent.atomic.AtomicLong nextLinear=
+        new java.util.concurrent.atomic.AtomicLong(0x3a00_0000_0000_0000L);
+    final class Linear implements AutoCloseable {
+        final long base;
+        final MemorySegment bytes;
+        private Linear(int size) {
+            base=nextLinear.getAndAdd(2L*size);
+            if(base>>>56!=0x3a) throw new IllegalStateException("Guest address space exhausted");
+            bytes=MemorySegment.ofArray(new byte[size]);
+        }
+        boolean contains(long address) {
+            return Long.compareUnsigned(address-base,bytes.byteSize())<0;
+        }
+        public void close() {
+            synchronized(DataHeap.this) {
+                if(linear.get()!=this) throw new IllegalStateException("Foreign guest region");
+                linear.remove();
+                committed-=bytes.byteSize();
+            }
+        }
+    }
+    synchronized Linear openLinear(int size) {
+        checkOpen();
+        if(currentOwner()!=this || linear.get()!=null || size<1 || size>limit-committed)
+            throw new IllegalStateException("Guest region unavailable or over budget");
+        var region=new Linear(size);
+        linear.set(region);
+        committed+=size;
+        return region;
+    }
+    synchronized View guestTail(long pointer) {
+        var region=linear.get();
+        if(region!=null && region.contains(pointer))
+            return view(region.bytes.asSlice(pointer-region.base));
+        return viewTail(pointer);
+    }
+
     synchronized long load(long addr,int mode) {
+        if(addr>>>56==0x3a) {
+            var region=linear.get();
+            if(region!=null) return loadSegment(region.bytes,addr-region.base,mode);
+        }
         var block=scalarStorage(addr);
         if(block==null) return readStatic(addr,mode);
         return loadSegment(block,addr-block.address(),mode);
@@ -563,6 +608,13 @@ public final class DataHeap implements AutoCloseable {
         ReadOnlyStore() {super("Read-only HCRT data symbol");}
     }
     synchronized void store(long addr,long bits,int width) {
+        if(addr>>>56==0x3a) {
+            var region=linear.get();
+            if(region!=null) {
+                storeSegment(region.bytes,addr-region.base,bits,width);
+                return;
+            }
+        }
         var block=scalarStorage(addr);
         if(block==null) {
             var entry=readOnly.floorEntry(addr);
@@ -570,7 +622,10 @@ public final class DataHeap implements AutoCloseable {
                 throw new ReadOnlyStore();
             throw new IndexOutOfBoundsException("Live HolyC store is outside writable guest storage");
         }
-        long offset=addr-block.address();
+        storeSegment(block,addr-block.address(),bits,width);
+    }
+
+    private static void storeSegment(MemorySegment block,long offset,long bits,int width) {
         switch(width) {
         case 1 -> block.set(ValueLayout.JAVA_BYTE,offset,(byte)bits);
         case 2 -> block.set(ValueLayout.JAVA_SHORT_UNALIGNED,offset,(short)bits);

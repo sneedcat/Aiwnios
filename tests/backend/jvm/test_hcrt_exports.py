@@ -188,6 +188,37 @@ AUTOMATIC_CASES = [
 ]
 
 
+# These records have callback members; none of the calls requires invoking
+# one. Exercise the generated bodies, including data links and an interior
+# result, using definitions in the live guest prompt.
+RECORD_CASES = [
+    ("I64 RecPixels(){CDC *dc=CAlloc(sizeof(CDC));I64 n;dc->width_internal=3;dc->height=2;"
+     "dc->body=CAlloc(6);dc->body[1]=7;dc->body[5]=7;n=DCColorChg(dc,7,9);DCMono(dc,9,5,3);"
+     "n=n*1000+dc->body[1]*100+dc->body[2]*10+dc->body[5];Free(dc->body);Free(dc);return n;}",None),
+    ("RecPixels;",2535),
+    ("I64 RecRect(){CCtrl *c=CAlloc(sizeof(CCtrl));I64 n;c->scrn_right=10;c->scrn_bottom=20;"
+     "n=CtrlInsideRect(c,10,20)*10+CtrlInsideRect(c,11,20);Free(c);return n;}",None),
+    ("RecRect;",10),
+    ("I64 RecClick(){CCtrl *c=CAlloc(sizeof(CCtrl));CCtrlBttnState *s=CAlloc(sizeof(CCtrlBttnState));"
+     "I64 n;c->state=s;s->num_states=3;LeftClickCtrlBttn(c,0,0,1);n=s->state;Free(s);Free(c);return n;"
+     "}",None),
+    ("RecClick;",1),
+    ("I64 RecOde(){CMathODE *o=CAlloc(sizeof(CMathODE));CMass *m=CAlloc(sizeof(CMass));I64 n;"
+     "m->next=&o->next_mass;o->next_mass=m;o->next_spring=&o->next_spring;m->flags=1;m->num=7;"
+     "ODERenum(o);ODERstInactive(o);n=m->num*10+m->flags;Free(m);Free(o);return n;}",None),
+    ("RecOde;",0),
+    ("I64 RecRegs(){CTask *t=CAlloc(sizeof(CTask));I64 n;"
+     "n=TaskRegAddr(t,10)==&t->context_save_area[4];Free(t);return n;}",None),
+    ("RecRegs;",1),
+    ("I64 RecExt(){CDC *dc=CAlloc(sizeof(CDC));I64 n;DCExtentsInit(dc);n=dc->min_x==I64_MAX;Free(dc);"
+     "return n;}",None),
+    ("RecExt;",1),
+    ("I64 RecDoc(){CDocEntry *e=CAlloc(sizeof(CDocEntry));I64 n;n=IsEditableText(e);Free(e);return n;}",None),
+    ("RecDoc;",1),
+    ("DCColorChg(NULL,1);","error"), ("51;",51),
+]
+
+
 GRAPH_CASES = [
     ("I64 GTree(){CDirEntry *a=CAlloc(sizeof(CDirEntry)),*b=CAlloc(sizeof(CDirEntry)),"
      "*c=CAlloc(sizeof(CDirEntry));I64 n;a->next=b;a->attr=RS_ATTR_DIR;a->sub=c;"
@@ -501,6 +532,12 @@ def verify_environment(jar):
                 or service(symbols["__GetTicksHP"],"host-required") is not None
                 or service(symbols["Free"],"host-provided") is not None):
             raise ValueError("HCRT dependency does not respect the checked service ABI")
+        for name in ("DCColorChg","DCMono","CtrlInsideRect","LeftClickCtrlBttn","ODERenum",
+                     "ODERstInactive","TaskRegAddr","DCExtentsInit","IsEditableText"):
+            owner,state,detail=status[name]
+            if (state!="emitted" or not detail.removeprefix("data:").startswith("graph:") or
+                    owner+".class" not in image.namelist()):
+                raise ValueError("Unlinked typed record: "+name)
         for name in ("MemberLstNew","PrsClassNew","PrsFunNew"):
             owner,state,detail=status[name]
             if (state!="emitted" or ";owned:" not in detail or
@@ -625,6 +662,8 @@ def main():
                              "owned-exports", OWNED_CASES, b"session 6 1 51\ndefinitions 5")
             subprocess.run([*java[:-1], "aiwnios.runtime.CheckedExportOracle"], cwd=isolate,
                            env=options["env"], check=True, timeout=30)
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "record-exports", RECORD_CASES, b"session 8 1 51\ndefinitions 7")
             persistent_cases(args.native.resolve(), native, env, java, options,
                              "graph-exports", GRAPH_CASES, b"session 5 2 51\ndefinitions 3")
             persistent_cases(args.native.resolve(), native, env, java, options,

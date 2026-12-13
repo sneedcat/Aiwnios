@@ -45,23 +45,43 @@ final class KernelTypes {
      * type identities first so recursive records refer to one another. */
     private static final class Layouts {
         static final Map<String,Shape> records=build();
+        // Repeat the packaging proof against the native layout, not the
+        // method's descriptor. A pointer array has both a count and stride.
+        private static boolean fixed(long size,Field f) {
+            if(f.offset()<0 || f.offset()>size || f.bytes()<0 || f.bytes()>size-f.offset() ||
+               f.bytes()==0 && f.raw()!=-1 && f.raw()!=-2) return false;
+            var dims=f.dims();
+            boolean single=dims.size()==1 && dims.getFirst().count()==0 && dims.getFirst().total()==1;
+            if((f.flags()&8)!=0)
+                return f.flags()==8 && f.stars()==1 && f.raw()==7 && f.bytes()==8 && single;
+            if((f.flags()&30)!=0) return false;
+            if(f.stars()==0) return true;
+            if(f.stars()>2 || f.bytes()==0 || f.bytes()%8!=0) return false;
+            long count=f.bytes()/8;
+            return single && count==1 || f.stars()==1 && dims.size()==2 &&
+                dims.getFirst().count()==0 && dims.getFirst().total()==count &&
+                dims.getLast().count()==count && dims.getLast().total()==1;
+        }
         private static Map<String,Shape> build() {
             var out=new LinkedHashMap<String,Shape>();
             for(var t:Image.GRAPH.types().values()) {
                 if(t.size()<1 || t.size()>65536 || t.fields().isEmpty()) continue;
-                if(t.fields().stream().allMatch(f->f.offset()>=0 && f.offset()<=t.size() &&
-                    f.bytes()<=t.size()-f.offset() && (f.flags()&30)==0 &&
-                    (f.bytes()>0 || f.bytes()==0 && (f.raw()==-1 || f.raw()==-2)) &&
-                    (f.stars()==0 || f.stars()<=2 && f.bytes()==8)))
+                if(t.fields().stream().allMatch(f->fixed(t.size(),f)))
                     out.put(t.name(),new Shape(t.size()));
             }
             for(var t:Image.GRAPH.types().values()) {
                 var layout=out.get(t.name());
                 if(layout==null) continue;
                 for(var f:t.fields()) {
-                    if(f.stars()==0 || f.dims().size()!=1 || f.dims().get(0).total()!=1 ||
-                       t.fields().stream().anyMatch(g->g!=f && g.bytes()>0 &&
-                            g.offset()<f.offset()+8 && f.offset()<g.offset()+g.bytes())) continue;
+                    if(f.stars()==0) continue;
+                    if((f.flags()&8)!=0) {
+                        layout.code.add(f.offset());
+                        continue;
+                    }
+                    // A union never grants a link, including a partial
+                    // overlap anywhere in the declared array.
+                    if(t.fields().stream().anyMatch(g->g!=f && g.bytes()>0 &&
+                            g.offset()<f.offset()+f.bytes() && f.offset()<g.offset()+g.bytes())) continue;
                     Shape to=switch((int)f.raw()) {
                         case 1,2 -> new Shape(1);
                         case 3,4 -> new Shape(2);
@@ -70,7 +90,10 @@ final class KernelTypes {
                         case 9 -> out.get(f.type());
                         default -> null;
                     };
-                    if(to!=null) layout.fields.put(f.offset(),f.stars()==2?Shape.slots(to):to);
+                    if(to!=null) {
+                        var target=f.stars()==2?Shape.slots(to):to;
+                        for(long i=0;i<f.bytes();i+=8) layout.fields.put(f.offset()+i,target);
+                    }
                 }
             }
             return Map.copyOf(out);
@@ -116,6 +139,7 @@ final class KernelTypes {
 
     private static Graph load() {
         var types=new LinkedHashMap<String,Type>();
+        var counts=new LinkedHashMap<String,Long>();
         var literals=new LinkedHashMap<String,String>();
         var callbacks=new LinkedHashMap<String,Callback>();
         try (var in=KernelTypes.class.getResourceAsStream("/kernel-types.tsv")) {
@@ -132,6 +156,7 @@ final class KernelTypes {
                         case "record" -> {
                             if(f.length!=6 || types.putIfAbsent(f[1],new Type(f[1],n(f[2]),n(f[3]),f[5],new ArrayList<>()))!=null)
                                 throw new IllegalStateException("Invalid HolyC kernel type declaration");
+                            counts.put(f[1],n(f[4]));
                             last=null;
                         }
                         case "member" -> {
@@ -142,7 +167,9 @@ final class KernelTypes {
                             types.get(f[1]).fields().add(last);
                         }
                         case "dim" -> {
-                            if(f.length!=5 || last==null || !last.name().equals(f[2]))
+                            if(f.length!=5 || last==null || !last.name().equals(f[2]) ||
+                               !types.containsKey(f[1]) || types.get(f[1]).fields().isEmpty() ||
+                               types.get(f[1]).fields().getLast()!=last)
                                 throw new IllegalStateException("Invalid HolyC kernel array dimension");
                             last.dims().add(new Dim(n(f[3]),n(f[4])));
                         }
@@ -180,6 +207,8 @@ final class KernelTypes {
         } catch(IOException ex) {
             throw new IllegalStateException("Cannot load HolyC kernel type graph",ex);
         }
+        for(var type:types.values()) if(counts.get(type.name())!=type.fields().size())
+            throw new IllegalStateException("Incomplete HCRT member list: "+type.name());
         if(!types.keySet().containsAll(Set.of("CTask","CDC","CDoc")))
             throw new IllegalStateException("Incomplete HolyC kernel type graph");
         return new Graph(types,literals,Map.copyOf(callbacks));

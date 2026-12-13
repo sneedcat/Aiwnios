@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from prompt.auto_hcrt import inventory, relocations
+from prompt.auto_hcrt import checked_records, inventory, relocations
 
 
 class SymbolMetadata(unittest.TestCase):
@@ -31,6 +31,27 @@ class SymbolMetadata(unittest.TestCase):
         path=self.out/"symbols.tsv"
         path.write_text("AIWNIOS-AIR-SYMBOLS-1\n"+"\n".join(rows)+"\n")
         return relocations(path,self.out,self.symbols,self.emitted)
+
+    def test_fixed_record(self):
+        path=self.out/"kernel-types.tsv"
+        rows=["AIWNIOS-KERNEL-TYPES-1","record X 24 9 2 -",
+              "member X cb I64i 1 0 8 7 1 8 0",
+              "member X table U8i 1 8 16 2 2 0 0","dim X table 2 1"]
+        def layout(lines):
+            path.write_text("\n".join(line.replace(" ","\t") for line in lines)+"\n")
+            return checked_records(path)
+        self.assertEqual(layout(rows),({"X":24},{"X"}))
+        for index,bad in [
+            (1,"record X 23 9 2 -"), (1,"record X 24 9 3 -"),
+            (2,"member X cb I64i 1 0 4 7 1 8 0"), (2,"member X cb I64i 2 0 8 7 1 8 0"),
+            (2,"member X cb I64i 1 0 8 7 1 10 0"), (2,"member X cb F64 1 0 8 10 1 8 0"),
+            (3,"member X table U8i 1 8 16 2 3 0 0"), (3,"member X table U8i 1 8 15 2 2 0 0"),
+            (4,"dim X table 3 1"), (4,"dim X table 2 2")]:
+            with self.subTest(case=bad):
+                self.assertEqual(layout(rows[:index]+[bad]+rows[index+1:]),({},set()))
+        self.assertEqual(layout(rows[:-1]),({},set()))
+        with self.assertRaises(ValueError):
+            layout(rows[:-1]+["dim Y table 2 1"])
 
     def test_supplement(self):
         data,uses=self.link(self.rows)

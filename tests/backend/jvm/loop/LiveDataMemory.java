@@ -28,6 +28,7 @@ public final class LiveDataMemory {
         static final class Shape {
             final long width;
             final HashMap<Long,Shape> fields=new HashMap<>();
+            final HashSet<Long> code=new HashSet<>();
             final boolean slots;
             Shape(long width) {this(width,false);}
             Shape(long width,boolean slots) {this.width=width;this.slots=slots;}
@@ -70,6 +71,27 @@ public final class LiveDataMemory {
         private static final class Graph {
             final TreeMap<Long,Span> links=new TreeMap<>(Long::compareUnsigned);
             final HashSet<Long> changed=new HashSet<>();
+            // Code remains opaque even through an overlapping typed argument,
+            // a partial load/store or a borrowed result crossing the slot.
+            final java.util.TreeSet<Long> code=new java.util.TreeSet<>(Long::compareUnsigned);
+            Span link(long address,DataHeap.View view,Shape type) {
+                if(type!=null && !type.code.isEmpty()) {
+                    // This is a grant for one record. Do not expose an
+                    // untyped tail that could contain more code fields.
+                    view=view.asSlice(0,type.width);
+                    for(long offset:type.code) code.add(address+offset);
+                    if(code.size()>65536) throw new IllegalStateException("Guest code slot limit");
+                }
+                var span=new Span(address,view,type);
+                links.putIfAbsent(address,span);
+                return span;
+            }
+            void data(long p,long width) {
+                if(code.isEmpty()) return;
+                var before=code.floor(p+width-1);
+                if(before!=null && Long.compareUnsigned(p,before+8)<0)
+                    throw new IllegalStateException("Guest code slot is not data");
+            }
             int budget=1<<20;
             void write(long p,int width) {
                 // A conservative word-granular barrier also catches partial
@@ -91,7 +113,7 @@ public final class LiveDataMemory {
                 // generated body's actual dereference must find a grant.
                 if(view!=null) {
                     if(links.size()>=65536) throw new IllegalStateException("Guest graph size limit");
-                    links.put(value,new Span(value,view,target));
+                    link(value,view,target);
                 }
             }
             Span find(long p,int width) {
@@ -158,8 +180,7 @@ public final class LiveDataMemory {
                     Shape type=types==null?null:types[i];
                     if(type!=null && type.width!=widths[i])
                         throw new IllegalStateException("Guest graph root ABI mismatch");
-                    allowed[i]=new Span(address,bytes,type);
-                    if(graph!=null) graph.links.putIfAbsent(address,allowed[i]);
+                    allowed[i]=graph==null?new Span(address,bytes):graph.link(address,bytes,type);
                 }
                 active.set(this);
             }
@@ -190,6 +211,7 @@ public final class LiveDataMemory {
         }
         private static Span borrow(long p,int width) {
             var scope=scope();
+            if(scope.graph!=null) scope.graph.data(p,width);
             for(var f=scope.top;f!=null;f=f.next) if(f.data.covers(p,width)) return f.data;
             if(scope.fresh!=null && scope.fresh.covers(p,width)) {
                 scope.pending.check();
@@ -233,6 +255,7 @@ public final class LiveDataMemory {
                 if(frame.data==span) throw new IllegalStateException("Checked frame result");
             // asSlice validates the retained allocation's identity under
             // the heap lock, even when the slot was freed and recycled.
+            if(active.graph!=null) active.graph.data(p,width);
             span.bytes.asSlice(p-span.address,width);
             return p;
         }

@@ -82,6 +82,52 @@ public final class CheckedExportOracle {
         System.out.println("Graph: typed links, write barrier, scalar, foreign, truncated, null, retired and cyclic links passed.");
     }
 
+    private static void recordSlots(HashMap<String,MethodHandle> methods) throws Throwable {
+        var shape=KernelTypes.checkedLayout("CTask");
+        long table=KernelTypes.memberOffset("CTask","except_callers");
+        long code=KernelTypes.memberOffset("CTask","task_end_cb");
+        try(var heap=DataHeap.shared(4L<<20); var task=heap.enter(heap.registerHeap())) {
+            long t=DataHeap.calloc(shape.width,0), first=DataHeap.calloc(8,0), last=DataHeap.calloc(8,0);
+            long other=DataHeap.calloc(8,0), foreign=DataHeap.calloc(8,heap.registerHeap());
+            LiveDataMemory.store(t+table,first,8);
+            LiveDataMemory.store(t+table+7*8,last,8);
+            LiveDataMemory.store(t+table+8*8,other,8); // adjacent scalar, not element eight
+            LiveDataMemory.store(t+table+8,foreign,8);
+            LiveDataMemory.store(t+code,other,8); // even a live address in a code slot grants nothing
+            try(var call=new Checked.Scope(new long[]{shape.width,8},new Object[]{t,t+code},
+                                           new Checked.Shape[]{shape,null})) {
+                reject(()->Checked.load64(t+code));
+                reject(()->Checked.loadF64(t+code));
+                reject(()->Checked.store8(t+code+7,51));
+                reject(()->Checked.loadI16(t+code-1));
+                reject(()->Checked.borrowResult(t+code-1,t,2));
+                reject(()->Checked.load64(other));
+                Checked.load64(t+table+8*8);
+                reject(()->Checked.load64(other));
+                Checked.load64(t+table+8);
+                reject(()->Checked.load64(foreign));
+                Checked.load64(t+table);
+                Checked.load64(first);
+                reject(()->Checked.load64(last));
+                Checked.load64(t+table+7*8);
+                Checked.load64(last);
+                reject(()->Checked.load64(last+1));
+                Checked.store64(t+table+2*8,other);
+                Checked.load64(t+table+2*8);
+                reject(()->Checked.load64(other));
+                DataHeap.free(last);
+                long replacement=DataHeap.calloc(8,0);
+                reject(()->Checked.load64(last));
+                DataHeap.free(replacement);
+            }
+            reject(()->Checked.load64(first));
+            if(LiveDataMemory.load(t+code,8)!=other) throw new AssertionError("Corrupt code slot");
+            fault(()->methods.get("TaskRegAddr").invokeWithArguments(t+1,10L,8L));
+            DataHeap.free(foreign); DataHeap.free(other); DataHeap.free(first); DataHeap.free(t);
+        }
+        System.out.println("Record slots: opaque code, aliases, fixed array bounds, heap, stale and written links passed.");
+    }
+
     private static void globals() throws Throwable {
         try(var heap=DataHeap.shared(4L<<20); var task=heap.enter(heap.registerHeap())) {
             long p=DataHeap.calloc(16,0);
@@ -151,6 +197,7 @@ public final class CheckedExportOracle {
             }
         }
         graph(methods);
+        recordSlots(methods);
         var distance=methods.get("D3DistSqr");
         var swap=methods.get("SwapI64");
         var count=methods.get("StrOcc");

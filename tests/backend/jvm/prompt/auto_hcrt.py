@@ -88,24 +88,46 @@ def checked_records(path):
     if header!="AIWNIOS-KERNEL-TYPES-1":
         raise ValueError("Unsupported native layout manifest")
     layouts, fields = {}, {}
+    last=None
     for row in rows:
         kind,*f=row.split("\t")
         if kind=="record":
             name,size,_,count,base=f
             layouts[name]=(int(size),int(count),base)
+            last=None
         elif kind=="member":
-            name,_,member,stars,offset,width,raw,_,flags,_=f
-            fields.setdefault(name,[]).append((member,int(stars),int(offset),int(width),int(raw),int(flags)))
+            name,member,_,stars,offset,width,raw,total,flags,n=f
+            dims=[(int(n),int(total))]
+            last=(name,member)
+            fields.setdefault(name,[]).append((int(stars),int(offset),int(width),int(raw),int(flags),dims))
+        elif kind=="dim":
+            name,member,n,total=f
+            if (name,member)!=last:
+                raise ValueError("Invalid native array dimension")
+            dims.append((int(n),int(total)))
+
+    def fixed(size,stars,off,width,raw,flags,dims):
+        if not (0<=off<=size-width and (width>0 or width==0 and raw in (-1,-2))):
+            return False
+        # MLF_FUN occupies a word but never supplies a data link. Do not
+        # mistake the compiler's I64i* carrier for an integer pointer.
+        if flags&8:
+            return flags==8 and stars==1 and raw==7 and width==8 and dims==[(0,1)]
+        if flags&30: return False
+        if not stars: return True
+        if not 1<=stars<=2 or width%8 or not width: return False
+        count=width//8
+        return (dims==[(0,1)] and count==1 or
+                stars==1 and dims==[(0,count),(count,1)])
+
     records,graphs={},set()
     for name,(size,count,base) in layouts.items():
         members=fields.get(name,())
         if not (0<size<=65536 and len(members)==count>0):
             continue
-        if all(0<=off<=size-width and (width>0 or width==0 and raw in (-1,-2)) and
-               not flags&30 and (not stars or stars<=2 and width==8)
-               for typ,stars,off,width,raw,flags in members):
+        if all(fixed(size,*m) for m in members):
             records[name]=size
-            if any(row[1] for row in members):
+            if any(row[0] for row in members):
                 graphs.add(name)
     return records,graphs
 

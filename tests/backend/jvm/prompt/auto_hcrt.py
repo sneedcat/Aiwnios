@@ -87,7 +87,7 @@ def checked_records(path):
     header,*rows=path.read_text("ascii").splitlines()
     if header!="AIWNIOS-KERNEL-TYPES-1":
         raise ValueError("Unsupported native layout manifest")
-    layouts, fields = {}, {}
+    layouts, fields, embedded = {}, {}, {}
     last=None
     for row in rows:
         kind,*f=row.split("\t")
@@ -96,9 +96,11 @@ def checked_records(path):
             layouts[name]=(int(size),int(count),base)
             last=None
         elif kind=="member":
-            name,member,_,stars,offset,width,raw,total,flags,n=f
+            name,member,typ,stars,offset,width,raw,total,flags,n=f
             dims=[(int(n),int(total))]
             last=(name,member)
+            if stars=="0" and raw=="9" and total=="1" and n=="0":
+                embedded.setdefault(name,[]).append((typ,int(width),dims))
             fields.setdefault(name,[]).append((int(stars),int(offset),int(width),int(raw),int(flags),dims))
         elif kind=="dim":
             name,member,n,total=f
@@ -129,6 +131,11 @@ def checked_records(path):
             records[name]=size
             if any(row[0] for row in members):
                 graphs.add(name)
+    while True:
+        extra={name for name,children in embedded.items() if name in records and name not in graphs and
+               any(t in graphs and w==records[t] and len(dims)==1 for t,w,dims in children)}
+        if not extra: break
+        graphs.update(extra)
     return records,graphs
 
 
@@ -221,6 +228,92 @@ def _descriptor(symbol):
     return "("+''.join(map(carrier,symbol.args))+tail+")"+carrier(symbol.result)
 
 
+def complete_forwards(path,rows,abi):
+    """Only complete existing opaque class declarations. Cmp retained the
+    identity of the actual signature types, not just their textual names.
+    Missing/ambiguous definitions stay opaque, including inline parents.
+    """
+    header,*source=path.read_text("ascii").splitlines()
+    current={}
+    for line in source:
+        if line.startswith("record\t"):
+            _,name,size,raw,count,base=line.split("\t")
+            if name in current: raise ValueError("Duplicate native HCRT record: "+name)
+            current[name]=(int(size),int(raw),int(count),base)
+    if header!="AIWNIOS-KERNEL-TYPES-1": raise ValueError("Invalid kernel type table")
+    declarations,fields={},{}
+    for tag,name,*args in rows:
+        if tag=="record" and name not in declarations and len(args)==2:
+            size,count=map(int,args)
+            if not (0<size<=65536 and 0<count<=512): raise ValueError("Invalid Cmp record: "+name)
+            declarations[name]=(size,count)
+            fields[name]=[]
+        elif tag=="field" and name in declarations and len(args)==7:
+            key,typ,*info=args
+            if not (key.isidentifier() and typ.isidentifier()):
+                raise ValueError("Invalid Cmp field: "+name)
+            fields[name].append((key,typ,*map(int,info)))
+        else:
+            raise ValueError("Invalid or duplicate Cmp record: "+name)
+    opaque={name for name,layout in current.items() if layout==(0,9,0,"-")}
+    candidates=opaque & declarations.keys()
+    raw_types={name:layout[1] for name,layout in current.items()}
+    for index,name in enumerate(("I8i","U8i","I16i","U16i","I32i","U32i","I64i","U64i"),1):
+        raw_types[name]=index
+    raw_types.update({"I0":-2,"U0":-1,"F64":10})
+    for name,(size,count) in declarations.items():
+        if len(fields[name])!=count: raise ValueError("Incomplete Cmp record: "+name)
+        if name not in candidates: continue
+        seen=set()
+        end=0
+        for key,typ,stars,off,width,raw,n in fields[name]:
+            if (key in seen or not 0<=stars<=2 or not 0<=n<=65536 or off!=end or off>size or
+                    not 0<=width<=size-off or raw not in (*WORDS,-1,-2,9) or stars==2 and n):
+                raise ValueError("Invalid Cmp member: "+name+"."+key)
+            seen.add(key)
+            end=off+width
+            if raw_types.get(typ)!=raw:
+                raise ValueError("Incompatible Cmp field type: "+name+"."+key)
+            unit=8 if stars else WORDS.get(raw,0)
+            if raw==9 and not stars:
+                unit=(declarations[typ][0] if typ in candidates else current[typ][0])
+                if not unit: continue   # unresolved inline dependency, pruned below
+            if width!=unit*(n or 1) or not unit and n:
+                raise ValueError("Incompatible Cmp extent: "+name+"."+key)
+        if end!=size: raise ValueError("Incomplete Cmp extent: "+name)
+    # Pointers may refer to an opaque type (which cannot grant a link).
+    # Inline members require a known, exact size. A by-value cycle cannot
+    # supply one; no amount of pointer metadata makes that an actual layout.
+    ready={name for name,(size,*_) in current.items() if size}
+    while True:
+        valid={name for name in candidates-ready if all(
+            stars or raw!=9 or typ in ready for _,typ,stars,_,_,raw,_ in fields[name])}
+        if not valid: break
+        ready.update(valid)
+    roots={part.split(":")[0] for fn in abi.values() for part in (fn.result,*fn.args)
+           if part.split(":")[2]=="9"}
+    todo=list(roots & candidates & ready)
+    filled={}
+    while todo:
+        name=todo.pop()
+        if name in filled: continue
+        size,count=declarations[name]
+        filled[name]=[f"record\t{name}\t{size}\t9\t{count}\t-"]
+        for key,typ,stars,off,width,raw,n in fields[name]:
+            if typ in candidates and typ in ready: todo.append(typ)
+            filled[name].append(f"member\t{name}\t{key}\t{typ}\t{stars}\t{off}\t{width}\t{raw}\t{n or 1}\t0\t0")
+            if n: filled[name].append(f"dim\t{name}\t{key}\t{n}\t1")
+    if filled:
+        result=[header]
+        for line in source:
+            tag,name,*_=line.split("\t")
+            if tag=="record" and name in filled: result.extend(filled[name])
+            else: result.append(line)
+        if len(result)>16385: raise ValueError("Oversized kernel type table")
+        return result
+    return [header,*source]
+
+
 def relocations(path,out,symbols,emitted,callbacks=None):
     """Join the compiler's typed relocations, never HCRT process addresses.
     A raw HTT_EXPORT_SYS_SYM can be absent from the final native type table:
@@ -232,6 +325,7 @@ def relocations(path,out,symbols,emitted,callbacks=None):
     if callbacks is None: callbacks={}
     data,dims,uses,calls,abi,initial={},{},{},{},{},{}
     literals={}
+    class_rows=[]
     for line in body:
         tag,name,*args=line.split("\t")
         # A compiler literal is a private relocation, never a HolyC identifier.
@@ -245,7 +339,9 @@ def relocations(path,out,symbols,emitted,callbacks=None):
             continue
         if not name.isascii() or not name.isidentifier() or len(name)>240 or len(line)>4096:
             raise ValueError("Invalid AOT symbol")
-        if tag=="abi" and name not in abi and name in emitted:
+        if tag in ("record","field"):
+            class_rows.append((tag,name,*args))
+        elif tag=="abi" and name not in abi and name in emitted:
             abi[name]=_symbol([name,*args])
         elif tag=="callback" and len(args)==2 and name in emitted:
             index,key=args
@@ -306,8 +402,10 @@ def relocations(path,out,symbols,emitted,callbacks=None):
             if (callee not in joined or callee not in closure and callee not in imports or
                     desc!=_descriptor(joined[callee])):
                 raise ValueError("Unresolved or incompatible AOT call: "+caller+" -> "+callee)
+    path=out/"kernel-types.tsv"
+    rows=complete_forwards(path,class_rows,abi) if class_rows else path.read_text("ascii").splitlines()
     layouts={}
-    for line in (out/"kernel-types.tsv").read_text("ascii").splitlines()[1:]:
+    for line in rows[1:]:
         row=line.split("\t")
         if row[0]=="record":
             layouts[row[1]]=int(row[2])
@@ -333,6 +431,7 @@ def relocations(path,out,symbols,emitted,callbacks=None):
         if name in joined:
             raise ValueError("AOT function/data collision: "+name)
         available[name]=(typ,stars,raw,width,kind,bits,*(n for n,_ in shape))
+    if class_rows: path.write_text("\n".join(rows)+"\n",encoding="ascii")
     if extra:
         with (out/"hcrt-functions.tsv").open("a",encoding="ascii") as f:
             for name in sorted(extra):
@@ -374,7 +473,6 @@ def package(image,out):
     """
     symbols=inventory(out/"hcrt-functions.tsv")
     policy=environment(ENVIRONMENT,symbols)
-    records,graphs=checked_records(out/"kernel-types.tsv")
     header,*body=(image/"image.tsv").read_text("ascii").splitlines()
     if header!="AIWNIOS-AIR-IMAGE-1" or not body:
         raise ValueError("Missing native AOT image")
@@ -407,6 +505,8 @@ def package(image,out):
 
     callbacks={}
     data,uses=relocations(image/"symbols.tsv",out,symbols,emitted,callbacks)
+
+    records,graphs=checked_records(out/"kernel-types.tsv")
 
     def row(name):
         if name in policy:

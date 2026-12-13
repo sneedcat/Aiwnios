@@ -121,11 +121,55 @@ public final class CheckedExportOracle {
                 DataHeap.free(replacement);
             }
             reject(()->Checked.load64(first));
+            long alias=DataHeap.calloc(shape.width,0);
+            long parent=KernelTypes.memberOffset("CTask","parent_task");
+            LiveDataMemory.store(t+parent,alias,8);
+            try(var call=new Checked.Scope(new long[]{8,shape.width},new Object[]{alias,t},
+                                           new Checked.Shape[]{null,shape})) {
+                Checked.load64(t+parent);
+                reject(()->Checked.load64(alias+code));
+                reject(()->Checked.borrowResult(alias+code,alias,8));
+            }
+            DataHeap.free(alias);
             if(LiveDataMemory.load(t+code,8)!=other) throw new AssertionError("Corrupt code slot");
             fault(()->methods.get("TaskRegAddr").invokeWithArguments(t+1,10L,8L));
             DataHeap.free(foreign); DataHeap.free(other); DataHeap.free(first); DataHeap.free(t);
         }
         System.out.println("Record slots: opaque code, aliases, fixed array bounds, heap, stale and written links passed.");
+    }
+
+    private static void inlineRecords(HashMap<String,MethodHandle> methods) throws Throwable {
+        var count=methods.get("MeshSelCnt");
+        var root=KernelTypes.checkedLayout("CMeshFrame");
+        var vertex=KernelTypes.checkedLayout("CMeshEdVertex");
+        long head=KernelTypes.memberOffset("CMeshFrame","vertex_head");
+        long triangles=KernelTypes.memberOffset("CMeshFrame","tri_head");
+        long next=KernelTypes.memberOffset("CMeshEdVertex","next");
+        try(var heap=DataHeap.shared(4L<<20); var task=heap.enter(heap.registerHeap())) {
+            long e=DataHeap.calloc(root.width,0),foreign=DataHeap.calloc(vertex.width,heap.registerHeap());
+            long v=DataHeap.calloc(vertex.width,0);
+            LiveDataMemory.store(e+triangles,e+triangles,8);
+            for(long bad:new long[]{v+1,foreign}) {
+                LiveDataMemory.store(e+head+next,bad,8);
+                fault(()->count.invokeWithArguments(e));
+            }
+            LiveDataMemory.store(e+head+next,v,8);
+            LiveDataMemory.store(v+next,e+head,8);
+            LiveDataMemory.store(v+KernelTypes.memberOffset("CMeshEdVertex","flags"),1,4);
+            if((long)count.invokeExact(e)!=1) throw new AssertionError("Inline traversal failed");
+            try(var call=new Checked.Scope(new long[]{root.width},new Object[]{e},new Checked.Shape[]{root})) {
+                reject(()->Checked.load64(v));
+                Checked.load64(e+head+next);
+                Checked.load64(v);
+                DataHeap.free(v);
+                reject(()->Checked.load64(v));
+            }
+            fault(()->count.invokeWithArguments(e));
+            LiveDataMemory.store(e+head+next,e+head,8);
+            if((long)count.invokeExact(e)!=0) throw new AssertionError("Inline recovery failed");
+            DataHeap.free(foreign); DataHeap.free(e);
+        }
+        System.out.println("Cmp inline queue: truncated, foreign and stale nested nodes rejected; recovery passed.");
     }
 
     private static void globals() throws Throwable {
@@ -198,6 +242,7 @@ public final class CheckedExportOracle {
         }
         graph(methods);
         recordSlots(methods);
+        inlineRecords(methods);
         var distance=methods.get("D3DistSqr");
         var swap=methods.get("SwapI64");
         var count=methods.get("StrOcc");

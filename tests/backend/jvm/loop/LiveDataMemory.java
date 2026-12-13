@@ -30,6 +30,7 @@ public final class LiveDataMemory {
             final HashMap<Long,Shape> fields=new HashMap<>();
             final HashSet<Long> code=new HashSet<>();
             final boolean slots;
+            boolean graph;
             Shape(long width) {this(width,false);}
             Shape(long width,boolean slots) {this.width=width;this.slots=slots;}
             static Shape slots(Shape target) {
@@ -74,13 +75,16 @@ public final class LiveDataMemory {
             // Code remains opaque even through an overlapping typed argument,
             // a partial load/store or a borrowed result crossing the slot.
             final java.util.TreeSet<Long> code=new java.util.TreeSet<>(Long::compareUnsigned);
+            void mask(long address,Shape type) {
+                for(long offset:type.code) code.add(address+offset);
+                if(code.size()>65536) throw new IllegalStateException("Guest code slot limit");
+            }
             Span link(long address,DataHeap.View view,Shape type) {
                 if(type!=null && !type.code.isEmpty()) {
                     // This is a grant for one record. Do not expose an
                     // untyped tail that could contain more code fields.
                     view=view.asSlice(0,type.width);
-                    for(long offset:type.code) code.add(address+offset);
-                    if(code.size()>65536) throw new IllegalStateException("Guest code slot limit");
+                    mask(address,type);
                 }
                 var span=new Span(address,view,type);
                 links.putIfAbsent(address,span);
@@ -106,8 +110,13 @@ public final class LiveDataMemory {
                 var target=shape.fields.get(shape.slots?(p-s.address)%8:p-s.address);
                 if(target==null) return;
                 if(--budget<0) throw new IllegalStateException("Guest graph traversal limit");
-                if(changed.contains(p>>>3) || changed.contains((p+7)>>>3) ||
-                   links.containsKey(value)) return;
+                if(changed.contains(p>>>3) || changed.contains((p+7)>>>3)) return;
+                if(links.containsKey(value)) {
+                    // Preserve the first lease even if a scalar alias came
+                    // first; the typed read can only restrict that grant.
+                    if(!target.code.isEmpty()) mask(value,target);
+                    return;
+                }
                 var view=owner.follow(s.bytes,value,target.width);
                 // Reading an unused null/sentinel pointer is legal. The
                 // generated body's actual dereference must find a grant.

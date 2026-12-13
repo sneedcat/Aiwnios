@@ -33,6 +33,11 @@ U8 AotFixtureOctets[3]={5,7,9};
 I16 AotFixtureShort=-3;
 class AotFixturePair { I64 first, second; };
 AotFixturePair AotFixtureState;
+I64 AotFixtureMember(AotFixturePair *p) { return p->second; }
+extern class AotFixtureOpaque;
+I64 AotFixtureOpaquePtr(AotFixtureOpaque *p) { return p!=NULL; }
+class AotFixtureOverlay { union { I64 word; U8 *p; } };
+I64 AotFixtureOverlayPtr(AotFixtureOverlay *p) { return p->word; }
 U0 AotFixtureBump(I64 delta) {
     AotFixtureCounter+=delta;
     AotFixtureState.second=AotFixtureCounter;
@@ -78,7 +83,12 @@ def verify(binary, jdk, stage):
     }<=set(lines) or "ref\tAotFixtureRoot\tFree" in lines:
         raise ValueError("Call edges do not match Cmp: "+repr([r for r in lines if "AotFixture" in r]))
     sym=(image/"symbols.tsv").read_text("ascii").splitlines()
+    if any(row.startswith(("record\tAotFixtureOpaque\t","record\tAotFixtureOverlay\t")) for row in sym):
+        raise ValueError("A forward or overlapping union gained a layout")
     required={
+        "record\tAotFixturePair\t16\t2",
+        "field\tAotFixturePair\tfirst\tI64\t0\t0\t8\t7\t0",
+        "field\tAotFixturePair\tsecond\tI64\t0\t8\t8\t7\t0",
         "data\tAotFixtureCounter\tI64\t0\t7\t8\tbits\t11",
         "data\tAotFixtureShort\tI16\t0\t3\t2\tbits\t65533",
         "data\tAotFixtureState\tAotFixturePair\t0\t9\t16\tzero\t0",

@@ -219,6 +219,46 @@ RECORD_CASES = [
 ]
 
 
+# Native -F keeps only extern declarations of these private records. Use
+# independent packed input bytes on both sides to check the real Cmp bodies.
+# The separate JVM-only probe below exercises the recovered member names.
+FORWARD_CASES = [
+    ("I64 CmpScore(){I64 *a=CAlloc(24),*b=CAlloc(24);I64 n;*a=4;*b=19;"
+     "n=OptMVCompare(a,b);Free(a);Free(b);return n;}",None),
+    ("CmpScore;",15),
+    ("I64 CmpSprite(){I64 *h=CAlloc(88),*n=CAlloc(88);I32 *x=CAlloc(4),*y=CAlloc(4);"
+     "I64 v;*x=15;*y=9;*h=n;*n=h;n[4]=1;n[6]=x;n[7]=y;SpriteCtrlPtsMove(h,5,-2);"
+     "v=*x*100+*y;Free(y);Free(x);Free(n);Free(h);return v;}",None),
+    ("CmpSprite;",2007),
+    ("I64 CmpMesh(){U8 *e=CAlloc(368),*p=CAlloc(68),*t=CAlloc(64);I64 n;"
+     "*(e+172)(I64 *)=p;*(e+256)(I64 *)=t;*p(I64 *)=e+172;*t(I64 *)=e+256;"
+     "*(t+40)(I64 *)=p;*(t+48)(I64 *)=p;*(t+56)(I64 *)=p;"
+     "MeshVertexSelAll(e,1);MeshTriSelAll(e,1);MeshVertexIgnoreSet(e,1);MeshP0Offset(e,1,2,3);"
+     "MeshSwapAxes(e,0,4);MeshInvertAxis(e,8);MeshColorTris(e);MeshRevTris(e);"
+     "n=MeshSize(e)+100*MeshSelCnt(e)+1000*(*(p+64)(I32 *))+10000*(*(p+24)(I32 *));"
+     "Free(p);Free(t);Free(e);return n;}",None),
+    ("CmpMesh;",25236),
+    ("I64 CmpCenter(){U8 *e=CAlloc(368);CTask *t=CAlloc(sizeof(CTask));I64 n;"
+     "t->pix_width=120;t->pix_height=90;*(e+360)(I64 *)=1;MeshRecalcCxCy(t,e);"
+     "n=*(e+24)(I64 *)*100+*(e+32)(I64 *);Free(e);Free(t);return n;}",None),
+    ("CmpCenter;",6045),
+    ("I64 CmpGlobal(){MeshClipInit;return 51;}",None),
+    ("MeshSelCnt(NULL);","error"),("CmpGlobal;",51),
+]
+
+
+def verify_private_fields(java,options):
+    source=(b"I64 CmpTyped(){CMeshFrame *e=CAlloc(sizeof(CMeshFrame));"
+            b"CMeshEdVertex *v=CAlloc(sizeof(CMeshEdVertex));I64 n;"
+            b"e->vertex_head.next=v;e->tri_head.next=&e->tri_head;v->next=&e->vertex_head;"
+            b"MeshVertexSelAll(e,1);MeshP0Offset(e,1,2,3);n=MeshSize(e)+100*v->p.z;"
+            b"Free(v);Free(e);return n;}\nCmpTyped;\n")
+    result=subprocess.run([*java,"--definitions"],input=source,check=True,timeout=30,
+                          **{k:v for k,v in options.items() if k!="stdin"})
+    if not result.stdout.endswith(b"session 1 0 320\ndefinitions 1\n"):
+        raise ValueError(f"Unresolved Cmp field or inline queue: {result.stdout!r}")
+
+
 GRAPH_CASES = [
     ("I64 GTree(){CDirEntry *a=CAlloc(sizeof(CDirEntry)),*b=CAlloc(sizeof(CDirEntry)),"
      "*c=CAlloc(sizeof(CDirEntry));I64 n;a->next=b;a->attr=RS_ATTR_DIR;a->sub=c;"
@@ -664,6 +704,9 @@ def main():
                            env=options["env"], check=True, timeout=30)
             persistent_cases(args.native.resolve(), native, env, java, options,
                              "record-exports", RECORD_CASES, b"session 8 1 51\ndefinitions 7")
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "forward-exports", FORWARD_CASES, b"session 5 1 51\ndefinitions 5")
+            verify_private_fields(java,options)
             persistent_cases(args.native.resolve(), native, env, java, options,
                              "graph-exports", GRAPH_CASES, b"session 5 2 51\ndefinitions 3")
             persistent_cases(args.native.resolve(), native, env, java, options,

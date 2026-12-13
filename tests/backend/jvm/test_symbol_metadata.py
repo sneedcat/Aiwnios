@@ -53,6 +53,34 @@ class SymbolMetadata(unittest.TestCase):
         with self.assertRaises(ValueError):
             layout(rows[:-1]+["dim Y table 2 1"])
 
+    def test_complete_forward(self):
+        path=self.out/"kernel-types.tsv"
+        empty=("AIWNIOS-KERNEL-TYPES-1\nrecord\tX\t0\t9\t0\t-\n"
+               "record\tY\t0\t9\t0\t-\nrecord\tZ\t0\t9\t0\t-\n")
+        use=self.rows[1].replace("I64i:0:7:0:0:-","X:1:9:0:0:-")
+        def join(rows):
+            path.write_text(empty)
+            self.table.write_text(self.original)
+            self.symbols=inventory(self.table)
+            self.link([self.rows[0],use,*(row.replace(" ","\t") for row in rows),"end"])
+            return checked_records(path)
+        root=["record X 24 1","field X head Y 0 0 24 9 0"]
+        child=["record Y 24 2","field Y next Y 1 0 8 9 0","field Y items U8i 1 8 16 2 2"]
+        self.assertEqual(join(root),({},set())) # unknown inline layout
+        self.assertEqual(join(child),({},set())) # no signature owns this definition
+        self.assertEqual(join(root+["record Y 24 1","field Y loop X 0 0 24 9 0"]),({},set()))
+        self.assertEqual(join(root+child+["record Z 8 1","field Z val I64i 0 0 8 7 0"]),
+                         ({"X":24,"Y":24},{"X","Y"}))
+        for bad in [root+root,root+child[:-1],root+child+child[1:],
+                    root+child[:-1]+["field Y next U8i 1 8 16 2 2"],
+                    root+child[:-1]+["field Y items U8i 1 7 16 2 2"],
+                    root+child[:-1]+["field Y items U8i 1 8 16 7 2"],
+                    root+child[:-1]+["field Y items U8i 1 8 16 2 3"],
+                    ["record X 8 1","field X head Y 0 0 8 9 0"]+child]:
+            with self.subTest(case=bad), self.assertRaises(ValueError):
+                join(bad)
+            self.assertEqual(path.read_text(),empty)
+
     def test_supplement(self):
         data,uses=self.link(self.rows)
         self.assertEqual(data["arr"],("U8i",0,2,1,"bytes","07eb",2))

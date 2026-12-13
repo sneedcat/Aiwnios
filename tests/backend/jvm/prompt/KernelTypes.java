@@ -62,6 +62,32 @@ final class KernelTypes {
                 dims.getFirst().count()==0 && dims.getFirst().total()==count &&
                 dims.getLast().count()==count && dims.getLast().total()==1;
         }
+        private static boolean overlaps(Type t,Field f) {
+            return t.fields().stream().anyMatch(g->g!=f && g.bytes()>0 &&
+                g.offset()<f.offset()+f.bytes() && f.offset()<g.offset()+g.bytes());
+        }
+        // A queue head may itself be stored by value. Project the exact
+        // offsets of the nested record; no target may come from its padding
+        // or a union alias. Pointer cycles do not recurse through here.
+        private static void embed(Map<String,Shape> out,Type t,Set<String> active,Set<String> done) {
+            var layout=out.get(t.name());
+            if(layout==null || done.contains(t.name())) return;
+            if(active.size()>=64 || !active.add(t.name()))
+                throw new IllegalStateException("Cyclic or too deep inline HCRT record: "+t.name());
+            for(var f:t.fields()) {
+                if(f.stars()!=0 || f.raw()!=9 || f.dims().size()!=1 || f.dims().getFirst().total()!=1 ||
+                   f.dims().getFirst().count()!=0) continue;
+                var child=out.get(f.type());
+                if(child==null || child.width!=f.bytes()) continue;
+                embed(out,Image.GRAPH.types().get(f.type()),active,done);
+                layout.graph|=child.graph;
+                for(long offset:child.code) layout.code.add(f.offset()+offset);
+                if(!overlaps(t,f))
+                    child.fields.forEach((offset,target)->layout.fields.put(f.offset()+offset,target));
+            }
+            active.remove(t.name());
+            done.add(t.name());
+        }
         private static Map<String,Shape> build() {
             var out=new LinkedHashMap<String,Shape>();
             for(var t:Image.GRAPH.types().values()) {
@@ -74,14 +100,14 @@ final class KernelTypes {
                 if(layout==null) continue;
                 for(var f:t.fields()) {
                     if(f.stars()==0) continue;
+                    layout.graph=true;
                     if((f.flags()&8)!=0) {
                         layout.code.add(f.offset());
                         continue;
                     }
                     // A union never grants a link, including a partial
                     // overlap anywhere in the declared array.
-                    if(t.fields().stream().anyMatch(g->g!=f && g.bytes()>0 &&
-                            g.offset()<f.offset()+f.bytes() && f.offset()<g.offset()+g.bytes())) continue;
+                    if(overlaps(t,f)) continue;
                     Shape to=switch((int)f.raw()) {
                         case 1,2 -> new Shape(1);
                         case 3,4 -> new Shape(2);
@@ -96,6 +122,9 @@ final class KernelTypes {
                     }
                 }
             }
+            var active=new java.util.HashSet<String>();
+            var done=new java.util.HashSet<String>();
+            for(var t:Image.GRAPH.types().values()) embed(out,t,active,done);
             return Map.copyOf(out);
         }
     }
@@ -105,7 +134,7 @@ final class KernelTypes {
         return shape;
     }
     static boolean hasDataLinks(String name) {
-        return Image.GRAPH.types().get(name).fields().stream().anyMatch(f->f.stars()!=0);
+        return checkedLayout(name).graph;
     }
 
     static long memberOffset(String record,String name) {

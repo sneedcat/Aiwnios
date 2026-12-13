@@ -42,6 +42,9 @@ typedef struct {
   AirJvmCallback callbacks[JVM_MODULE_LIMIT+1];
   unsigned char available[JVM_IMAGE_LIMIT];
   unsigned char *literals;
+  const HcCHashClass *records[JVM_IMAGE_LIMIT];
+  unsigned char ambiguous[JVM_IMAGE_LIMIT];
+  size_t nrecords;
   AirJvmImageNode *nodes;
   size_t count;
   char *excludes;
@@ -179,6 +182,8 @@ static void air_jvm_image_seal_data(void) {
   }
 }
 
+#include "backend/jvm_records.inc"
+
 /* The real declaration also covers definitions with no separate header:
  * those can have a native export without a typed runtime HashFind entry. */
 static int air_jvm_image_type(FILE *out, const HcCHashClass *type, const HcCMemberLst *arg) {
@@ -188,6 +193,7 @@ static int air_jvm_image_type(FILE *out, const HcCHashClass *type, const HcCMemb
   const char *name = air_jvm_image_ident((const char *)base->base.base.str);
   if (!name) return 0;
   if (!out) return 1;
+  air_jvm_record_type(base);
   fprintf(out, "\t%s:%u:%lld", name, (unsigned)type->ptr_stars_cnt, (long long)base->raw_type);
   if (arg) {
     int has_default = (arg->flags & 1) != 0;
@@ -1270,6 +1276,7 @@ static int64_t air_jvm_image_scope(void *table, int64_t op) {
   if (op==1 && !img->failed) air_jvm_image_seal_data();
   for (size_t i = 0; op==1 && !img->failed && i < img->count; ++i)
     if (img->nodes[i].seen) { ++seen; emitted += air_jvm_image_emit((unsigned)i); }
+  if (op==1 && !img->failed) air_jvm_seal_records();
   if (img->symbols) {
     if (op==1 && !img->failed) fprintf(img->symbols,"end\n");
     if (ferror(img->symbols)) img->failed = 1;

@@ -332,6 +332,8 @@ def prepare(binary, root, out, env):
     prepare_matrix(binary,root,out,env)
     from raster3d_start import prepare as prepare_raster
     prepare_raster(binary,root,out,env)
+    from drawing_start import prepare as prepare_drawing
+    prepare_drawing(binary,root,out,env)
     from mesh_start import prepare as prepare_mesh
     prepare_mesh(binary,root,out,env)
     from sprite_start import prepare as prepare_sprite

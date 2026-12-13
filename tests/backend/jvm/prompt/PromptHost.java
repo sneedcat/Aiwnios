@@ -35,7 +35,7 @@ public final class PromptHost {
 
     private record Parameter(long raw,String name,long depth) {}
     private record Field(String name,Parameter type,long offset,long size,long count) {}
-    private record RecordType(String name,long size,List<Field> fields) {}
+    private record RecordType(String name,long size,Parameter parent,List<Field> fields) {}
     private record Definition(AirWordClass.Function prototype,MethodHandle handle,Parameter returnType,
                               List<Parameter> parameters,Map<Integer,Long> defaults,long token) {}
     private record Global(String name,long address,Parameter parameter,List<Long> shape,long extent,long width,
@@ -43,11 +43,14 @@ public final class PromptHost {
                           Map<String,RecordType> records) {}
 
     /** Only explicit source diagnostics take the guest compiler recovery path. */
-    private static final class SourceFailure extends IllegalArgumentException {
+    static final class SourceFailure extends IllegalArgumentException {
         SourceFailure(String message) { super(message); }
     }
 
+    private record Forward(int slot, java.lang.invoke.VolatileCallSite site) {}
+
     private static final class Session {
+        final Map<String,Forward> forwards=new LinkedHashMap<>();
         final DataHeap heap;
         final GuestTerminal terminal;
         final GuestEnvironment.Registry registry;
@@ -55,11 +58,14 @@ public final class PromptHost {
         final ProgramLinker program;
         final ProgramLinker.Publication platform;
         final long bitmap,durableHeap;
-        final MethodHandle prompt,stop,node,opcode,control,detail,count,valid,answer,
+        final MethodHandle prompt,active,node,opcode,control,detail,count,valid,answer,
             typeInfo,typeResolve,recordNew,recordMember;
         final Map<String,MethodHandle> variadicTargets=new LinkedHashMap<>();
         final LinkedHashMap<String,Definition> platformFunctions=new LinkedHashMap<>();
         final LinkedHashMap<String,Definition> definitions=new LinkedHashMap<>();
+        // KCAL ordinals stay stable for the whole session, independently
+        // of the compact import table of each live body.
+        final ArrayList<Definition> functions=new ArrayList<>();
         final ArrayList<ProgramLinker.Publication> code=new ArrayList<>();
         final ArrayList<Long> applicationTasks=new ArrayList<>();
         final Set<Long> ownedBlocks=java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -72,10 +78,12 @@ public final class PromptHost {
         final Map<Long,Map<Integer,Attachment>> sourceAttachments=new LinkedHashMap<>();
         Set<String> externalRecordNames=Set.of();
         Global pendingGlobal;
-        long initializedElements;
+        final ArrayList<Long> pendingStatics=new ArrayList<>();
         long cc,token;
         int reads,compiled,errors,sourceBytes,sourceTextBytes,sourceFiles,registryDepth;
-        long literalBytes;
+        final Map<Long,FileNode> directoryNodes=new LinkedHashMap<>();
+        final LinkedHashMap<String,Long> defines=new LinkedHashMap<>();
+        long literalBytes,defineBytes;
         final boolean continuous;
         boolean eof,guestFailure;
         String diagnostic;
@@ -93,7 +101,7 @@ public final class PromptHost {
             this.registry=registry;
             this.durableHeap=durableHeap;
             prompt=method(guest,"CmdLinePmt",long.class,0);
-            stop=method(guest,"PromptStop",void.class,1);
+            active=method(guest,"PromptActive",void.class,2);
             node=method(guest,"ExpressionNode",long.class,3);
             opcode=method(guest,"ExpressionOpcode",long.class,1);
             control=method(guest,"LoopOpcode",long.class,1);
@@ -103,7 +111,7 @@ public final class PromptHost {
             answer=method(guest,"PromptAnswer",long.class,1);
             typeInfo=method(lexer,"PromptTypeInfo",long.class,2);
             typeResolve=method(lexer,"PromptTypeResolve",long.class,4);
-            recordNew=method(lexer,"PromptRecordNew",long.class,3);
+            recordNew=method(lexer,"PromptRecordNew",long.class,4);
             recordMember=method(lexer,"PromptRecordMember",void.class,7);
             try {
                 long i64=(long)typeInfo.invokeExact(0L,19L), f64=(long)typeInfo.invokeExact(0L,18L);
@@ -114,6 +122,13 @@ public final class PromptHost {
                                  MethodType.methodType(double.class,double.class)),
                                  new Parameter(f64,null,0),AirWordClass.Type.F64,
                                  List.of(new Parameter(f64,null,0)),List.of(AirWordClass.Type.F64),Map.of());
+                // IC_POWER is rewritten by the original parser to an
+                // indirect call through the ordinary Pow kernel import.
+                var d=new Parameter(f64,null,0);
+                registerPlatform(this,"Pow",MethodHandles.publicLookup().findStatic(Math.class,"pow",
+                                 MethodType.methodType(double.class,double.class,double.class)),
+                                 d,AirWordClass.Type.F64,List.of(d,d),
+                                 List.of(AirWordClass.Type.F64,AirWordClass.Type.F64),Map.of());
                 var lookup=MethodHandles.lookup();
                 var word=AirWordClass.Type.I64;
                 long bool=(long)typeInfo.invokeExact(0L,21L), u8=(long)typeInfo.invokeExact(0L,24L);
@@ -156,13 +171,33 @@ public final class PromptHost {
         private final ArrayList<Long> pending=new ArrayList<>();
         private record Indirect(List<AirWordClass.Type> arguments, AirWordClass.Type result) {}
         private record Variadic(int callee,List<AirWordClass.Type> extras) {}
-        private final LinkedHashMap<Object,Definition> callAdapters=new LinkedHashMap<>();
+        private final Map<Object,Integer> slots=new LinkedHashMap<>();
+        private final ArrayList<Definition> imports=new ArrayList<>();
         private long bytes;
         private boolean keep;
 
         LiveOperands(Session session) {
             this.session=session;
-            definitions=allFunctions(session);
+            definitions=session.functions;
+        }
+
+        // Index zero in this class is always the new body (self recursion).
+        // The guest uses a different, session-wide ordinal space. Never let
+        // the first indirect/variadic adapter alias the function being built.
+        private int bind(Object key,Definition target) {
+            if(imports.size()>=CirLoopLowering.MODULE_SLOTS-1)
+                throw new SourceFailure("Too many JVM call signatures");
+            imports.add(target);
+            slots.put(key,imports.size());
+            return imports.size();
+        }
+
+        @Override public int directSlot(int slot) {
+            if(slot>=CirLoopLowering.ANY_BUILTIN) return slot;
+            if(slot==definitions.size()) return 0;
+            if(slot<0 || slot>definitions.size()) throw new SourceFailure("Unknown function slot");
+            var prior=slots.get(slot);
+            return prior!=null ? prior : bind(slot,definitions.get(slot));
         }
 
         @Override public long codeToken(int slot) {
@@ -178,15 +213,34 @@ public final class PromptHost {
             return token;
         }
 
+        @Override public int missingCaseSlot(AirWordClass.Type result) {
+            var prior=slots.get("$MissingCase");
+            if(prior!=null) return prior;
+            Class<?> type=result==AirWordClass.Type.F64?double.class:long.class;
+            var handle=MethodHandles.throwException(type,SourceFailure.class)
+                .bindTo(new SourceFailure("Unmatched switch would read an uninitialized HolyC local"));
+            var prototype=new AirWordClass.Function("$MissingCase",0,0,List.of(),List.of(),
+                                                     result,List.of(),List.of());
+            return bind("$MissingCase",new Definition(prototype,handle,null,List.of(),Map.of(),0));
+        }
+
+        @Override public int reinterpretSlot(AirWordClass.Type result) throws Throwable {
+            var prior=slots.get(result);
+            if(prior!=null) return prior;
+            boolean toFloat=result==AirWordClass.Type.F64;
+            var input=toFloat?AirWordClass.Type.I64:AirWordClass.Type.F64;
+            var handle=MethodHandles.publicLookup().findStatic(Double.class,
+                toFloat?"longBitsToDouble":"doubleToRawLongBits",
+                toFloat?MethodType.methodType(double.class,long.class):MethodType.methodType(long.class,double.class));
+            var prototype=new AirWordClass.Function("$GuestCast"+imports.size(),1,0,List.of(),List.of(),
+                                                     result,List.of(input),List.of());
+            return bind(result,new Definition(prototype,handle,null,List.of(),Map.of(),0));
+        }
+
         @Override public int indirectSlot(List<AirWordClass.Type> arguments, AirWordClass.Type result) throws Throwable {
             var key=new Indirect(arguments,result);
-            int i=0;
-            for(var prior:callAdapters.keySet()) {
-                if(prior.equals(key)) return definitions.size()+i;
-                i++;
-            }
-            if(definitions.size()+i+1>=CirLoopLowering.MODULE_SLOTS)
-                throw new SourceFailure("Too many JVM call signatures");
+            var prior=slots.get(key);
+            if(prior!=null) return prior;
             var signature=new StringBuilder();
             for(var t:arguments) signature.append(t==AirWordClass.Type.F64?'D':'J');
             signature.append(':').append(result==AirWordClass.Type.F64?'D':'J');
@@ -208,10 +262,9 @@ public final class PromptHost {
             var types=new ArrayList<AirWordClass.Type>();
             types.add(AirWordClass.Type.I64);
             types.addAll(arguments);
-            var prototype=new AirWordClass.Function("GuestIndirect"+i,types.size(),0,List.of(),List.of(),
+            var prototype=new AirWordClass.Function("$GuestIndirect"+imports.size(),types.size(),0,List.of(),List.of(),
                                                      result,types,List.of());
-            callAdapters.put(key,new Definition(prototype,dispatch,null,List.of(),Map.of(),0));
-            return definitions.size()+i;
+            return bind(key,new Definition(prototype,dispatch,null,List.of(),Map.of(),0));
         }
 
         @Override public int variadicSlot(int callee,List<AirWordClass.Type> fixed,
@@ -222,13 +275,8 @@ public final class PromptHost {
             if(target==null || !fn.arguments().equals(fixed) || fn.result()!=result)
                 throw new SourceFailure("Unbound variadic ABI for "+fn.name());
             var key=new Variadic(callee,extras);
-            int i=0;
-            for(var prior:callAdapters.keySet()) {
-                if(prior.equals(key)) return definitions.size()+i;
-                i++;
-            }
-            if(definitions.size()+i+1>=CirLoopLowering.MODULE_SLOTS)
-                throw new SourceFailure("Too many JVM call signatures");
+            var prior=slots.get(key);
+            if(prior!=null) return prior;
             var handle=target.asCollector(long[].class,extras.size());
             var toBits=MethodHandles.publicLookup().findStatic(Double.class,"doubleToRawLongBits",
                 MethodType.methodType(long.class,double.class));
@@ -237,10 +285,9 @@ public final class PromptHost {
                     handle=MethodHandles.filterArguments(handle,fixed.size()+j,toBits);
             var types=new ArrayList<>(fixed);
             types.addAll(extras);
-            var prototype=new AirWordClass.Function("GuestVariadic"+i,types.size(),0,List.of(),List.of(),
+            var prototype=new AirWordClass.Function("$GuestVariadic"+imports.size(),types.size(),0,List.of(),List.of(),
                                                      result,types,List.of());
-            callAdapters.put(key,new Definition(prototype,handle,null,List.of(),Map.of(),0));
-            return definitions.size()+i;
+            return bind(key,new Definition(prototype,handle,null,List.of(),Map.of(),0));
         }
 
         @Override public long stringLiteral(long source,long count) {
@@ -278,12 +325,121 @@ public final class PromptHost {
 
     private record CompiledBody(AirWordClass.Function function,MethodHandle handle) {}
 
+    // Prove the narrow "produce; local = result; borrow(local); Free(local)"
+    // pattern on the final AIR graph. A VGET in another block, any alias
+    // (including a second argument to a trusted call), or a path around
+    // Free keeps the ordinary shared ABI. Never infer effects from source names.
+    static Map<Integer,Integer> localResults(AirWordClass.Function fn,List<String> effects) {
+        var found=new LinkedHashMap<Integer,Integer>();
+        if(fn.result()!=AirWordClass.Type.I64 || !fn.exceptions().isEmpty() ||
+                fn.calls().stream().anyMatch(c->c.target()==0)) return found;
+        int[] accesses=new int[fn.variables()], sites=new int[fn.calls().size()];
+        for(var block:fn.blocks()) for(var op:block.code()) switch(op.op()) {
+            case VGET,VSET -> accesses[Math.toIntExact(op.imm())]++;
+            case CALL -> sites[Math.toIntExact(op.imm())]++;
+            default -> {}
+        }
+        for(var block:fn.blocks()) {
+            var code=block.code();
+            for(int i=0;i+1<code.size();i++) {
+                if(code.get(i).op()!=AirWordClass.Op.CALL) continue;
+                int index=Math.toIntExact(code.get(i).imm());
+                int target=fn.calls().get(index).target();
+                if(sites[index]!=1 || target>effects.size()) continue;
+                var producer=effects.get(target-1);
+                if(!producer.equals("SpriteInterpolate") && !producer.equals("SpriteTransform")) continue;
+                var set=code.get(i+1);
+                if(set.op()!=AirWordClass.Op.VSET || set.a()!=i || set.imm()<fn.argc() ||
+                        accesses[Math.toIntExact(set.imm())]!=3) continue;
+                int free=localFree(fn,block,effects,i,set.imm(),producer.equals("SpriteTransform"));
+                if(free>=0 && sites[free]==1) found.put(index,free);
+            }
+        }
+        return found;
+    }
+
+    private static int localFree(AirWordClass.Function fn,AirWordClass.Block block,List<String> effects,
+                                 int producer,long local,boolean transformed) {
+        // Transform reads its packed input; Sprite3 on transformable elements
+        // only passes copies of vertices to lighting, not the packed sprite.
+        var code=block.code();
+        boolean[] pointer=new boolean[code.size()];
+        pointer[producer]=true;
+        int reads=0,borrow=-1,free=-1;
+        for(int i=producer+2;i<code.size();i++) {
+            var op=code.get(i);
+            switch(op.op()) {
+            case VGET -> {
+                if(op.imm()==local) {
+                    if(free>=0) return -1;
+                    pointer[i]=true;
+                    reads++;
+                }
+            }
+            case CALL -> {
+                int index=Math.toIntExact(op.imm());
+                var call=fn.calls().get(index);
+                for(int arg=0;arg<call.args().size();arg++) {
+                    int value=call.args().get(arg);
+                    if(!pointer[value]) continue;
+                    if(value==producer || free>=0 || call.target()>effects.size()) return -1;
+                    String effect=effects.get(call.target()-1);
+                    if(effect.equals("Free") && arg==0 && borrow>=0 && value>borrow) free=index;
+                    else if(borrow<0 && (transformed ? effect.equals("Sprite3") && arg==4
+                                                      : effect.equals("SpriteTransform") && arg==0)) borrow=i;
+                    else return -1;
+                }
+            }
+            case ARG,IMM,FIMM,FRAME_ADDR -> {}
+            default -> { if(pointer[op.a()] || pointer[op.b()]) return -1; }
+            }
+        }
+        if(block.exit()!=AirWordClass.Exit.JUMP && pointer[block.value()]) return -1;
+        return reads==2 ? free : -1;
+    }
+
+    private static MethodHandle emitScoped(Session s,AirWordClass.Function fn,ArrayList<Definition> imports)
+            throws Throwable {
+        if(imports.stream().noneMatch(d->d.prototype().name().equals("SpriteTransform"))) return emit(fn,imports);
+        var effects=imports.stream().map(d->{
+            String name=d.prototype().name();
+            var platform=s.platformFunctions.get(name);
+            return platform!=null && platform.handle()==d.handle() ? name : "";
+        }).toList();
+        var pairs=localResults(fn,effects);
+        if(pairs.isEmpty() || imports.size()+4>=CirLoopLowering.MODULE_SLOTS) return emit(fn,imports);
+        var lookup=MethodHandles.lookup();
+        var arm=lookup.findStatic(DataHeap.Results.class,"arm",MethodType.methodType(void.class));
+        var release=lookup.findStatic(DataHeap.Results.class,"release",MethodType.methodType(long.class,long.class));
+        var calls=new ArrayList<>(fn.calls());
+        var aliases=new LinkedHashMap<Integer,Integer>();
+        for(var pair:pairs.entrySet()) for(int index:List.of(pair.getKey(),pair.getValue())) {
+            var call=calls.get(index);
+            var alias=aliases.computeIfAbsent(call.target(),slot->{
+                var def=imports.get(slot-1);
+                var p=def.prototype();
+                var prototype=new AirWordClass.Function("$Local"+p.name(),p.argc(),0,List.of(),List.of(),
+                    p.result(),p.arguments(),List.of());
+                var target=p.name().equals("Free") ? release : MethodHandles.foldArguments(def.handle(),arm);
+                imports.add(new Definition(prototype,target,def.returnType(),def.parameters(),def.defaults(),0));
+                return imports.size();
+            });
+            calls.set(index,new AirWordClass.Call(alias,call.args()));
+        }
+        var body=new AirWordClass.Function(fn.name(),fn.argc(),fn.variables(),fn.blocks(),calls,
+            fn.result(),fn.arguments(),fn.locals(),fn.exceptions());
+        var enter=lookup.findStatic(DataHeap.Results.class,"enter",MethodType.methodType(void.class));
+        var exit=lookup.findStatic(DataHeap.Results.class,"exit",
+            MethodType.methodType(long.class,Throwable.class,long.class));
+        return MethodHandles.foldArguments(MethodHandles.tryFinally(emit(body,imports),exit),enter);
+    }
+
     private static CompiledBody compileBody(Session s,String name,int args,List<Long> locals,
             List<AirWordClass.Type> types,AirWordClass.Type result,long count,int frame) throws Throwable {
         try(var operands=new LiveOperands(s)) {
             var function=CirLoopLowering.lower(name,args,locals,types,result,
                 s.cc,count,s.opcode,s.node,s.control,s.detail,frame,operands);
-            var handle=emit(s,function,operands.callAdapters.values());
+            var handle=emitScoped(s,function,operands.imports);
             operands.publish();
             return new CompiledBody(function,handle);
         } catch(UnsupportedOperationException rejected) {
@@ -309,7 +465,7 @@ public final class PromptHost {
     private static void registerPlatform(Session s,String name,MethodHandle target,Parameter returnType,
                                          AirWordClass.Type result,List<Parameter> params,
                                          List<AirWordClass.Type> arguments,Map<Integer,Long> defaults) {
-        if(s.platformFunctions.containsKey(name) || s.platformFunctions.size()>=CirLoopLowering.MODULE_SLOTS-24-1 ||
+        if(s.platformFunctions.containsKey(name) || s.functions.size()>=CirLoopLowering.MODULE_SLOTS-1 ||
             params.size()!=arguments.size() || params.size()>16 ||
             defaults.keySet().stream().anyMatch(i->i<0 || i>=params.size()))
             throw new IllegalArgumentException("Invalid HolyC platform signature for "+name);
@@ -318,7 +474,9 @@ public final class PromptHost {
         if(!signature.equals(target.type()))
             throw new IllegalArgumentException("Wrong managed target descriptor for "+name);
         var prototype=new AirWordClass.Function(name,params.size(),0,List.of(),List.of(),result,arguments,List.of());
-        s.platformFunctions.put(name,new Definition(prototype,target,returnType,params,defaults,0));
+        var binding=new Definition(prototype,target,returnType,params,defaults,0);
+        s.platformFunctions.put(name,binding);
+        s.functions.add(binding);
     }
 
     private static Parameter parameter(KernelExports.Type type) {
@@ -329,9 +487,8 @@ public final class PromptHost {
         return type.carrier()==double.class?AirWordClass.Type.F64:AirWordClass.Type.I64;
     }
 
-    // AIR imports + at most 24 session definitions + the body must fit in
-    // AirWordClass's 4096-slot module. Only addresses allocated to HolyC
-    // callers may be released, not arbitrary task or compiler allocations.
+    // Only addresses allocated to HolyC callers may be released,
+    // not arbitrary task or compiler allocations.
     private static long allocationHeap(Session s,long task) {
         return task==0?s.durableHeap:task;
     }
@@ -351,21 +508,23 @@ public final class PromptHost {
 
     private static long spriteTransform(Session s,MethodHandle transform,long source,long matrix) throws Throwable {
         try(var scope=s.heap.enter(s.durableHeap)) {
-            return rememberAllocation(s,(long)transform.invokeExact(source,matrix));
+            long address=(long)transform.invokeExact(source,matrix);
+            return DataHeap.Results.owns(address)?address:rememberAllocation(s,address);
         }
     }
 
     private static long spriteInterpolate(Session s,MethodHandle interpolate,double factor,long first,long second)
                                          throws Throwable {
         try(var scope=s.heap.enter(s.durableHeap)) {
-            return rememberAllocation(s,(long)interpolate.invokeExact(factor,first,second));
+            long address=(long)interpolate.invokeExact(factor,first,second);
+            return DataHeap.Results.owns(address)?address:rememberAllocation(s,address);
         }
     }
 
     private static void registerExport(Session s,KernelExports.Target target) throws ReflectiveOperationException {
         var fn=target.signature();
         var handle=target.handle();
-        if(fn.name().equals("MAlloc") || fn.name().equals("CAlloc") ||
+        if(fn.name().equals("MAlloc") || fn.name().equals("CAlloc") || fn.name().equals("DirCur") || fn.name().equals("StrNew") ||
              fn.name().startsWith("Mat4x4") && fn.name().endsWith("New")) {
             var lookup=MethodHandles.lookup();
             var unary=MethodType.methodType(long.class,Session.class,long.class);
@@ -382,6 +541,277 @@ public final class PromptHost {
         registerPlatform(s,fn.name(),handle,parameter(fn.result()),carrier(fn.result()),
             fn.args().stream().map(PromptHost::parameter).toList(),
             fn.args().stream().map(PromptHost::carrier).toList(),fn.defaults());
+    }
+
+    // Per-session data survives compiler resets. Never carry the previous
+    // context's hash chain, or point an index into a temporary caller buffer.
+    private static long durableBytes(Session s,byte[] data) {
+        long address=DataHeap.calloc(data.length,s.durableHeap);
+        if(address==0) throw new OutOfMemoryError("HolyC define");
+        MemorySegment.copy(MemorySegment.ofArray(data),0,s.heap.allocation(address),0,data.length);
+        return address;
+    }
+
+    private static void attachDefine(Session s,long entry) throws Throwable {
+        try(var scope=s.heap.enter(s.compilerHeap)) {
+            method(s.lexer,"PromptAttachDefine",void.class,2).invokeExact(s.cc,entry);
+        }
+    }
+
+    private static long installDefine(Session s,long name,byte[] data,List<Integer> offsets) throws Throwable {
+        byte[] key=cString(s,name);
+        int count=offsets==null?-1:offsets.size();
+        long bytes=key.length+data.length+Math.max(count,0)*8L+KernelTypes.recordBytes("CHashDefineStr");
+        if(key.length<2 || key.length>145 || s.defineBytes+bytes>LiveOperands.MAX_SESSION_LITERAL_BYTES)
+            throw new SourceFailure("Invalid or oversized HolyC define");
+        long entry;
+        try(var scope=s.heap.enter(s.durableHeap)) {
+            long text=durableBytes(s,data);
+            long index=0;
+            if(count>0) {
+                index=DataHeap.calloc(8L*count,s.durableHeap);
+                var table=s.heap.allocation(index);
+                for(int i=0;i<count;i++) table.setAtIndex(LONG,i,text+offsets.get(i));
+            }
+            entry=(long)method(s.lexer,"PromptMakeDefine",long.class,4)
+                .invokeExact(durableBytes(s,key),text,index,(long)count);
+        }
+        attachDefine(s,entry);
+        s.defineBytes+=bytes;
+        s.defines.put(new String(key,StandardCharsets.ISO_8859_1),entry);
+        return entry;
+    }
+
+    private static long DefineLoad(Session s,long name,long data) throws Throwable {
+        return installDefine(s,name,cString(s,data),null);
+    }
+
+    private static long DefineLstLoad(Session s,long name,long data) throws Throwable {
+        var offsets=new ArrayList<Integer>();
+        var bytes=new java.io.ByteArrayOutputStream();
+        try {
+            for(;;) {
+                byte[] part=cString(s,data+bytes.size());
+                if(bytes.size()+part.length>LiveOperands.MAX_LITERAL)
+                    throw new SourceFailure("Oversized HolyC define list");
+                if(part[0]!=0 && part[0]!='@') offsets.add(bytes.size());
+                bytes.writeBytes(part);
+                if(part[0]==0) break;
+            }
+        } catch(IllegalArgumentException ex) { throw new SourceFailure(ex.getMessage()); }
+        return installDefine(s,name,bytes.toByteArray(),offsets);
+    }
+
+    private static long definePrint(Session s,long name,long format,long[] args) throws Throwable {
+        byte[] data=formatScalarFields(s,"DefinePrint",format,args);
+        installDefine(s,name,java.util.Arrays.copyOf(data,data.length+1),null);
+        return 0;
+    }
+
+    private static long strPrint(Session s,long destination,long format,long[] args) {
+        try {
+            byte[] data=formatScalarFields(s,"StrPrint",format,args);
+            byte[] bytes=java.util.Arrays.copyOf(data,data.length+1);
+            // StrPrintJoin(NULL, ...) returns a newly owned, terminated string.
+            if(destination==0) return rememberAllocation(s,durableBytes(s,bytes));
+            var target=s.heap.viewTail(destination);
+            if(target==null || target.byteSize()<bytes.length)
+                throw new SourceFailure("StrPrint: destination is too small");
+            DataHeap.View.copy(MemorySegment.ofArray(bytes),0,target,0,bytes.length);
+            return destination;
+        } catch(IllegalArgumentException ex) {throw new SourceFailure(ex.getMessage());}
+    }
+
+    private static long queryDefine(Session s,long name,long op,long sub) throws Throwable {
+        if(name==0) return op==1?-1:0;
+        // Don't let the compiler hash routine walk arbitrary guest addresses.
+        byte[] key=cString(s,name);
+        if(key.length>145) throw new SourceFailure("Oversized define name");
+        return (long)method(s.lexer,"PromptQueryDefine",long.class,4).invokeExact(s.cc,name,op,sub);
+    }
+
+    private static long Define(Session s,long name) throws Throwable { return queryDefine(s,name,0,0); }
+    private static long DefineCnt(Session s,long name) throws Throwable { return queryDefine(s,name,1,0); }
+    private static long DefineSub(Session s,long sub,long name) throws Throwable { return queryDefine(s,name,2,sub); }
+
+    private static MethodHandle kernelMethod(Session s,String name,Class<?> result,int arity)
+            throws ReflectiveOperationException {
+        return method(Class.forName("HolyCKernelTypes",false,s.guest.getClassLoader()),name,result,arity);
+    }
+
+    private static long WildMatch(Session s,long value,long pattern) throws Throwable {
+        if(cString(s,value).length>4096 || cString(s,pattern).length>512)
+            throw new SourceFailure("Oversized wildcard expression");
+        return (long)kernelMethod(s,"WildMatch",long.class,2).invokeExact(value,pattern);
+    }
+
+    private static long FileExtDot(Session s,long source) throws Throwable {
+        cString(s,source);
+        return (long)kernelMethod(s,"FileExtDot",long.class,1).invokeExact(source);
+    }
+
+    private static long FileExtRem(Session s,long source,long target) throws Throwable {
+        long dot=FileExtDot(s,source);
+        if(dot!=0) {
+            if(target!=0) LiveDataMemory.MemCpy(target,dot+1,cString(s,dot+1).length);
+            LiveDataMemory.store(dot,0,1);
+        } else if(target!=0) LiveDataMemory.store(target,0,1);
+        return target;
+    }
+
+    private record FileNode(long fullName,long next) {}
+
+    private static void DirEntryDel(Session s,long entry) {
+        if(entry==0) return;
+        var node=s.directoryNodes.remove(entry);
+        if(node==null) throw new SourceFailure("Expected a live directory entry");
+        DataHeap.free(node.fullName());
+        DataHeap.free(entry);
+    }
+
+    private static void DirTreeDel(Session s,long entry) {
+        while(entry!=0) {
+            var node=s.directoryNodes.get(entry);
+            DirEntryDel(s,entry);
+            entry=node.next();
+        }
+    }
+
+    private static String extension(GuestHostIO.DirectoryFile file) {
+        int i=file.name().indexOf('.');
+        return i<0?"":file.name().substring(i+1);
+    }
+
+    private static boolean matchesFile(MethodHandle wild,String name,String[] masks,Session s) throws Throwable {
+        long value=allocateString(s,name);
+        try {
+            boolean found=false;
+            for(String mask:masks) {
+                if(mask.isEmpty()) break;
+                boolean negative=mask.charAt(0)=='!';
+                long pattern=allocateString(s,negative?mask.substring(1):mask);
+                try {
+                    if((long)wild.invokeExact(value,pattern)!=0) {
+                        if(negative) return false;
+                        found=true;
+                    }
+                } finally {DataHeap.free(pattern);}
+            }
+            return found;
+        } finally {DataHeap.free(value);}
+    }
+
+    private static long fillEntry(Session s,MethodHandle init,long value,long next,GuestHostIO.DirectoryFile file)
+            throws Throwable {
+        byte[] data=(file.fullName()+'\0').getBytes(StandardCharsets.UTF_8);
+        long full=durableBytes(s,data);
+        try {
+            long offset=data.length-1L-file.name().getBytes(StandardCharsets.UTF_8).length;
+            init.invokeExact(value,next,full,offset,file.size(),file.modified(),file.directory()?1L:0L,
+                             file.compressed()?1L:0L);
+            return full;
+        } catch(Throwable failure) {DataHeap.free(full); throw failure;}
+    }
+
+    private static long FileFind(Session s,long pointer,long entry,long flags) throws Throwable {
+        long files=KernelTypes.integerLiteral("FUF_JUST_FILES"),dirs=KernelTypes.integerLiteral("FUF_JUST_DIRS");
+        long toggle=KernelTypes.integerLiteral("FUF_Z_OR_NOT_Z"),scan=KernelTypes.integerLiteral("FUF_SCAN_PARENTS");
+        if((flags&~(files|dirs|toggle|scan))!=0) throw new SourceFailure("Invalid FileFind flags");
+        if(pointer==0) return 0;
+        GuestHostIO.DirectoryFile file;
+        try {
+            file=GuestHostIO.locateFile(text(s,pointer),(flags&files)!=0,(flags&dirs)!=0,
+                                        (flags&toggle)!=0,(flags&scan)!=0);
+        } catch(java.io.IOException failure) {file=null;}
+          catch(IllegalArgumentException ex) {throw new SourceFailure("FileFind: "+ex.getMessage());}
+        if(entry!=0) {
+            long bytes=KernelTypes.recordBytes("CDirEntry");
+            if(file==null) LiveDataMemory.MemSet(entry,0,bytes);
+            else {
+                // Initialize only an owned record; validate the caller's
+                // complete destination before transferring full_name.
+                long tmp=DataHeap.calloc(bytes,s.durableHeap),full=0;
+                if(tmp==0) throw new SourceFailure("FileFind: no space for a directory entry");
+                try {
+                    full=fillEntry(s,kernelMethod(s,"JvmDirEntry",void.class,8),tmp,0,file);
+                    LiveDataMemory.MemCpy(entry,tmp,bytes);
+                    rememberAllocation(s,full);
+                    full=0;
+                } finally {
+                    if(full!=0) DataHeap.free(full);
+                    DataHeap.free(tmp);
+                }
+            }
+        }
+        return file==null?0:1;
+    }
+
+    private static long FileRead(Session s,long pointer,long size,long attr) {
+        long bytes=0,flags=0,result=0;
+        try {
+            if(pointer!=0) {
+                var file=GuestHostIO.locateFile(text(s,pointer),true,false,true,true);
+                if(file!=null) {
+                    byte[] data=GuestHostIO.readFile(file);
+                    bytes=data.length;
+                    if(file.compressed()) flags|=KernelTypes.integerLiteral("RS_ATTR_COMPRESSED");
+                    if(file.contiguous()) flags|=KernelTypes.integerLiteral("RS_ATTR_CONTIGUOUS");
+                    result=DataHeap.calloc(bytes+1,s.durableHeap);
+                    if(result==0) throw new SourceFailure("no space for the guest file");
+                    MemorySegment.copy(MemorySegment.ofArray(data),0,s.heap.allocation(result),0,bytes);
+                }
+            }
+        } catch(java.io.IOException failure) { /* Not readable: zero both outputs. */ }
+          catch(IllegalArgumentException ex) {throw new SourceFailure("FileRead: "+ex.getMessage());}
+        try {
+            if(attr!=0) LiveDataMemory.store(attr,flags,8);
+            if(size!=0) LiveDataMemory.store(size,bytes,8);
+            return rememberAllocation(s,result);
+        } catch(Throwable failure) {
+            if(result!=0) DataHeap.free(result);
+            throw failure;
+        }
+    }
+
+    private static long FilesFind(Session s,long pointer,long flags) throws Throwable {
+        long files=KernelTypes.integerLiteral("FUF_JUST_FILES"),dirs=KernelTypes.integerLiteral("FUF_JUST_DIRS");
+        if((flags&~(files|dirs))!=0) throw new SourceFailure("Unsupported directory traversal flags");
+        String path=text(s,pointer);
+        if(path.isEmpty() || path.length()>511) throw new SourceFailure("Invalid guest file mask");
+        int split=path.lastIndexOf('/')+1;
+        String[] masks=path.substring(split).split(";",-1);
+        List<GuestHostIO.DirectoryFile> entries;
+        try {
+            entries=GuestHostIO.snapshotDirectory(path.substring(0,split));
+        } catch(java.io.IOException|IllegalArgumentException ex) {
+            throw new SourceFailure("Cannot enumerate the guest directory");
+        }
+        if(entries.isEmpty()) return 0;
+        // DirEntryCompareName puts directories first, then extension, then stem.
+        entries.sort(java.util.Comparator.comparing(GuestHostIO.DirectoryFile::directory).reversed()
+            .thenComparing(PromptHost::extension).thenComparing(GuestHostIO.DirectoryFile::name));
+        var wild=kernelMethod(s,"WildMatch",long.class,2);
+        var init=kernelMethod(s,"JvmDirEntry",void.class,8);
+        long head=0;
+        try {
+            for(var file:entries.reversed()) {
+                if((flags&(file.directory()?files:dirs))!=0 || !matchesFile(wild,file.name(),masks,s)) continue;
+                long value=DataHeap.calloc(KernelTypes.recordBytes("CDirEntry"),s.durableHeap),full=0;
+                try {
+                    full=fillEntry(s,init,value,head,file);
+                    s.directoryNodes.put(value,new FileNode(full,head));
+                    head=value;
+                } catch(Throwable failure) {
+                    if(full!=0) DataHeap.free(full);
+                    DataHeap.free(value);
+                    throw failure;
+                }
+            }
+            return head;
+        } catch(Throwable failure) {
+            DirTreeDel(s,head);
+            throw failure;
+        }
     }
 
     private static void registerKernelContext(Session s) throws Throwable {
@@ -405,9 +835,24 @@ public final class PromptHost {
                 KernelExports.signature(name).descriptor())));
         }
         for(var name:List.of("MAlloc","CAlloc","MSize")) {
-            var method=lookup.findStatic(DataHeap.class,name.toLowerCase(Locale.ROOT),KernelExports.signature(name).descriptor());
+            var method=lookup.findStatic(DataHeap.class,name.equals("MSize")?"msize":"guestAlloc",KernelExports.signature(name).descriptor());
             registerExport(s,KernelExports.target(name,method));
         }
+        registerExport(s,KernelExports.target("StrNew",lookup.findStatic(GuestStrings.class,"strNew",
+            KernelExports.signature("StrNew").descriptor())));
+        registerExport(s,KernelExports.target("Unix2CDate",kernelMethod(s,"Unix2CDate",long.class,1)));
+        for(var name:List.of("DefineLoad","DefineLstLoad","Define","DefineSub","DefineCnt",
+                             "FileRead","FileFind","FilesFind","FileExtDot","FileExtRem","WildMatch","DirTreeDel","DirEntryDel"))
+            registerExport(s,KernelExports.target(name,lookup.findStatic(PromptHost.class,name,
+                KernelExports.signature(name).descriptor().insertParameterTypes(0,Session.class)).bindTo(s)));
+        registerVariadic(s,KernelExports.signature("StrPrint",true),lookup.findStatic(PromptHost.class,"strPrint",
+            MethodType.methodType(long.class,Session.class,long.class,long.class,long[].class)).bindTo(s));
+        registerVariadic(s,KernelExports.signature("DefinePrint",true),lookup.findStatic(PromptHost.class,"definePrint",
+            MethodType.methodType(long.class,Session.class,long.class,long.class,long[].class)).bindTo(s));
+        registerExport(s,KernelExports.target("Cd",lookup.findStatic(GuestHostIO.class,"promptCd",
+            KernelExports.signature("Cd").descriptor())));
+        registerExport(s,KernelExports.target("DirCur",lookup.findStatic(GuestHostIO.class,"saveDirectory",
+            KernelExports.signature("DirCur").descriptor())));
         registerExport(s,KernelExports.target("Free",lookup.findStatic(PromptHost.class,"freeAllocation",
             MethodType.methodType(void.class,Session.class,long.class)).bindTo(s)));
         var result=MethodType.methodType(long.class);
@@ -433,6 +878,16 @@ public final class PromptHost {
         for(var target:KernelExports.desktop(s.guest.getClassLoader(),raster)) registerExport(s,target);
         for(var target:KernelExports.raster(s.guest.getClassLoader())) registerExport(s,target);
         for(var target:KernelExports.sprites(s.guest.getClassLoader())) registerExport(s,target);
+        // Reuse the generated layout switch built from SpriteNew.HC, including
+        // variable-length records for which only the header is in this table.
+        var layout=Class.forName("HcrtSpriteLayout",false,s.guest.getClassLoader());
+        var base=lookup.findStatic(layout,"SpriteElementBase",MethodType.methodType(long.class,long.class));
+        long count=KernelTypes.integerLiteral("SPT_TYPES_NUM");
+        long table=DataHeap.calloc(count*Long.BYTES,s.durableHeap);
+        var sizes=s.heap.allocation(table);
+        for(long i=0;i<count;i++) sizes.setAtIndex(LONG,i,(long)base.invokeExact(i));
+        s.platformGlobals.put("sprite_elem_base_sizes",new Global("sprite_elem_base_sizes",table,
+            new Parameter(i64,null,0),List.of(count),count,Long.BYTES,AirWordClass.Type.I64,Map.of()));
         var method=lookup.findStatic(raster,"GrCircle",
                     MethodType.methodType(long.class,long.class,long.class,long.class,long.class,
                                           long.class,double.class,double.class));
@@ -452,11 +907,19 @@ public final class PromptHost {
             KernelExports.signature("Abs").descriptor())));
         registerExport(s,KernelExports.target("GrCircle",method));
         long voidType=(long)s.typeInfo.invokeExact(0L,17L);
+        var graphics=Class.forName("aiwnios.runtime.HcrtGraphics",false,s.guest.getClassLoader());
+        var checkpoint=MethodHandles.insertArguments(lookup.findStatic(graphics,"applicationCheckpoint",
+            MethodType.methodType(void.class,long.class,long.class,long.class,long.class,long.class)),0,
+            KernelTypes.integerLiteral("CTRL_ALT_C"),KernelTypes.taskFlagsOffset("task_flags"),
+            (1L<<KernelTypes.integerLiteral("TASKf_BREAK_LOCKED")) |
+            (1L<<KernelTypes.integerLiteral("TASKf_BREAK_TO_SHIFT_ESC")),
+            KernelTypes.taskFlagsOffset("win_inhibit"),1L<<KernelTypes.integerLiteral("WIf_SELF_FOCUS"));
         var sleep=lookup.findStatic(raster,"Sleep",MethodType.methodType(void.class,long.class));
+        sleep=MethodHandles.filterReturnValue(sleep,checkpoint);
         registerPlatform(s,"Sleep",MethodHandles.filterReturnValue(sleep,MethodHandles.constant(long.class,0L)),
             new Parameter(voidType,null,0),word,List.of(integer),List.of(word),Map.of());
-        registerExport(s,KernelExports.target("Yield",lookup.findStatic(GuestScheduler.class,"yieldTask",
-            KernelExports.signature("Yield").descriptor())));
+        var yield=lookup.findStatic(GuestScheduler.class,"yieldTask",KernelExports.signature("Yield").descriptor());
+        registerExport(s,KernelExports.target("Yield",MethodHandles.filterReturnValue(yield,checkpoint)));
         var random=MethodType.methodType(long.class);
         long u16=(long)s.typeInfo.invokeExact(0L,22L), i32=(long)s.typeInfo.invokeExact(0L,23L);
         registerPlatform(s,"RandU16",lookup.findStatic(raster,"RandU16",random),
@@ -474,7 +937,6 @@ public final class PromptHost {
         registerPlatform(s,"SettingsPop",MethodHandles.filterReturnValue(pop,MethodHandles.constant(long.class,0L)),
             new Parameter(voidType,null,0),word,settingsArgs,settingsCarriers,settingsDefaults);
         s.voidType=voidType;
-        var graphics=Class.forName("aiwnios.runtime.HcrtGraphics",false,s.guest.getClassLoader());
         for(var pair:Map.of("DCNew","createDevice", "DCAlias","aliasDevice", "DCDel","deleteDevice",
                             "DCDepthBufAlloc","allocateDeviceDepth","DCDepthBufRst","resetDeviceDepth",
                             "DCFill","fillDevice").entrySet()) {
@@ -491,6 +953,7 @@ public final class PromptHost {
                     MethodType.methodType(void.class,IllegalArgumentException.class));
                 handle=MethodHandles.catchException(checked,IllegalArgumentException.class,diagnostic);
             } else handle=lookup.findStatic(settings,name,fn.descriptor());
+            if(name.equals("Refresh")) handle=MethodHandles.filterReturnValue(handle,checkpoint);
             registerExport(s,KernelExports.target(name,handle));
         }
         for(var pair:Map.of("Exit","settingsExit","Kill","settingsKill","PutExcept","settingsPutExcept").entrySet()) {
@@ -524,8 +987,12 @@ public final class PromptHost {
         var rewrite=localLookup.findStatic(PromptHost.class,"registryWrite",
             regWrite.descriptor().appendParameterTypes(long[].class).insertParameterTypes(0,Session.class)).bindTo(s);
         registerVariadic(s,regWrite,rewrite);
+        for(var target:DesktopLinks.bind(s.guest.getClassLoader(),s.platformFunctions.keySet(),checkpoint,
+                lookup.findStatic(graphics,"graphics",MethodType.methodType(long.class))))
+            registerExport(s,target);
         var globals=(Map<?,?>)lookup.findStatic(graphics,"promptGlobals",MethodType.methodType(Map.class)).invokeExact();
-        for(var item:Map.of("winmgr","CWinMgrGlbls","cnts","CCntsGlbls","music","CMusicGlbls").entrySet()) {
+        for(var item:Map.of("winmgr","CWinMgrGlbls","cnts","CCntsGlbls","music","CMusicGlbls",
+                              "gr","CGrGlbls","ms","CMsStateGlbls","kbd","CKbdStateGlbls").entrySet()) {
             Long address=(Long)globals.get(item.getKey());
             if(address==null) continue;
             var type=new Parameter(pointer,item.getValue(),0);
@@ -542,6 +1009,10 @@ public final class PromptHost {
             MethodType.methodType(void.class,ProgramLinker.class,long.class,long.class));
         var spawn=local.findStatic(PromptHost.class,"spawn",longs.insertParameterTypes(0,Session.class)).bindTo(s);
         var task=new Parameter(pointer,"CTask",1);
+        for(String name:List.of("sys_task_being_scrn_updated","sys_winmgr_task")) {
+            Long address=(Long)globals.get(name);
+            if(address!=null) s.platformGlobals.put(name,new Global(name,address,task,List.of(),1,8,word,Map.of()));
+        }
         var opaque=new Parameter(pointer,null,1);
         long runnable=(long)method(Class.forName("HcrtCompiledTask"),"Layout",long.class,1).invokeExact(22L);
         registerPlatform(s,"Spawn",spawn,task,word,List.of(opaque,opaque,opaque,integer,task,integer,integer),
@@ -600,7 +1071,7 @@ public final class PromptHost {
         while(link!=head) {
             if(nodes.size()>=65536 || !s.ownedBlocks.contains(link) || !nodes.add(link))
                 throw new SourceFailure("QueDel needs an owned, closed queue");
-            if(s.heap.allocation(link).byteSize()<16)
+            if(s.heap.payloadSize(link)<16)
                 throw new SourceFailure("QueDel needs complete queue nodes");
             link=LiveDataMemory.load(link,8);
         }
@@ -648,16 +1119,49 @@ public final class PromptHost {
         for(int i=0;i<spec.length();i++) {
             char c=spec.charAt(i);
             if(c!='%') {text.append(c); continue;}
-            int first=i++;
+            i++;
             if(i==spec.length()) throw new SourceFailure("Incomplete " + name + " format");
             if(spec.charAt(i)=='%') {text.append('%'); continue;}
-            if(spec.charAt(i)=='-') i++;
-            if(i<spec.length() && spec.charAt(i)=='0') i++;
+            // HolyC StrPrint: h is a repeat count for the packed character
+            // conversion, not the C short length modifier. Width and repeat
+            // have separate argument positions.
+            boolean left=spec.charAt(i)=='-';
+            if(left) i++;
+            boolean zero=i<spec.length() && spec.charAt(i)=='0';
             long width=0,precision=0;
-            while(i<spec.length() && spec.charAt(i)>='0' && spec.charAt(i)<='9') {
+            if(i<spec.length() && spec.charAt(i)=='*') {
+                if(arg>=args.length) throw new SourceFailure("Missing " + name + " width");
+                width=args[arg++];
+                if(width<0 || width>256) throw new SourceFailure(name+" width out of range");
+                i++;
+            } else while(i<spec.length() && spec.charAt(i)>='0' && spec.charAt(i)<='9') {
                 width=width*10+spec.charAt(i++)-'0';
                 if(width>256) throw new SourceFailure(name + " field is too wide");
             }
+            boolean truncate=i<spec.length() && spec.charAt(i)=='t';
+            if(truncate) i++;
+            boolean repeated=i<spec.length() && spec.charAt(i)=='h';
+            long repeat=repeated?0:1;
+            if(repeated) {
+                i++;
+                if(i<spec.length() && spec.charAt(i)=='*') {
+                    if(arg>=args.length) throw new SourceFailure("Missing " + name + " repeat count");
+                    repeat=args[arg++];
+                    i++;
+                } else {
+                    boolean negative=i<spec.length() && spec.charAt(i)=='-';
+                    if(negative) i++;
+                    while(i<spec.length() && spec.charAt(i)>='0' && spec.charAt(i)<='9') {
+                        repeat=repeat*10+spec.charAt(i++)-'0';
+                        if(repeat>8192) throw new SourceFailure(name+" repeat count out of range");
+                    }
+                    if(negative) repeat=0;
+                }
+                if(repeat>8192) throw new SourceFailure(name+" repeat count out of range");
+                if(i>=spec.length() || spec.charAt(i)!='c' && spec.charAt(i)!='C')
+                    throw new SourceFailure("Unsupported " + name + " auxiliary conversion");
+            }
+            int suffix=i;
             if(i<spec.length() && spec.charAt(i)=='.') {
                 i++;
                 while(i<spec.length() && spec.charAt(i)>='0' && spec.charAt(i)<='9') {
@@ -668,20 +1172,37 @@ public final class PromptHost {
             if(i>=spec.length() || arg>=args.length)
                 throw new SourceFailure("Missing " + name + " argument or conversion");
             long bits=args[arg++];
-            Object value=switch(spec.charAt(i)) {
+            char conversion=spec.charAt(i);
+            if(conversion=='c' || conversion=='C') {
+                var field=new StringBuilder();
+                for(long n=bits;(n&255)!=0;n>>>=8) {
+                    char ch=(char)(n&255);
+                    field.append(conversion=='C' && ch>='a' && ch<='z'?(char)(ch-32):ch);
+                }
+                if(truncate && field.length()>width) field.setLength((int)width);
+                String pad=" ".repeat((int)Math.max(0,width-field.length()));
+                var block=left?field+pad:pad+field;
+                long count=Math.max(0,repeat);
+                if(text.length()+count*block.length()>8192) throw new SourceFailure(name+" output is too long");
+                text.append(block.repeat((int)count));
+                continue;
+            }
+            if(truncate && conversion!='s') throw new SourceFailure("Unsupported " + name + " truncation");
+            Object value=switch(conversion) {
                 case 'd','x','X','o' -> (Long)bits;
                 case 'f','e','E','g','G' -> (Double)Double.longBitsToDouble(bits);
-                case 'c' -> (Character)(char)(bits&255);
                 case 's' -> {
                     if(bits==0) yield "";
                     var str=cString(s,bits);
                     if(str.length>4096) throw new SourceFailure(name + " string is too long");
-                    yield new String(str,0,str.length-1,StandardCharsets.ISO_8859_1);
+                    int length=truncate?(int)Math.min(width,str.length-1):str.length-1;
+                    yield new String(str,0,length,StandardCharsets.ISO_8859_1);
                 }
                 default -> throw new SourceFailure("Unsupported " + name + " format: %"+spec.charAt(i));
             };
             try {
-                text.append(String.format(Locale.ROOT,spec.substring(first,i+1),value));
+                String flags=width==0?"":(left?"-":zero?"0":"")+width;
+                text.append(String.format(Locale.ROOT,"%"+flags+spec.substring(suffix,i+1),value));
             } catch(java.util.IllegalFormatException invalid) {
                 throw new SourceFailure(name+": "+invalid.getMessage());
             }
@@ -763,7 +1284,7 @@ public final class PromptHost {
             DataHeap.free(input);
         }
         // The guest lexer needs an owned NUL buffer even when the host is at EOF.
-        s.stop.invokeExact(s.cc);
+        s.active.invokeExact(s.cc,0L);
         return DataHeap.calloc(1,0);
     }
 
@@ -905,11 +1426,26 @@ public final class PromptHost {
     }
 
     private static long allocateString(Session s,String value) {
-        byte[] data=(value+'\0').getBytes(StandardCharsets.UTF_8);
+        return allocateString(s,value,StandardCharsets.UTF_8);
+    }
+
+    private static long allocateString(Session s,String value,java.nio.charset.Charset charset) {
+        byte[] data=(value+'\0').getBytes(charset);
         long address=DataHeap.calloc(data.length,0);
         if(address==0) throw new OutOfMemoryError("HolyC source name");
         MemorySegment.copy(MemorySegment.ofArray(data),0,s.heap.allocation(address),0,data.length);
         return address;
+    }
+
+    /** The filename is the canonical guest path provided by readInclude,
+     * never a host path. A root-level file keeps the slash in T:/. */
+    public static long sourceDirectory(long file) {
+        if(file==0) return GuestHostIO.saveDirectory(0,0);
+        Session s=current();
+        String path=text(s,file);
+        int slash=path.lastIndexOf('/');
+        if(slash<2) return GuestHostIO.saveDirectory(0,0);
+        return allocateString(s,path.substring(0,Math.max(3,slash)));
     }
 
     public static long sourceLink(long file,long line) {
@@ -936,8 +1472,17 @@ public final class PromptHost {
         return new String(chars,0,chars.length-1,StandardCharsets.UTF_8);
     }
 
+    // HolyC identifiers are byte strings, not necessarily valid UTF-8. Use a
+    // lossless one-to-one mapping for the hash-table rebind, not for paths.
+    private static String identifier(Session s,long address) {
+        byte[] chars=cString(s,address);
+        return new String(chars,0,chars.length-1,StandardCharsets.ISO_8859_1);
+    }
+
+    static byte[] desktopString(long address) {return cString(current(),address);}
+
     private static byte[] cString(Session s,long address) {
-        var tail=s.heap.allocationTail(address);
+        var tail=s.heap.viewTail(address);
         if(tail==null) {
             for(Class<?> owner:new Class<?>[]{s.guest,s.lexer}) {
                 byte[] blob=ModuleBlobs.readCString(owner,address);
@@ -961,13 +1506,13 @@ public final class PromptHost {
 
     public static long copyString(long dst,long src) {
         Session s=current();
-        var source=s.heap.allocationTail(src);
-        var target=s.heap.allocationTail(dst);
+        var source=s.heap.viewTail(src);
+        var target=s.heap.viewTail(dst);
         if(source==null || target==null) throw new IllegalArgumentException("Unregistered prompt string");
         long size=0;
         while(size<source.byteSize() && source.get(ValueLayout.JAVA_BYTE,size)!=0) size++;
         if(size>=source.byteSize()) throw new IllegalArgumentException("Unterminated prompt string");
-        MemorySegment.copy(source,0,target,0,size+1);
+        DataHeap.View.copy(source,0,target,0,size+1);
         return dst;
     }
 
@@ -990,19 +1535,20 @@ public final class PromptHost {
 
     public static long functionSlot(long nameAddress) {
         Session s=current();
-        String name=text(s,nameAddress);
+        String name=identifier(s,nameAddress);
         if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
+        Forward prior=s.forwards.get(name);
+        if(prior!=null) return prior.slot()+1L;
         if(s.platformFunctions.containsKey(name) || s.definitions.containsKey(name) || s.globals.containsKey(name))
             throw new SourceFailure("Prompt symbol already defined");
-        if(s.definitions.size()>=24) throw new SourceFailure("Too many functions in the terminal scope");
-        return s.platformFunctions.size()+s.definitions.size()+1L;
+        if(s.functions.size()>=CirLoopLowering.MODULE_SLOTS)
+            throw new SourceFailure("Too many functions in the terminal scope");
+        return s.functions.size()+1L;
     }
 
     private static void bindSymbol(Session s,MethodHandle bind,String label,long slot,long argc,long shape) throws Throwable {
-        byte[] utf8=(label+'\0').getBytes(StandardCharsets.UTF_8);
-        long name=DataHeap.calloc(utf8.length,0);
+        long name=allocateString(s,label,StandardCharsets.ISO_8859_1);
         try {
-            MemorySegment.copy(MemorySegment.ofArray(utf8),0,s.heap.allocation(name),0,utf8.length);
             bind.invokeExact(s.cc,name,slot,argc,shape);
         } finally { DataHeap.free(name); }
     }
@@ -1013,9 +1559,9 @@ public final class PromptHost {
         long depth=(long)s.typeInfo.invokeExact(address,2L);
         long name=(long)s.typeInfo.invokeExact(address,0L);
         if(raw==(long)s.typeInfo.invokeExact(0L,20L) ||
-           (name!=0 && s.externalRecordNames.contains(text(s,name)))) {
+           (name!=0 && s.externalRecordNames.contains(identifier(s,name)))) {
             if(name==0) throw new SourceFailure("Unnamed record types are not persistent in the prompt");
-            return new Parameter(raw,text(s,name),depth);
+            return new Parameter(raw,identifier(s,name),depth);
         }
         if(raw<1 || raw>10) throw new SourceFailure("Unsupported prompt argument type");
         return new Parameter(raw,null,depth);
@@ -1029,13 +1575,23 @@ public final class PromptHost {
         // The class and its contiguous pointer variants have the actual HolyC
         // ABI stride. This is obtained from the guest rather than assumed.
         long base=address-type.depth()*(long)s.typeInfo.invokeExact(0L,16L);
-        if((long)s.typeInfo.invokeExact(base,4L)!=0 || (long)s.typeInfo.invokeExact(base,5L)!=0)
-            throw new SourceFailure("Persistent prompt records do not yet support class inheritance");
+        if((long)s.typeInfo.invokeExact(base,4L)!=0)
+            throw new SourceFailure("Unsupported persistent record forwarding type");
         if(s.records.size()+captured.size()>=64) throw new SourceFailure("Too many persistent prompt record types");
         long size=(long)s.typeInfo.invokeExact(base,3L);
         if(size<1 || size>65536) throw new SourceFailure("Invalid persistent record size");
+        // Preserve the actual base-class link (not a flattened copy).
+        // Members keep their original packed byte offsets and shadowing.
+        long parentAddress=(long)s.typeInfo.invokeExact(base,5L);
+        Parameter parent=parentAddress==0?null:parameter(s,parentAddress);
         var fields=new ArrayList<Field>();
-        captured.put(type.name(),new RecordType(type.name(),size,fields));
+        captured.put(type.name(),new RecordType(type.name(),size,parent,fields));
+        if(parent!=null) {
+            if(parentAddress==base || parent.name()==null || parent.depth()!=0 ||
+               (long)s.typeInfo.invokeExact(parentAddress,3L)>size)
+                throw new SourceFailure("Invalid persistent record base");
+            recordType(s,parent,parentAddress,captured);
+        }
         for(long field=(long)s.typeInfo.invokeExact(base,6L);field!=0;field=(long)s.typeInfo.invokeExact(field,12L)) {
             long name=(long)s.typeInfo.invokeExact(field,7L);
             if(name==0 || fields.size()>=256 || (long)s.typeInfo.invokeExact(field,13L)!=0 ||
@@ -1049,38 +1605,41 @@ public final class PromptHost {
             long count=(long)s.typeInfo.invokeExact(field,15L)!=0?(long)s.typeInfo.invokeExact(field,11L):0;
             if(offset<0 || bytes<0 || offset>size-bytes || count<0 || count>65536)
                 throw new SourceFailure("Invalid persistent record member layout");
-            fields.add(new Field(text(s,name),decoded,offset,bytes,count));
+            fields.add(new Field(identifier(s,name),decoded,offset,bytes,count));
         }
-        captured.put(type.name(),new RecordType(type.name(),size,List.copyOf(fields)));
+        captured.put(type.name(),new RecordType(type.name(),size,parent,List.copyOf(fields)));
     }
 
     private static long resolveType(Session s,Parameter type) throws Throwable {
-        long name=type.name()==null?0:allocateString(s,type.name());
+        long name=type.name()==null?0:allocateString(s,type.name(),StandardCharsets.ISO_8859_1);
         try { return (long)s.typeResolve.invokeExact(s.cc,type.raw(),name,type.depth()); }
         finally { if(name!=0) DataHeap.free(name); }
     }
 
     private static void bindRecords(Session s) throws Throwable {
         var allocated=new LinkedHashMap<RecordType,Long>();
-        for(var type:s.records.values()) {
-            long name=allocateString(s,type.name());
-            try {
-                long handle=(long)s.recordNew.invokeExact(s.cc,name,type.size());
-                if(handle!=0) allocated.put(type,handle);
-            } finally {DataHeap.free(name);}
+        var remaining=new LinkedHashMap<>(s.records);
+        while(!remaining.isEmpty()) {
+            int before=remaining.size();
+            for(var it=remaining.values().iterator();it.hasNext();) {
+                var type=it.next();
+                if(type.parent()!=null && remaining.containsKey(type.parent().name())) continue;
+                long parent=type.parent()==null?0:resolveType(s,type.parent());
+                long name=allocateString(s,type.name(),StandardCharsets.ISO_8859_1);
+                try {
+                    long handle=(long)s.recordNew.invokeExact(s.cc,name,type.size(),parent);
+                    if(handle!=0) allocated.put(type,handle);
+                } finally {DataHeap.free(name);}
+                it.remove();
+            }
+            if(before==remaining.size()) throw new SourceFailure("Cyclic HolyC base classes");
         }
         for(var item:allocated.entrySet()) for(var field:item.getKey().fields()) {
-            long owner=item.getValue(), name=allocateString(s,field.name());
+            long owner=item.getValue(), name=allocateString(s,field.name(),StandardCharsets.ISO_8859_1);
             try {s.recordMember.invokeExact(s.cc,owner,name,resolveType(s,field.type()),
                                             field.offset(),field.size(),field.count());}
             finally {DataHeap.free(name);}
         }
-    }
-
-    private static List<Definition> allFunctions(Session s) {
-        var order=new ArrayList<>(s.platformFunctions.values());
-        order.addAll(s.definitions.values());
-        return order;
     }
 
     private static void bindDefinitions(Session s) throws Throwable {
@@ -1092,9 +1651,10 @@ public final class PromptHost {
                 registerExport(s,target);
         }
         bindRecords(s);
+        for(long entry:s.defines.values()) attachDefine(s,entry);
         var bind=method(s.guest,"PromptBindSymbol",void.class,5);
         long slot=1;
-        for(var definition:allFunctions(s)) {
+        for(var definition:s.functions) {
             var f=definition.prototype();
             var params=definition.parameters();
             long signature=DataHeap.calloc(Long.BYTES*(3L*params.size()+2L),0);
@@ -1154,7 +1714,7 @@ public final class PromptHost {
         Session s=current();
         if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
         if(s.pendingGlobal!=null) throw new IllegalStateException("Another prompt global is being initialized");
-        String name=text(s,nameAddress);
+        String name=identifier(s,nameAddress);
         if(s.platformFunctions.containsKey(name) || s.definitions.containsKey(name) || s.globals.containsKey(name))
             throw new SourceFailure("Prompt symbol already defined");
         if(s.globals.size()>=256) throw new SourceFailure("Too many globals in the terminal scope");
@@ -1178,73 +1738,73 @@ public final class PromptHost {
         if(param.name()!=null) recordType(s,param,type,records);
         long address=DataHeap.calloc(width*Math.max(1,extent),s.durableHeap);
         if(address==0) throw new SourceFailure("HolyC global data exceeds the remaining guest heap");
-        s.initializedElements=0;
         s.pendingGlobal=new Global(name,address,param,List.copyOf(shape),extent,width,
             f64!=0?AirWordClass.Type.F64:AirWordClass.Type.I64,records);
         return address;
     }
 
-    public static void installGlobal(long cc,long initialized) throws Throwable {
+    /** Static storage belongs to the published function, not its temporary compiler.
+     * Retire it on a parse error rather than publishing an orphaned allocation. */
+    public static long allocateStatic(long cc,long bytes) {
+        Session s=current();
+        if(s.cc!=cc || !s.continuous || s.pendingGlobal!=null)
+            throw new IllegalStateException("Unexpected static declaration context");
+        if(bytes<=0 || bytes>(64L<<20)) throw new SourceFailure("Invalid HolyC static storage size");
+        long address=DataHeap.calloc(bytes,s.durableHeap);
+        if(address==0) throw new SourceFailure("Insufficient memory for HolyC static local");
+        s.pendingStatics.add(address);
+        return address;
+    }
+
+    /** Evaluate one scalar leaf with its destination type, exactly once. */
+    public static long initBits(long cc,long floating) throws Throwable {
+        Session s=current();
+        if(s.cc!=cc) throw new IllegalStateException("Unexpected initializer context");
+        long count=(long)s.count.invokeExact(cc);
+        if((long)s.valid.invokeExact(cc,count)==0) throw new IllegalStateException("Invalid initializer CIR");
+        var type=floating!=0?AirWordClass.Type.F64:AirWordClass.Type.I64;
+        var initializer=compileBody(s,"$PromptInitializer",0,List.of(),List.of(),type,count,0).handle();
+        return floating!=0 ? Double.doubleToRawLongBits((double)initializer.invokeExact())
+                           : (long)initializer.invokeExact();
+    }
+
+    public static void installGlobal(long cc) {
         Session s=current();
         if(s.cc!=cc || s.pendingGlobal==null) throw new IllegalStateException("Missing prompt global initializer");
         var global=s.pendingGlobal;
-        if(initialized!=0) {
-            long element=initialized==1?0:initialized-2;
-            if(element<0 || element>=Math.max(1,global.extent()) ||
-               (initialized==1)!=(global.extent()==0))
-                throw new IllegalStateException("Invalid managed initializer element");
-            long count=(long)s.count.invokeExact(cc);
-            if((long)s.valid.invokeExact(cc,count)==0) throw new IllegalStateException("Invalid global initializer CIR");
-            var initializer=compileBody(s,"$PromptInitializer",0,List.of(),List.of(),global.type(),count,0).handle();
-            long bits=global.type()==AirWordClass.Type.F64
-                ? Double.doubleToRawLongBits((double)initializer.invokeExact())
-                : (long)initializer.invokeExact();
-            var memory=s.heap.allocation(global.address());
-            long offset=global.width()*element;
-            switch((int)global.width()) {
-            case 1 -> memory.set(ValueLayout.JAVA_BYTE,offset,(byte)bits);
-            case 2 -> memory.set(ValueLayout.JAVA_SHORT_UNALIGNED,offset,(short)bits);
-            case 4 -> memory.set(ValueLayout.JAVA_INT_UNALIGNED,offset,(int)bits);
-            case 8 -> memory.set(LONG,offset,bits);
-            default -> throw new IllegalStateException("Unsupported managed initializer width");
-            }
-            if(initialized>1) {
-                s.initializedElements=element+1;
-                return;
-            }
-        } else if(s.initializedElements>0 && s.initializedElements<global.extent()) {
-            // HolyC repeats the last specified value through the remainder,
-            // unlike C's zero-fill rule. Copy the stored width and exact bits.
-            var memory=s.heap.allocation(global.address());
-            long width=global.width(), last=(s.initializedElements-1)*width;
-            for(long i=s.initializedElements;i<global.extent();i++)
-                MemorySegment.copy(memory,last,memory,i*width,width);
-        }
-        s.initializedElements=0;
         s.records.putAll(global.records());
         s.globals.put(global.name(),global);
         s.pendingGlobal=null;
     }
 
-    /** Package prior declarations as existing typed AIR imports. This class
-     * only defines the command or the new function, not copies of old bodies. */
-    private static MethodHandle emit(Session s,AirWordClass.Function body,
-                                     java.util.Collection<Definition> indirect) throws Throwable {
+    // A module only references calls by ordinal. Keep original identifiers
+    // in the HolyC symbol table and only map names at the classfile boundary.
+    private static AirWordClass.Function jvmName(AirWordClass.Function fn,String name) {
+        if(name.equals(fn.name())) return fn;
+        return new AirWordClass.Function(name,fn.argc(),fn.variables(),fn.blocks(),fn.calls(),
+            fn.result(),fn.arguments(),fn.locals(),fn.exceptions());
+    }
+
+    /** Only callees used in this body become typed imports. Holding every
+     * session method handle here would grow retained class data quadratically. */
+    private static MethodHandle emit(AirWordClass.Function body,List<Definition> targets) throws Throwable {
         var input=new ArrayList<AirWordClass.Function>();
         var imports=new ArrayList<Integer>();
         var handles=new ArrayList<MethodHandle>();
-        for(var definition:allFunctions(s)) {
-            imports.add(input.size());
-            input.add(definition.prototype());
-            handles.add(definition.handle());
-        }
-        for(var definition:indirect) {
-            imports.add(input.size());
-            input.add(definition.prototype());
-            handles.add(definition.handle());
-        }
+        if(!body.name().matches("[A-Za-z_$][A-Za-z0-9_$]*"))
+            body=jvmName(body,"$HC$"+java.util.HexFormat.of().formatHex(body.name().getBytes(StandardCharsets.ISO_8859_1)));
         input.add(body);
-        var generated=LoopHost.emit("LivePrompt"+NEXT.getAndIncrement(),input,imports,handles);
+        for(var definition:targets) {
+            imports.add(input.size());
+            // Imported names are private to this module. This also covers a
+            // recursive call through a previously declared extern.
+            String alias="$Import"+input.size();
+            input.add(jvmName(definition.prototype(),alias.equals(body.name())?alias+"$":alias));
+            handles.add(definition.handle());
+        }
+        // Keep even import-free commands hidden; a new class loader per
+        // scalar expression would defeat the small-body fast path.
+        var generated=LoopHost.emit("LivePrompt"+NEXT.getAndIncrement(),input,imports,handles,true);
         var parameters=new Class<?>[body.argc()];
         for(int i=0;i<parameters.length;i++)
             parameters[i]=body.arguments().get(i)==AirWordClass.Type.F64 ? double.class : long.class;
@@ -1252,16 +1812,44 @@ public final class PromptHost {
             java.lang.invoke.MethodType.methodType(body.result()==AirWordClass.Type.F64 ? double.class : long.class,parameters));
     }
 
-    public static void installFunction(long cc,long nameAddress,long floatTail) throws Throwable {
+    /** Convert the already typed variadic call site to HolyC's trailing
+     * argc,argv ABI. Keep the pack alive across nested calls and release it
+     * even if the body throws. Floating extras already carry their raw bits. */
+    private static Object invokePack(DataHeap heap,MethodHandle body,Object[] fixed,long[] words) throws Throwable {
+        long address=DataHeap.calloc(Math.max(1,words.length)*Long.BYTES,0);
+        if(address==0) throw new OutOfMemoryError("HolyC variadic arguments");
+        try {
+            var storage=heap.allocation(address);
+            for(int i=0;i<words.length;i++) storage.setAtIndex(LONG,i,words[i]);
+            var args=java.util.Arrays.copyOf(fixed,fixed.length+2);
+            args[fixed.length]=(long)words.length;
+            args[fixed.length+1]=address;
+            return body.invokeWithArguments(args);
+        } finally {DataHeap.free(address);}
+    }
+
+    private static MethodHandle packedTarget(DataHeap heap,MethodHandle body,int fixed)
+            throws ReflectiveOperationException {
+        var adapter=MethodHandles.lookup().findStatic(PromptHost.class,"invokePack",
+            MethodType.methodType(Object.class,DataHeap.class,MethodHandle.class,Object[].class,long[].class));
+        var exposed=body.type().dropParameterTypes(fixed,fixed+2).appendParameterTypes(long[].class);
+        return MethodHandles.insertArguments(adapter,0,heap,body).asCollector(0,Object[].class,fixed).asType(exposed);
+    }
+
+    public static void installFunction(long cc,long nameAddress,long floatTail,long forward) throws Throwable {
         Session s=current();
         if(s.cc!=cc) throw new IllegalStateException("Definition from another compiler context");
         functionSlot(nameAddress);
-        String name=text(s,nameAddress);
+        String name=identifier(s,nameAddress);
         var signature=method(s.guest,"LoopSignature",long.class,2);
         var variable=method(s.guest,"LoopVariable",long.class,2);
         int nargs=Math.toIntExact((long)signature.invokeExact(cc,0L));
-        long nvars=(long)signature.invokeExact(cc,1L);
-        if(nvars<nargs || nvars>64) throw new SourceFailure("Invalid prompt function locals");
+        boolean variadic=(long)signature.invokeExact(cc,7L)!=0;
+        int hidden=variadic?2:0;
+        if(variadic && (nargs>14 || forward!=0 || s.forwards.containsKey(name)))
+            throw new SourceFailure("Invalid or forward-declared variadic signature");
+        long nvars=(long)signature.invokeExact(cc,1L)+hidden;
+        if(nvars<nargs+hidden || nvars>64) throw new SourceFailure("Invalid prompt function locals");
         var locals=new ArrayList<Long>();
         var types=new ArrayList<AirWordClass.Type>();
         long floatTag=(long)signature.invokeExact(cc,3L);
@@ -1271,38 +1859,79 @@ public final class PromptHost {
             types.add((-id & 15)==floatTag ? AirWordClass.Type.F64 : AirWordClass.Type.I64);
         }
         var result=(long)signature.invokeExact(cc,2L)!=0 ? AirWordClass.Type.F64 : AirWordClass.Type.I64;
-        long count=(long)s.count.invokeExact(cc);
-        if((long)s.valid.invokeExact(cc,count)==0) throw new IllegalStateException("Invalid function CIR context");
-        int frame=Math.toIntExact((long)signature.invokeExact(cc,4L));
         boolean voidReturn=(long)signature.invokeExact(cc,5L)!=0;
-        if(floatTail!=0 && (!voidReturn || result!=AirWordClass.Type.I64))
-            throw new IllegalStateException("Non-void function with a U0 fallthrough");
-        var body=compileBody(s,name,nargs,locals,types,floatTail!=0?AirWordClass.Type.F64:result,count,frame);
-        var handle=body.handle();
-        if(floatTail!=0) {
-            // The final expression executes once as a real double. Both the
-            // direct import and the published code token still expose U0's
-            // word carrier, including negative zero and NaN payload bits.
-            var bits=MethodHandles.publicLookup().findStatic(Double.class,"doubleToRawLongBits",
-                MethodType.methodType(long.class,double.class));
-            handle=MethodHandles.filterReturnValue(handle,bits);
-        }
-        var prototype=new AirWordClass.Function(name,nargs,0,List.of(),List.of(),result,body.function().arguments(),List.of());
-        long returnRaw=(long)s.typeInfo.invokeExact(0L,voidReturn?17L:result==AirWordClass.Type.F64?18L:19L);
+        var prototype=new AirWordClass.Function(name,nargs,0,List.of(),List.of(),result,types.subList(0,nargs),List.of());
+        long returnClass=(long)signature.invokeExact(cc,6L);
+        var returnType=voidReturn?new Parameter((long)s.typeInfo.invokeExact(0L,17L),null,0):parameter(s,returnClass);
         var parameters=new ArrayList<Parameter>();
         var newRecords=new LinkedHashMap<String,RecordType>();
+        var defaults=new LinkedHashMap<Integer,Long>();
         for(int i=0;i<nargs;i++) {
             long cls=(long)signature.invokeExact(cc,16L+i);
             var param=parameter(s,cls);
             if(param.depth()!=0) recordType(s,param,cls,newRecords);
             parameters.add(param);
+            if((long)signature.invokeExact(cc,32L+i)!=0)
+                defaults.put(i,(long)signature.invokeExact(cc,48L+i));
         }
-        // A KCAL slot is never the function's value. Give source code only
-        // a real linker capability for this published, typed private method.
-        long token=publishCode(s,prototype,handle);
+        if(returnType.depth()!=0) recordType(s,returnType,returnClass,newRecords);
+        var prior=s.forwards.get(name);
+        if(prior!=null) {
+            var declaration=s.functions.get(prior.slot());
+            if(forward!=0 || !declaration.parameters().equals(parameters) || !declaration.returnType().equals(returnType))
+                throw new SourceFailure("Mismatched or duplicate HolyC extern "+name);
+            declaration.defaults().forEach(defaults::putIfAbsent);
+        }
+        MethodHandle handle;
+        long token;
+        if(forward!=0) {
+            // Callers compiled before the definition retain this exact,
+            // typed call site and capability. Never silently call a stub.
+            var type=MethodType.methodType(result==AirWordClass.Type.F64?double.class:long.class,
+                prototype.arguments().stream().map(t->t==AirWordClass.Type.F64?double.class:long.class).toArray(Class<?>[]::new));
+            var missing=MethodHandles.throwException(type.returnType(),SourceFailure.class)
+                .bindTo(new SourceFailure("Undefined HolyC extern "+name));
+            var site=new java.lang.invoke.VolatileCallSite(MethodHandles.dropArguments(missing,0,type.parameterList()));
+            handle=site.dynamicInvoker();
+            token=publishCode(s,prototype,handle);
+            s.forwards.put(name,new Forward(s.functions.size(),site));
+        } else {
+            long count=(long)s.count.invokeExact(cc);
+            if((long)s.valid.invokeExact(cc,count)==0) throw new IllegalStateException("Invalid function CIR context");
+            int frame=Math.toIntExact((long)signature.invokeExact(cc,4L));
+            if(floatTail!=0 && (!voidReturn || result!=AirWordClass.Type.I64))
+                throw new IllegalStateException("Non-void function with a U0 fallthrough");
+            var body=compileBody(s,name,nargs+hidden,locals,types,floatTail!=0?AirWordClass.Type.F64:result,count,frame);
+            handle=body.handle();
+            if(floatTail!=0) {
+                // The final expression executes once as a real double. Both the
+                // direct import and the published code token still expose U0's
+                // word carrier, including negative zero and NaN payload bits.
+                var bits=MethodHandles.publicLookup().findStatic(Double.class,"doubleToRawLongBits",
+                    MethodType.methodType(long.class,double.class));
+                handle=MethodHandles.filterReturnValue(handle,bits);
+            }
+            if(variadic) {
+                // A code capability is for the lowered ABI, not a Java array.
+                var abi=new AirWordClass.Function(name,nargs+hidden,0,List.of(),List.of(),result,
+                                                  types.subList(0,nargs+hidden),List.of());
+                var target=packedTarget(s.heap,handle,nargs);
+                token=publishCode(s,abi,handle);
+                s.variadicTargets.put(name,target);
+                handle=target.asCollector(long[].class,0);
+            } else if(prior==null) token=publishCode(s,prototype,handle);
+            else {
+                token=s.functions.get(prior.slot()).token();
+                prior.site().setTarget(handle);
+                s.forwards.remove(name);
+            }
+        }
         s.records.putAll(newRecords);
-        s.definitions.put(name,new Definition(prototype,handle,new Parameter(returnRaw,null,0),
-                          List.copyOf(parameters),Map.of(),token));
+        var binding=new Definition(prototype,handle,returnType,List.copyOf(parameters),Map.copyOf(defaults),token);
+        s.definitions.put(name,binding);
+        if(prior==null) s.functions.add(binding);
+        else s.functions.set(prior.slot(),binding);
+        s.pendingStatics.clear();
     }
 
     /** UserTaskCont still owns the queue insertion/removal and repeat decision.
@@ -1343,6 +1972,8 @@ public final class PromptHost {
             DataHeap.free(s.pendingGlobal.address());
             s.pendingGlobal=null;
         }
+        for(long address:s.pendingStatics) DataHeap.free(address);
+        s.pendingStatics.clear();
         s.sourceAttachments.clear();
         LoopHost.clearCompiler();
         try {
@@ -1513,7 +2144,7 @@ public final class PromptHost {
                     session.cc=LoopHost.initialize(lexer,guest,data,new byte[0]);
                     method(guest,"LoopBind",void.class,1).invokeExact(session.cc);
                     bindDefinitions(session);
-                    method(guest,"PromptStart",void.class,1).invokeExact(session.cc);
+                    session.active.invokeExact(session.cc,1L);
                     LoopHost.Lex(session.cc);
                     long result=(long)method(guest,"ExeCmdLine",long.class,1).invokeExact(session.cc);
                     if(session.compiled!=1 || session.pending!=null || session.reads<2)

@@ -92,8 +92,9 @@ def main():
         jar=args.jar.resolve()
         binaries=args.jdk.resolve()/"bin"
         subprocess.run([binaries/"javac","--release","24","-cp",jar,"-d",runtime,
-                        HERE/"prompt/PromptOracle.java",HERE/"SpriteQueueOracle.java",HERE/"SpriteDrawOracle.java"],check=True,timeout=60)
-        for suite in ("SpriteQueueOracle","SpriteDrawOracle"):
+                        HERE/"prompt/PromptOracle.java",HERE/"SpriteQueueOracle.java",HERE/"SpriteDrawOracle.java",
+                        HERE/"SpriteResultOracle.java"],check=True,timeout=60)
+        for suite in ("SpriteQueueOracle","SpriteDrawOracle","SpriteResultOracle"):
             subprocess.run([binaries/"java","-Xverify:all","--illegal-native-access=deny",
                             "-cp",f"{runtime}:{jar}",f"aiwnios.runtime.{suite}"],
                            cwd=runtime,env={"PATH":"","LC_ALL":"C"},check=True,timeout=30)

@@ -11,6 +11,7 @@ U0 ManagedArrayDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim) {
   if(cc->token!='[') return;
   if(mode.u8[1]!=PRS1B_CLASS && mode.u8[1]!=PRS1B_LOCAL_VAR
 #ifdef JVM_SOURCE_FILES
+     && mode.u8[1]!=PRS1B_STATIC_LOCAL_VAR
      && (mode.u8[1]!=PRS1B_NULL || mode.u8[0]!=PRS0_NULL)
 #endif
     )
@@ -21,22 +22,26 @@ U0 ManagedArrayDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim) {
     if(++rank>8) LexExcept(cc,"HolyC array rank exceeds eight dimensions");
     Lex(cc);
 #ifdef JVM_SOURCE_FILES
-    if(mode.u8[1]==PRS1B_NULL && mode.u8[0]==PRS0_NULL) {
+    // A field or local cannot evaluate code while its enclosing body
+    // remains open. Use the same constant folder as switch case labels.
+    if(mode.u8[1]!=PRS1B_NULL) n=LexExpressionI64(cc);
+    else {
       COCPush(cc);
       COCInit(cc);
       if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
-        LexExcept(cc,"Expected a HolyC global array extent");
+        LexExcept(cc,"Expected a HolyC array extent");
       RPNAddNew(cc,IC_RET,0,cmp.internal_types[RT_I64-RT_I0],FALSE);
       n=PromptArrayExtent(cc);
       COCPop(cc);
       CirOrderRebuild(cc,cc->coc.coc_ir_head);
-    } else
-#endif
+    }
+#else
     {
       if(cc->token!=TK_I64) LexExcept(cc,"Expected a fixed array extent between 1 and 65536");
       n=cc->cur_i64;
       Lex(cc);
     }
+#endif
     if(n<1 || n>65536 || dim->total_cnt>(1<<24)/n)
       LexExcept(cc,"HolyC fixed array shape exceeds its dimension or element budget");
     if(cc->token!=']') LexExcept(cc,"Expected ']' after fixed array extent");
@@ -102,8 +107,17 @@ U0 LoopBind(CCmpCtrl *cc) {
   LoopPrimitive(h,RT_F64,8,"F64");
   // JVM_PRIMITIVE_VIEWS
 #ifdef JVM_SOURCE_FILES
+  CmpAddKw(h,"public",KW_PUBLIC);
+  CmpAddKw(h,"static",KW_STATIC);
   CmpAddKw(h,"include",KW_INCLUDE);
   CmpAddKw(h,"define",KW_DEFINE);
+  CmpAddKw(h,"help_index",KW_HELP_INDEX);
+  CmpAddKw(h,"ifdef",KW_IFDEF);
+  CmpAddKw(h,"ifndef",KW_IFNDEF);
+  CmpAddKw(h,"ifaot",KW_IFAOT);
+  CmpAddKw(h,"ifjit",KW_IFJIT);
+  CmpAddKw(h,"endif",KW_ENDIF);
+  CmpAddKw(h,"exe",KW_EXE);
   CmpAddKw(h,"switch",KW_SWITCH);
   CmpAddKw(h,"case",KW_CASE);
   CmpAddKw(h,"default",KW_DFT);
@@ -117,6 +131,7 @@ U0 LoopBind(CCmpCtrl *cc) {
   CmpAddKw(h,"union",KW_UNION);
   CmpAddKw(h,"reg",KW_REG);
   CmpAddKw(h,"noreg",KW_NOREG);
+  CmpAddKw(h,"no_warn",KW_NO_WARN);
   CmpAddKw(h,"while",KW_WHILE);
   CmpAddKw(h,"do",KW_DO);
   CmpAddKw(h,"goto",KW_GOTO);
@@ -135,7 +150,7 @@ U0 LoopBind(CCmpCtrl *cc) {
 // offsets are assigned by the normal PrsClass/PrsVarLst frontend.
 Bool LoopDataType(CHashClass *t) {
   if(!t) return FALSE;
-  if(t->ptr_stars_cnt==1 && t->type&(HTT_CLASS|HTT_FUN)) return TRUE;
+  if(0<t->ptr_stars_cnt<=PTR_STARS_NUM && t->type&(HTT_CLASS|HTT_FUN|HTT_INTERNAL_TYPE)) return TRUE;
   return !t->ptr_stars_cnt && (RT_I8<=t->raw_type<=RT_U64 || t->raw_type==RT_F64);
 }
 I64 LoopRecordBytes(CHashClass *t) {
@@ -222,8 +237,12 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
 I64 LoopSignature(CCmpCtrl *cc,I64 field) {
   CMemberLst *m;
   if(field>=16) {
+    // 16..31: parameter type, 32..47: default present, 48..63: raw default.
+    I64 n=field&15;
     m=cc->htc.fun->member_lst_and_root;
-    for(field-=16;field && m;field--) m=m->next;
+    for(;n && m;n--) m=m->next;
+    if(m && field>=48) return m->dft_val;
+    if(m && field>=32) return m->flags&MLF_DFT_AVAILABLE;
     if(m) return m->member_class;
     return 0;
   }
@@ -237,6 +256,8 @@ I64 LoopSignature(CCmpCtrl *cc,I64 field) {
     return 0;
   }
   if(field==1) return cc->htc.fun->member_cnt;
+  if(field==6) return cc->htc.fun->return_class;
+  if(field==7) return cc->htc.fun->flags&(1<<Ff_DOT_DOT_DOT);
   if(field==5) return cc->htc.fun->return_class==cmp.internal_types[RT_U0-RT_I0];
   return cc->htc.fun->return_class==cmp.internal_types[RT_F64-RT_I0];
 }
@@ -337,8 +358,12 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
     // IC_DEREF and repeats the offset in ic_data solely as metadata.
     if(!CirArg1Cls(cc,node) || !CirArg1Cls(cc,node)->ptr_stars_cnt) {
       arg=cc->ir->node[node->arg1];
+      // For p->member->first, the first DEREF may be a word load,
+      // not a pointer type. The second dereference still goes through
+      // checked guest memory, never a native address.
       if(!arg->ic_dim && arg->length!=JVM_GLOBAL_LITERAL &&
-         arg->length!=CIR_ADDR_FIELD && arg->length!=CIR_ADDR_SCALE) {
+         arg->length!=CIR_ADDR_FIELD && arg->length!=CIR_ADDR_SCALE &&
+         !(arg->type==IC_DEREF && arg->ic_class==cmp.internal_types[RT_I64-RT_I0])) {
         // For a field at byte zero, PrsMembers omits the ADD entirely.
         if(arg->type!=IC_ADDR || !arg->arg1) return 0;
         arg=cc->ir->node[arg->arg1];
@@ -365,6 +390,7 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
   case 16: if(node->type==HC_C_BASE_PTR) return LoopRecordBytes(node->ic_class); return 0;
   case 17: return node->length==CIR_ADDR_FIELD;
   case 18: return LoopFrameScalarBytes(node);
+  case 22: return node->ic_flags&ICF_PUSH_CMP;
   case 19:
     if(node->type!=IC_DEREF || !node->ic_class ||
        !(node->ic_class->type&HTT_FUN) || node->ic_class->ptr_stars_cnt)

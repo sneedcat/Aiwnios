@@ -59,6 +59,69 @@ U0 PromptBindSymbol(CCmpCtrl *cc,U8 *name,I64 slot,I64 nargs,I64 floats)
     LexExcept(cc,"Missing registered HolyC function");
 }
 
+// Parse the same nested array / record shape as PrsVarInit2. dst belongs
+// to one checked global or static allocation. A missing dst denotes a
+// scalar default argument whose raw value is returned to the caller.
+I64 PromptInitValue(CCmpCtrl *cc,CHashClass *type,CArrayDim *dim,U8 *dst,I64 depth)
+{
+  CArrayDim *axis;
+  CMemberLst *field;
+  I64 n,bytes,value,width=type->size;
+  Bool braces;
+  if(depth>32 || width<=0) LexExcept(cc,"Invalid initializer shape");
+  if(dim && (axis=dim->next)) {
+    bytes=axis->total_cnt*width;
+    braces=cc->token=='{';
+    if(braces) Lex(cc);
+    n=0;
+    while(n<axis->cnt && cc->token!='}' && cc->token!=';') {
+      PromptInitValue(cc,type,axis,dst+n*bytes,depth+1);
+      n++;
+      if(cc->token!=',' || (!braces && n==axis->cnt)) break;
+      Lex(cc);
+    }
+    if(braces) {
+      if(cc->token!='}') LexExcept(cc,"Expected closing brace after array initializer");
+      Lex(cc);
+    }
+    // The innermost partial dimension repeats its final element.
+    // Omitted rows of a multidimensional initializer remain zero.
+    if(n && !axis->next) for(;n<axis->cnt;n++) MemCpy(dst+n*bytes,dst+(n-1)*bytes,bytes);
+    return 0;
+  }
+  if(!type->ptr_stars_cnt && type->raw_type==RT_PTR && type->type&HTT_CLASS) {
+    if(!dst || cc->token!='{') LexExcept(cc,"Expected a record initializer");
+    Lex(cc);
+    for(field=type->member_lst_and_root;field;field=field->next) {
+      if(field->offset<0 || field->size<0 || field->offset>width-field->size)
+        LexExcept(cc,"Invalid record initializer layout");
+      PromptInitValue(cc,field->member_class,&field->dim,dst+field->offset,depth+1);
+      if(cc->token==',') Lex(cc);
+    }
+    if(cc->token!='}') LexExcept(cc,"Expected closing brace after record initializer");
+    Lex(cc);
+    return 0;
+  }
+  COCPush(cc);
+  COCInit(cc);
+  if(!PrsExpression(cc,NULL,PEF_NO_COMMA)) LexExcept(cc,"Expected a scalar initializer");
+  RPNAddNew(cc,IC_RET,0,type,FALSE);
+  CirOrderRebuild(cc,cc->coc.coc_ir_head);
+  value=PromptInitBits(cc,type==cmp.internal_types[RT_F64-RT_I0]);
+  COCPop(cc);
+  CirOrderRebuild(cc,cc->coc.coc_ir_head);
+  if(dst) {
+    switch(width) {
+      case 1: *dst=value; break;
+      case 2: *dst(U16*)=value; break;
+      case 4: *dst(U32*)=value; break;
+      case 8: *dst(I64*)=value; break;
+      default: LexExcept(cc,"Invalid initializer width");
+    }
+  }
+  return value;
+}
+
 // JVM projection of PrsGlblVarLst/PrsFun for managed declarations. The
 // actual type, function header, and statement parsers consume the tokens.
 U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
@@ -86,11 +149,12 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
     is_float=!ptr && type==cmp.internal_types[RT_F64-RT_I0];
     is_void=type==cmp.internal_types[RT_U0-RT_I0];
     is_record=!ptr && raw==RT_PTR && type->type&HTT_CLASS;
-    if(!name || decl->fun_ptr || decl->symbol ||
-       (saved_mode&255)!=PRS0_NULL || fsp_flags ||
+    if(!name || decl->fun_ptr || (decl->symbol && cc->token!='(') ||
+       ((saved_mode&255)!=PRS0_NULL && ((saved_mode&255)!=PRS0_EXTERN || cc->token!='(')) || fsp_flags&~FSF_PUBLIC ||
        (!ptr && !is_record && !is_float && !is_void && !(RT_I8<=raw<=RT_U64)))
       LexExcept(cc,"Expected a scalar, pointer, record or fixed array declaration");
-    if(HashFind(name,cc->htc.glbl_hash_table,HTG_TYPE_MASK))
+    if(HashFind(name,cc->htc.glbl_hash_table,HTG_TYPE_MASK) &&
+       (cc->token!='(' || !HashFind(name,cc->htc.glbl_hash_table,HTT_FUN)))
       LexExcept(cc,"Prompt symbol already defined");
     if(cc->token=='(') {
       Free(decl);
@@ -99,55 +163,25 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
     }
     if(is_void) LexExcept(cc,"A global data object cannot have type U0");
     initialized=cc->token=='=';
-    if(initialized && is_record) LexExcept(cc,"Record value initializers are not bound");
     width=type->size;
     if(ptr) width=8;
     rank=0;
     for(axis=decl->dim.next;axis;axis=axis->next) rank++;
-    if(initialized && rank>1) LexExcept(cc,"Multidimensional array initializers are not bound");
     signature=CAlloc((rank+1)*sizeof(I64));
     signature[0]=type;
     i=1;
     for(axis=decl->dim.next;axis;axis=axis->next) signature[i++]=axis->cnt;
-    Free(decl);
     slot=PromptAllocateGlobal(name,width,rank,signature,is_float);
     PromptBindSymbol(cc,name,slot,-1-rank,signature);
     Free(signature);
-    if(initialized && extent) {
-      if(Lex(cc)!='{') LexExcept(cc,"Expected a brace initializer for the fixed array");
-      Lex(cc);
-      i=0;
-      while(cc->token!='}') {
-        if(i>=extent) LexExcept(cc,"Too many fixed array initializer elements");
-        COCPush(cc);
-        COCInit(cc);
-        if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
-          LexExcept(cc,"Expected a scalar array initializer element");
-        RPNAddNew(cc,IC_RET,0,type,FALSE);
-        PromptInstallGlobal(cc,2+i++);
-        COCPop(cc);
-        CirOrderRebuild(cc,cc->coc.coc_ir_head);
-        if(cc->token==',') Lex(cc);
-        else if(cc->token!='}') LexExcept(cc,"Missing ',' or '}' after fixed array initializer");
-      }
-      Lex(cc);
-      initialized=FALSE;
-    }
     if(initialized) {
-      COCPush(cc);
-      COCInit(cc);
       Lex(cc);
-      if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
-        LexExcept(cc,"Expected a scalar initializer");
-      RPNAddNew(cc,IC_RET,0,type,FALSE);
+      PromptInitValue(cc,type,&decl->dim,slot,0);
     }
+    Free(decl);
     if(cc->token!=';' && cc->token!=',')
       LexExcept(cc,"Missing ';' or ',' after the prompt global");
-    PromptInstallGlobal(cc,initialized);
-    if(initialized) {
-      COCPop(cc);
-      CirOrderRebuild(cc,cc->coc.coc_ir_head);
-    }
+    PromptInstallGlobal(cc);
     if(cc->token==';') {
       PrsStmtNext(cc,CMPF_PMT_BOUNDARY);
       return;
@@ -155,19 +189,26 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
     Lex(cc);
   }
   slot=PromptFunctionSlot(name);
-  fn=PrsFunJoin(cc,type,name,0);
-  if(fn->arg_cnt>16 || cc->token!='{')
+  fn=PrsFunJoin(cc,type,name,fsp_flags);
+  if(fn->arg_cnt>16 || ((saved_mode&255)==PRS0_EXTERN && cc->token!=';') ||
+     ((saved_mode&255)!=PRS0_EXTERN && cc->token!='{'))
     LexExcept(cc,"Expected a function body with at most sixteen scalar parameters");
   arg=fn->member_lst_and_root;
   for(i=0;i<fn->arg_cnt;i++,arg=arg->next)
     if((!(RT_I8<=arg->member_class->raw_type<=RT_U64) &&
         arg->member_class!=cmp.internal_types[RT_F64-RT_I0] &&
         !arg->member_class->ptr_stars_cnt) || arg->fun_ptr ||
-       !arg->cir_local_id || arg->flags&(MLF_DFT_AVAILABLE|MLF_DOT_DOT_DOT|MLF_LASTCLASS))
+       !arg->cir_local_id || arg->flags&(MLF_DOT_DOT_DOT|MLF_LASTCLASS))
       LexExcept(cc,"Only integral, float, or typed pointer parameters at the prompt");
   fn->exe_addr=slot;
   LBtr(&fn->flags,Cf_EXTERN);
   cc->htc.local_var_lst=cc->htc.fun=fn;
+  if((saved_mode&255)==PRS0_EXTERN) {
+    PromptInstallFunction(cc,fn->str,FALSE,TRUE);
+    cc->htc.local_var_lst=cc->htc.fun=NULL;
+    PrsStmtNext(cc,CMPF_PMT_BOUNDARY);
+    return;
+  }
   cc->fun_lex_file=cc->lex_include_stk;
   COCPush(cc);
   COCInit(cc);
@@ -176,15 +217,16 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
   cc->fun_last_exp=0;
   PrsStmt(cc,0,NULL,CMPF_PMT_BOUNDARY);
   if(!(cc->flags&CCF_HAS_RETURN)) {
-    if(!is_void) LexExcept(cc,"Expected explicit return");
+    // Native PrsFun warns on a non-void fallthrough, but the final
+    // expression still returns a value; a bare fallthrough returns zero.
     if(cc->ir->node[cc->coc.coc_ir_head->next]->type!=IC_RET) {
       // Preserve the original PrsFun U0 fallthrough contract: the word
       // return convention transports the last expression, or zero.
-      if(cc->fun_last_exp) {
+      if(cc->fun_last_exp && cc->fun_last_exp==cc->coc.coc_ir_head->next) {
         type=AssignRawTypeToNode(cc,cc->ir->node[cc->fun_last_exp]);
         // Preserve the F64 expression until the JVM publication boundary.
         // Native U0 returns its raw bits, not an integer conversion.
-        float_tail=type==cmp.internal_types[RT_F64-RT_I0];
+        float_tail=is_void && type==cmp.internal_types[RT_F64-RT_I0];
         RPNAddNew(cc,IC_RET,0,type,FALSE);
       } else {
         RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0],FALSE);
@@ -192,7 +234,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
       }
     }
   }
-  PromptInstallFunction(cc,fn->str,float_tail);
+  PromptInstallFunction(cc,fn->str,float_tail,FALSE);
   COCPop(cc);
   CirOrderRebuild(cc,cc->coc.coc_ir_head);
   cc->htc.local_var_lst=cc->htc.fun=cc->fun_lex_file=NULL;

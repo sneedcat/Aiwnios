@@ -44,13 +44,14 @@ I64 PromptTypeInfo(I64 address,I64 field)
   return 0;
 }
 
-CHashClass *PromptRecordNew(CCmpCtrl *cc,U8 *name,I64 size)
+CHashClass *PromptRecordNew(CCmpCtrl *cc,U8 *name,I64 size,CHashClass *parent)
 {
   CHashClass *base=HashFind(name,cc->htc.hash_table_lst,HTT_CLASS);
   if(base) return NULL;
   base=PrsClassNew;
   base->str=StrNew(name);
   base->size=size;
+  base->base_class=parent;
   HashAdd(base,cc->htc.glbl_hash_table);
   return base;
 }

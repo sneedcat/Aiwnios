@@ -305,7 +305,7 @@ public final class LoopHost {
         if(imports.size()!=bindings.size()) throw new IllegalArgumentException("Undeclared HolyC import binding");
         if(exports.isEmpty()) throw new IllegalArgumentException("No function definitions in HolyC module");
         String name="LiveHolyC"+NEXT_CLASS.getAndIncrement();
-        var generated=emit(name,functions,importSlots,bindings);
+        var generated=emit(name,functions,importSlots,bindings,false);
         return new CompiledModule(generated.type(),generated.bytes(),exports);
     }
 
@@ -313,7 +313,7 @@ public final class LoopHost {
 
     /** Bind Aiwnios's exception services using the generic AIR method slots. */
     static Generated emit(String name,List<AirWordClass.Function> input,
-                          List<Integer> imported,List<MethodHandle> handles) throws Throwable {
+                          List<Integer> imported,List<MethodHandle> handles,boolean hidden) throws Throwable {
         ClassDesc memory=LiveDataMemory.class.describeConstable().orElseThrow();
         var functions=new ArrayList<>(input);
         var importSlots=new ArrayList<>(imported);
@@ -345,7 +345,7 @@ public final class LoopHost {
         }
         byte[] bytes;
         Class<?> compiled;
-        if(bindings.isEmpty()) {
+        if(bindings.isEmpty() && !hidden) {
             bytes=AirWordClass.emitModule(name,functions,memory);
             compiled=new ClassLoader() {
                 Class<?> loadBytes() {return defineClass(null,bytes,0,bytes.length);}

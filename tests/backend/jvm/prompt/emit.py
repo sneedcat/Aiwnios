@@ -61,9 +61,9 @@ extern U0 PromptRelease(U8 *code);
 extern I64 PromptInvokeFloat(U8 *code);
 extern Bool PromptTry(CCmpCtrl *cc);
 extern I64 PromptFunctionSlot(U8 *name);
-extern U0 PromptInstallFunction(CCmpCtrl *cc,U8 *name,Bool float_tail);
+extern U0 PromptInstallFunction(CCmpCtrl *cc,U8 *name,Bool float_tail,Bool forward);
 extern I64 PromptAllocateGlobal(U8 *name,I64 width,I64 extent,I64 raw,Bool f64);
-extern U0 PromptInstallGlobal(CCmpCtrl *cc,Bool initialized);
+extern U0 PromptInstallGlobal(CCmpCtrl *cc);
 extern U0 AOTSwitchSection(CCmpCtrl *cc,I64 section);
 extern U0 AOTStoreCodeBuf(CCmpCtrl *cc,U8 *src,I64 bytes);
 """
@@ -71,7 +71,7 @@ extern U0 AOTStoreCodeBuf(CCmpCtrl *cc,U8 *src,I64 bytes);
                        (HERE/'PromptDefinitions.HC').read_bytes()])
 
 
-METHODS=('LexStmt2Bin','ExeCmdLine','CmdLinePmt','PromptStart','PromptStop','PromptAnswer',
+METHODS=('LexStmt2Bin','ExeCmdLine','CmdLinePmt','PromptActive','PromptInitValue','PromptAnswer',
          'UserTaskCont','PromptTryBody','PromptCatch','PromptConfigure','PromptCompilerExcept',
          'PromptCatchExcept','PromptTestQueue','PromptRestoreTitle',
          'PrsGlblVarLst','PromptBindSymbol')
@@ -82,10 +82,12 @@ IMPORTS={
     'PromptInvokeFloat':f'{HOST}.invokeFloatStatement:(J)J',
     'PromptTry':f'{HOST}.tryIteration:(J)J',
     'PromptFunctionSlot':f'{HOST}.functionSlot:(J)J',
-    'PromptInstallFunction':f'{HOST}.installFunction:(JJJ)V',
+    'PromptInstallFunction':f'{HOST}.installFunction:(JJJJ)V',
     'PromptAllocateGlobal':f'{HOST}.allocateGlobal:(JJJJJ)J',
     'PromptArrayExtent':f'{HOST}.arrayExtent:(J)J',
-    'PromptInstallGlobal':f'{HOST}.installGlobal:(JJ)V',
+    'PromptInstallGlobal':f'{HOST}.installGlobal:(J)V',
+    'PromptInitBits':f'{HOST}.initBits:(JJ)J',
+    'PromptStatic':f'{HOST}.allocateStatic:(JJ)J',
     'CmpCtrlNew':f'{HOST}.newContext:(JJJ)J',
     'CmpCtrlDel':f'{HOST}.deleteContext:(J)V',
     'DocUnlock':f'{HOST}.rejectDocUnlock:(J)J',

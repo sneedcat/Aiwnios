@@ -141,7 +141,7 @@ I64 SpriteAbi(I64 field) {
     queue = body("SpriteEd.HC", b"CSprite *Sprite2SpriteQue(", b"U0 SpriteEdUpdate(")
     queue = queue.replace(b"sprite_elem_base_sizes[SPT_END]", b"sizeof(CSpriteBase)")
     # Sprite2SpriteQue only builds temporary nodes for SpriteTransform. Its
-    # reverse conversion and SpriteInterpolate return shared guest data.
+    # reverse conversion and SpriteInterpolate allocate serialized results.
     nodes, result = queue.split(b"U8 *SpriteQue2Sprite(", 1)
     if nodes.count(b"CAlloc(") != 1 or nodes.count(b"MAlloc(") != 1:
         raise ValueError("Sprite queue allocation sites changed")
@@ -176,11 +176,17 @@ I64 SpriteAbi(I64 field) {
             raise ValueError("Sprite queue cleanup sites changed")
         edits = edits.replace(old, b"JvmQueue" + old)
     edits = b"extern U0 JvmQueueFree(U8 *node);\n" + edits
+    # Only result storage can be local to a caller with a non-escape proof.
+    for site, count in ((b"res=dst=MAlloc(size);", 1), (b"res=MAlloc(i);", 2)):
+        if edits.count(site) != count:
+            raise ValueError("Sprite result allocation sites changed")
+        edits = edits.replace(site, site.replace(b"MAlloc(", b"JvmResult("))
+    edits = b"extern U8 *JvmResult(I64 bytes);\n" + edits
     emit("HcrtSpriteEdit", edits,
          "SpriteSize,Sprite2SpriteQue,SpriteQue2Sprite,SpriteTransformQue,SpriteQueSelAll,QueDel,SpriteTransform,SpriteInterpolate,QueInit,QueIns,QueRem,LBEqu", {
             "MemCpy": f"{BRIDGE}.copy:(JJJ)J",
             "JvmQueueNode": f"{BRIDGE}.queueNode:(J)J",
-            "MAlloc": "aiwnios/runtime/DataHeap.malloc:(JJ)J",
+            "JvmResult": f"{BRIDGE}.result:(J)J",
             "JvmQueueFree": f"{BRIDGE}.freeQueueNode:(J)V",
             "Mat4x4MulXYZ": "HcrtMatrixProduct.Mat4x4MulXYZ:(JJJJ)V@e",
             "Mat4x4NormSqr65536": "HcrtMatrixProduct.Mat4x4NormSqr65536:(J)J",

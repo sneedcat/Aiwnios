@@ -92,3 +92,19 @@ U0 JvmKernelCallbackArg(CHashFun *prototype,CHashClass *type,I64 stars)
   prototype->member_cnt++;
   prototype->arg_cnt++;
 }
+
+// Called only with a fresh zeroed entry and a checked, NUL-terminated
+// guest full_name. Keep CDirEntry layout and attribute values guest-owned.
+U0 JvmDirEntry(CDirEntry *de,CDirEntry *next,U8 *full_name,I64 skip,
+               I64 bytes,I64 stamp,Bool dir,Bool compressed)
+{
+  U8 *name=full_name+skip;
+  I64 i;
+  de->next=next;
+  de->full_name=full_name;
+  de->size=bytes;
+  de->datetime=Unix2CDate(stamp);
+  if (dir) de->attr|=RS_ATTR_DIR;
+  if (compressed) de->attr|=RS_ATTR_COMPRESSED;
+  for (i=0;i<CDIR_FILENAME_LEN-1 && name[i];i++) de->name[i]=name[i];
+}

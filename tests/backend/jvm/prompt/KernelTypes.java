@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import aiwnios.runtime.LiveDataMemory.Checked.Shape;
 
 /** Project the compiler's own offline class records into fresh guest hash tables.
  * All references are names or raw scalar IDs, never native addresses. */
@@ -37,6 +38,68 @@ final class KernelTypes {
         var type=Image.GRAPH.types().get(name);
         if(type==null || type.size()<=0) throw new IllegalStateException("Unknown HCRT layout: "+name);
         return type.size();
+    }
+
+    /** Rebuild the graph from native layout metadata. A field in a union,
+     * a callback, or an opaque target is never a pointer capability. Install
+     * type identities first so recursive records refer to one another. */
+    private static final class Layouts {
+        static final Map<String,Shape> records=build();
+        private static Map<String,Shape> build() {
+            var out=new LinkedHashMap<String,Shape>();
+            for(var t:Image.GRAPH.types().values()) {
+                if(t.size()<1 || t.size()>65536 || t.fields().isEmpty()) continue;
+                if(t.fields().stream().allMatch(f->f.offset()>=0 && f.offset()<=t.size() &&
+                    f.bytes()<=t.size()-f.offset() && (f.flags()&30)==0 &&
+                    (f.bytes()>0 || f.bytes()==0 && (f.raw()==-1 || f.raw()==-2)) &&
+                    (f.stars()==0 || f.stars()<=2 && f.bytes()==8)))
+                    out.put(t.name(),new Shape(t.size()));
+            }
+            for(var t:Image.GRAPH.types().values()) {
+                var layout=out.get(t.name());
+                if(layout==null) continue;
+                for(var f:t.fields()) {
+                    if(f.stars()==0 || f.dims().size()!=1 || f.dims().get(0).total()!=1 ||
+                       t.fields().stream().anyMatch(g->g!=f && g.bytes()>0 &&
+                            g.offset()<f.offset()+8 && f.offset()<g.offset()+g.bytes())) continue;
+                    Shape to=switch((int)f.raw()) {
+                        case 1,2 -> new Shape(1);
+                        case 3,4 -> new Shape(2);
+                        case 5,6 -> new Shape(4);
+                        case 7,8,10 -> new Shape(8);
+                        case 9 -> out.get(f.type());
+                        default -> null;
+                    };
+                    if(to!=null) layout.fields.put(f.offset(),f.stars()==2?Shape.slots(to):to);
+                }
+            }
+            return Map.copyOf(out);
+        }
+    }
+    static Shape checkedLayout(String name) {
+        var shape=Layouts.records.get(name);
+        if(shape==null) throw new IllegalStateException("Unsupported checked HCRT layout: "+name);
+        return shape;
+    }
+    static boolean hasDataLinks(String name) {
+        return Image.GRAPH.types().get(name).fields().stream().anyMatch(f->f.stars()!=0);
+    }
+
+    static long memberOffset(String record,String name) {
+        var type=Image.GRAPH.types().get(record);
+        if(type!=null) for(var f:type.fields())
+            if(f.name().equals(name) && f.offset()>=0 && f.bytes()>0 && f.offset()<=type.size()-f.bytes())
+                return f.offset();
+        throw new IllegalStateException("Missing HCRT member: "+record+"."+name);
+    }
+
+    static long taskFlagsOffset(String name) {
+        var task=Image.GRAPH.types().get("CTask");
+        for(var field:task.fields())
+            if(field.name().equals(name) && field.type().equals("U32") && field.stars()==0 &&
+               field.bytes()==4 && field.offset()>=0 && field.offset()<=task.size()-4)
+                return field.offset();
+        throw new IllegalStateException("Missing CTask flag word: "+name);
     }
 
     static void verifyQueueLayout() {

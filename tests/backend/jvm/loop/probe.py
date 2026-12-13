@@ -110,6 +110,7 @@ def build(work,binary,boot,jdk,prompt=False):
         lexer_bindings['MemberLstNew']=f'{HOST}.MemberLstNew:(J)J'
         lexer_bindings['JvmReadInclude']=f'{extension.HOST}.readInclude:(JJJ)V'
         lexer_bindings['JvmLexSourceLink']=f'{extension.HOST}.sourceLink:(JJ)J'
+        lexer_bindings['JvmLexSourceDir']=f'{extension.HOST}.sourceDirectory:(J)J'
         lexer_bindings['JvmLexAttachment']=f'{extension.HOST}.attachmentToken:(JJJJ)J'
         lexer_bindings['JvmLexForget']=f'{extension.HOST}.forgetAttachments:(J)V'
     lexer.build(work,binary,boot,jdk,bindings=lexer_bindings)
@@ -173,7 +174,40 @@ def build(work,binary,boot,jdk,prompt=False):
         b'OptClassFwd(tmpm->member_class)->raw_type==RT_F64)')
     a=var.index(b'machine_code=LexExpression2Bin(cc,&type);')
     b=var.index(b'cc->flags|=old_flags2&CCF_HAS_MISC_DATA;',a)
-    var=var[:a]+b'LexExcept(cc,"Source default arguments not bound in the scalar JVM profile");\n'+var[b:]
+    if extension:
+        # Inline the original statement parser in the bounded guest module.
+        nw=chunk(stmt,b'U0 PrsNoWarn(',b'U0 PrsPutStr(').split(b'{',1)[1].rsplit(b'}',1)[0]
+        ss=replace_one(ss,b'PrsNoWarn(cc);',nw.replace(b'tmpm',b'no_warn_member'))
+        # Managed defaults and statics use the ordinary expression parser,
+        # but their storage must survive the end of the compiler context.
+        var=var[:a]+b'tmpm->dft_val=PromptInitValue(cc,tmpc2,NULL,NULL,0);\n'+var[b:]
+        var=replace_one(var,b"tmpc->member_cnt<=CIR_VALUE_ARG_LIMIT && cc->token!='=' &&",
+                        b"tmpc->member_cnt<=CIR_VALUE_ARG_LIMIT &&")
+        # Keep the original implicit argc/argv members. They are counted
+        # only in the lowered body, never as user-supplied fixed arguments.
+        variadic=chunk(prs_var,b'U0 PrsDotDotDot(',b'U0 PrsVarLst(').split(b'{',1)[1].rsplit(b'}',1)[0]
+        variadic=variadic.replace(b'CMemberLst *tmpm;',b'').replace(b'tmpf',b'tmpc')
+        for n,label in enumerate((b'argc',b'argv')):
+            marker=b'tmpm->str=StrNew("'+label+b'");'
+            variadic=replace_one(variadic,marker,marker+b'\n  tmpm->cir_local_id=CIR_VALUE_ARG_BIAS+tmpc->member_cnt+'+str(n).encode()+b';')
+        var=replace_one(var,b'PrsDotDotDot(cc,tmpc,_reg);',variadic)
+        start=var.index(b'case PRS1B_STATIC_LOCAL_VAR:')
+        stop=var.index(b'case PRS1B_LOCAL_VAR:',start)
+        var=var[:start]+b"""case PRS1B_STATIC_LOCAL_VAR:
+          if(mode&PRSF_UNION) LexExcept(cc,"Static unions are not supported");
+          tmpm->static_data=PromptStatic(cc,i);
+          LexPopNoRestore(cc);
+          if(cc->token=='=') {
+            Lex(cc);
+            PromptInitValue(cc,tmpc2,&tmpm->dim,tmpm->static_data,0);
+          }
+          break;
+        """+var[stop:]
+        var=(b'extern I64 PromptInitBits(CCmpCtrl *cc,Bool floating);\n'
+             b'extern U8 *PromptStatic(CCmpCtrl *cc,I64 bytes);\n'
+             b'extern I64 PromptInitValue(CCmpCtrl *cc,CHashClass *type,CArrayDim *dim,U8 *dst,I64 depth);\n'+var)
+    else:
+        var=var[:a]+b'LexExcept(cc,"Source default arguments not bound in the scalar JVM profile");\n'+var[b:]
     join=chunk(stmt,b'CHashFun *PrsFunJoin(',b'U0 PrsFun(')
     if join.count(b'&UndefinedExtern')!=2:
         raise ValueError('function join linkage sites changed')
@@ -204,6 +238,10 @@ def build(work,binary,boot,jdk,prompt=False):
         b'              tmpc=PrsType(cc,&cast->klass,&cast->mode,NULL,NULL,&cast->fun_ptr,NULL,&cast->dim,0);\n'
         b'              ic_fun=cast->fun_ptr; tmpad.next=cast->dim.next; Free(cast);')
     if extension:
+        # Managed calls carry the same explicit empty pack for F; and F().
+        a=parser.index(b'#ifdef TARGET_RISCV',parser.index(b'implicit_call:'))
+        b=parser.index(b'#endif',a)
+        parser=parser[:a]+parser[a+len(b'#ifdef TARGET_RISCV'):parser.index(b'#else',a)]+parser[b+len(b'#endif'):]
         # Keep the original token concatenation; put its length output in
         # managed storage rather than lend a private caller frame address.
         parser=replace_one(parser,b'misc->str=LexExtStr(cc,&str_len);\n\t  misc->st_len=str_len;',
@@ -222,6 +260,15 @@ def build(work,binary,boot,jdk,prompt=False):
     rpn_add=replace_one(rpn_add,b'cast_done:;',
                          b'// Managed AIR applies the original typed cast as a separate node.')
     if extension:
+        # A JVM static is a stable managed guest address like a global, not
+        # an executable native relocation. Keep the local symbol's type and dim.
+        start=parser.index(b'// A static local is')
+        end=parser.index(b'} else if(0<=cc->local_var_entry->reg<REG_NONE)',start)
+        parser=parser[:start]+b"""rpn=RPNAddNew(cc,IC_IMM_I64,cc->local_var_entry->static_data,
+                                    cmp.internal_types[RT_I64-RT_I0]);
+                rpn->length=JVM_GLOBAL_LITERAL;
+                rpn=RPNAddNew(cc,IC_DEREF,0,cc->local_var_entry->member_class);
+            """+parser[end:]
         # Keep the real global lvalue lowering, marking only the resolved
         # address from a guest symbol bound to the session's checked heap.
         parser=replace_one(parser,b"""cc->hash_entry(CHashGlblVar*)->data_addr,
@@ -362,7 +409,7 @@ def build(work,binary,boot,jdk,prompt=False):
         spec.loader.exec_module(types)
         types.export(work,binary,boot)
         types.compile_guest(work,binary,boot,ROOT)
-        run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,p/'PromptHost.java',p/'PromptOracle.java',p/'KernelTypes.java',p/'KernelExports.java',
+        run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,p/'PromptHost.java',p/'PromptOracle.java',p/'KernelTypes.java',p/'KernelExports.java',p/'DesktopLinks.java',
             *(runtime/(n+'.java') for n in ('GuestEnvironment','GuestHostIO','GuestDisplay','GuestWindow','GuestTerminal')))
 
 

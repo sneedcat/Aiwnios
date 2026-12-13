@@ -1,28 +1,214 @@
 package aiwnios.runtime;
 
-import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.TreeMap;
 
 /** Checked bindings for memory operations issued by live-compiled code.
  * Only payloads in the calling guest's current heap context are eligible. */
 public final class LiveDataMemory {
     private LiveDataMemory() {}
-    private static MemorySegment range(long addr,long width) {
-        var tail=DataHeap.currentOwner().allocationTail(addr);
+    private static DataHeap.View range(long addr,long width) {
+        var tail=DataHeap.currentOwner().viewTail(addr);
         if(width<0 || tail==null || tail.byteSize()<width)
             throw new IndexOutOfBoundsException("Live HolyC access is outside a guest allocation");
         return tail;
     }
-    private static MemorySegment writable(long addr) {
-        var span=DataHeap.currentOwner().scalarStorage(addr);
-        if(span==null)
-            throw new IndexOutOfBoundsException("Live HolyC store is outside writable guest storage");
-        return span;
+    /** Memory ABI of --checked-memory AIR modules. Only the adapter may open
+     * an invocation. A checked class outside this scope cannot dereference a
+     * word. Each access uses a retained allocation identity, not a new lookup
+     * by numeric address; Free + reuse of the same slot invalidates the view.
+     * Pure direct calls in the closure inherit the same bounds. */
+    public static final class Checked {
+        private Checked() {}
+        /** Record edges come from validated kernel-types.tsv, not from
+         * guest-provided values. Recursive shapes are wired before publish. */
+        static final class Shape {
+            final long width;
+            final HashMap<Long,Shape> fields=new HashMap<>();
+            final boolean slots;
+            Shape(long width) {this(width,false);}
+            Shape(long width,boolean slots) {this.width=width;this.slots=slots;}
+            static Shape slots(Shape target) {
+                var s=new Shape(8,true);
+                s.fields.put(0L,target);
+                return s;
+            }
+        }
+        private record Span(long address,DataHeap.View bytes,Shape shape) {
+            Span(long address,DataHeap.View bytes) {this(address,bytes,null);}
+            boolean covers(long p,int width) {
+                long offset=p-address;
+                return offset>=0 && offset<=bytes.byteSize()-width;
+            }
+        }
+        /** Only populated for graph: contracts. A link needs an aligned
+         * *field offset* (the record itself can be packed), the exact I64
+         * load, no preceding guest write to the slot, and a live same-heap
+         * target. Keep the first view for the call, never renew on reuse. */
+        private static final class Graph {
+            final TreeMap<Long,Span> links=new TreeMap<>(Long::compareUnsigned);
+            final HashSet<Long> changed=new HashSet<>();
+            int budget=1<<20;
+            void write(long p,int width) {
+                // A conservative word-granular barrier also catches partial
+                // writes and packed pointer slots crossing a word boundary.
+                changed.add(p>>>3);
+                changed.add((p+width-1)>>>3);
+                if(changed.size()>65536) throw new IllegalStateException("Guest graph write limit");
+            }
+            void follow(DataHeap owner,Span s,long p,long value) {
+                if(value==0 || s.shape==null) return;
+                var shape=s.shape;
+                var target=shape.fields.get(shape.slots?(p-s.address)%8:p-s.address);
+                if(target==null) return;
+                if(--budget<0) throw new IllegalStateException("Guest graph traversal limit");
+                if(changed.contains(p>>>3) || changed.contains((p+7)>>>3) ||
+                   links.containsKey(value)) return;
+                var view=owner.follow(s.bytes,value,target.width);
+                // Reading an unused null/sentinel pointer is legal. The
+                // generated body's actual dereference must find a grant.
+                if(view!=null) {
+                    if(links.size()>=65536) throw new IllegalStateException("Guest graph size limit");
+                    links.put(value,new Span(value,view,target));
+                }
+            }
+            Span find(long p,int width) {
+                var entry=links.floorEntry(p);
+                return entry!=null && entry.getValue().covers(p,width)?entry.getValue():null;
+            }
+        }
+        private record Frame(long raw,Span data,Frame next) {}
+        private static final ThreadLocal<Scope> active = new ThreadLocal<>();
+        static final class Scope implements AutoCloseable {
+            final DataHeap owner=DataHeap.currentOwner();
+            final Scope previous=active.get();
+            final Span[] allowed;
+            final Graph graph;
+            Frame top;
+            Scope(long[] widths,Object[] args) {this(widths,args,null);}
+            Scope(long[] widths,Object[] args,Shape[] types) {
+                graph=types==null?null:new Graph();
+                allowed=new Span[widths.length];
+                for(int i=0;i<widths.length;i++) if(widths[i]!=0) {
+                    long address=(long)args[i];
+                    // A null optional pointer grants no rights (even if other
+                    // parameters are valid). Dereferencing it still fails.
+                    if(address==0) continue;
+                    var bytes=range(address,widths[i]);
+                    Shape type=types==null?null:types[i];
+                    if(type!=null && type.width!=widths[i])
+                        throw new IllegalStateException("Guest graph root ABI mismatch");
+                    allowed[i]=new Span(address,bytes,type);
+                    if(graph!=null) graph.links.putIfAbsent(address,allowed[i]);
+                }
+                active.set(this);
+            }
+            @Override public void close() {
+                if(scope()!=this) throw new IllegalStateException("Out-of-order checked memory scope");
+                try {
+                    while(top!=null) freeFrame(top.raw);
+                } finally {
+                    if(previous==null) active.remove();
+                    else active.set(previous);
+                }
+            }
+        }
+        private static Scope scope() {
+            Scope scope=active.get();
+            if(scope==null || scope.owner!=DataHeap.currentOwner())
+                throw new IllegalStateException("Checked memory requires an active guest call");
+            return scope;
+        }
+        private static Span borrow(long p,int width) {
+            var scope=scope();
+            for(var f=scope.top;f!=null;f=f.next) if(f.data.covers(p,width)) return f.data;
+            if(scope.graph!=null) {
+                var linked=scope.graph.find(p,width);
+                if(linked!=null) return linked;
+            }
+            for(var span:scope.allowed) if(span!=null && span.covers(p,width)) return span;
+            throw new IndexOutOfBoundsException("Access outside checked HCRT operands");
+        }
+
+        public static long allocateFrame(long size,long padding) {
+            if(size<1 || size>65536 || padding<0 || padding>15)
+                throw new IllegalArgumentException("Invalid checked frame");
+            var scope=scope();
+            long raw=DataHeap.enterFrame((int)(size+15+padding));
+            if(raw==0) throw new OutOfMemoryError("HolyC checked frame");
+            try {
+                long low=((raw+15)&~15L)+padding;
+                var frame=new Span(low,range(low,size).asSlice(0,size));
+                scope.top=new Frame(raw,frame,scope.top);
+                return raw;
+            } catch(Throwable failure) {
+                DataHeap.leaveFrame(raw);
+                throw failure;
+            }
+        }
+        public static void freeFrame(long raw) {
+            var scope=scope();
+            if(scope.top==null || scope.top.raw!=raw)
+                throw new IllegalStateException("Unbalanced checked frame");
+            scope.top=scope.top.next;
+            DataHeap.leaveFrame(raw);
+        }
+
+        public static long loadI8(long p) {
+            var s=borrow(p,1); return s.bytes.get(ValueLayout.JAVA_BYTE,p-s.address);
+        }
+        public static long loadI16(long p) {
+            var s=borrow(p,2); return s.bytes.get(ValueLayout.JAVA_SHORT_UNALIGNED,p-s.address);
+        }
+        public static long loadI32(long p) {
+            var s=borrow(p,4); return s.bytes.get(ValueLayout.JAVA_INT_UNALIGNED,p-s.address);
+        }
+        public static long load64(long p) {
+            var s=borrow(p,8);
+            if(s.shape==null) return s.bytes.get(ValueLayout.JAVA_LONG_UNALIGNED,p-s.address);
+            var active=scope();
+            synchronized(active.owner) {
+                long value=s.bytes.get(ValueLayout.JAVA_LONG_UNALIGNED,p-s.address);
+                active.graph.follow(active.owner,s,p,value);
+                return value;
+            }
+        }
+        public static long loadU8(long p) {return loadI8(p)&255L;}
+        public static long loadU16(long p) {return loadI16(p)&65535L;}
+        public static long loadU32(long p) {return loadI32(p)&0xffffffffL;}
+        public static float loadF32(long p) {return Float.intBitsToFloat((int)loadI32(p));}
+        public static double loadF64(long p) {
+            var s=borrow(p,8);
+            return Double.longBitsToDouble(s.bytes.get(ValueLayout.JAVA_LONG_UNALIGNED,p-s.address));
+        }
+        private static Span writable(long p,int width) {
+            var s=borrow(p,width);
+            var graph=scope().graph;
+            if(graph!=null) graph.write(p,width);
+            return s;
+        }
+        public static void store8(long p,long n) {
+            var s=writable(p,1); s.bytes.set(ValueLayout.JAVA_BYTE,p-s.address,(byte)n);
+        }
+        public static void store16(long p,long n) {
+            var s=writable(p,2); s.bytes.set(ValueLayout.JAVA_SHORT_UNALIGNED,p-s.address,(short)n);
+        }
+        public static void store32(long p,long n) {
+            var s=writable(p,4); s.bytes.set(ValueLayout.JAVA_INT_UNALIGNED,p-s.address,(int)n);
+        }
+        public static void store64(long p,long n) {
+            var s=writable(p,8); s.bytes.set(ValueLayout.JAVA_LONG_UNALIGNED,p-s.address,n);
+        }
+        public static void storeF32(long p,float n) {store32(p,Float.floatToRawIntBits(n));}
+        public static void storeF64(long p,double n) {store64(p,Double.doubleToRawLongBits(n));}
     }
+
     // STK_MemCpy is memmove. Resolve *both* complete spans before mutating
     // either; MemorySegment.copy preserves the original overlapping bytes.
     public static long MemCpy(long dst,long src,long count) {
-        if(count!=0) MemorySegment.copy(range(src,count),0,range(dst,count),0,count);
+        if(count!=0) DataHeap.View.copy(range(src,count),0,range(dst,count),0,count);
         return dst;
     }
     public static long MemCmp(long a,long b,long count) {
@@ -98,7 +284,7 @@ public final class LiveDataMemory {
     // links to a native-memory method. Resolve every affected node before
     // the first write, then operate on those same checked segments.
     private static final ValueLayout.OfLong LINK=ValueLayout.JAVA_LONG_UNALIGNED;
-    private static MemorySegment queue(long address) {
+    private static DataHeap.View queue(long address) {
         return range(address,2*Long.BYTES).asSlice(0,2*Long.BYTES);
     }
     public static void QueInit(long head) {
@@ -158,34 +344,12 @@ public final class LiveDataMemory {
         return Double.longBitsToDouble(load(addr,8));
     }
     public static void storeF64(long addr,double value) {
-        var block=writable(addr);
-        block.set(ValueLayout.JAVA_DOUBLE_UNALIGNED,addr-block.address(),value);
+        store(addr,Double.doubleToRawLongBits(value),8);
     }
     public static long load(long addr,int mode) {
-        var owner=DataHeap.currentOwner();
-        var block=owner.scalarStorage(addr);
-        if(block==null) return owner.readStatic(addr,mode);
-        long offset=addr-block.address();
-        return switch(mode) {
-        case 1 -> Byte.toUnsignedLong(block.get(ValueLayout.JAVA_BYTE,offset));
-        case 2 -> Short.toUnsignedLong(block.get(ValueLayout.JAVA_SHORT_UNALIGNED,offset));
-        case 4 -> Integer.toUnsignedLong(block.get(ValueLayout.JAVA_INT_UNALIGNED,offset));
-        case 8 -> block.get(ValueLayout.JAVA_LONG_UNALIGNED,offset);
-        case 0x11 -> block.get(ValueLayout.JAVA_BYTE,offset);
-        case 0x12 -> block.get(ValueLayout.JAVA_SHORT_UNALIGNED,offset);
-        case 0x14 -> block.get(ValueLayout.JAVA_INT_UNALIGNED,offset);
-        default -> throw new IllegalArgumentException("Unsupported HolyC load width");
-        };
+        return DataHeap.currentOwner().load(addr,mode);
     }
     public static void store(long addr,long bits,int width) {
-        var block=writable(addr);
-        long offset=addr-block.address();
-        switch(width) {
-        case 1 -> block.set(ValueLayout.JAVA_BYTE,offset,(byte)bits);
-        case 2 -> block.set(ValueLayout.JAVA_SHORT_UNALIGNED,offset,(short)bits);
-        case 4 -> block.set(ValueLayout.JAVA_INT_UNALIGNED,offset,(int)bits);
-        case 8 -> block.set(ValueLayout.JAVA_LONG_UNALIGNED,offset,bits);
-        default -> throw new IllegalArgumentException("Unsupported HolyC store width");
-        }
+        DataHeap.currentOwner().store(addr,bits,width);
     }
 }

@@ -38,14 +38,14 @@ public final class HcrtSprite {
         return new IllegalArgumentException("HolyC sprite: "+error);
     }
 
-    private static MemorySegment allocationTail(long pointer) {
-        var bytes=DataHeap.currentOwner().allocationTail(pointer);
+    private static DataHeap.View allocationTail(long pointer) {
+        var bytes=DataHeap.currentOwner().viewTail(pointer);
         if(bytes==null) throw malformed("invalid guest memory");
         return bytes;
     }
 
     /** Return a checked prefix length for each native operation. */
-    private static long size(MemorySegment bytes,long offset,boolean render) {
+    private static long size(DataHeap.View bytes,long offset,boolean render) {
         if(offset<0 || offset>=bytes.byteSize()) throw malformed("missing end marker");
         long type=Byte.toUnsignedInt(bytes.get(BYTE,offset))&Layout.TYPE_MASK;
         long base=Layout.get(Layout.BASE,type);
@@ -149,6 +149,9 @@ public final class HcrtSprite {
         DataHeap.leaveFrame(node);
     }
 
+    /** Only the three serialized output sites, never the borrowed vertex buffer. */
+    public static long result(long bytes) { return DataHeap.Results.allocate(bytes); }
+
     private static long transform(MethodHandle generated,long sprite,long matrix) throws Throwable {
         var bytes=allocationTail(validated(sprite));
         for(long offset=0;;) {
@@ -164,7 +167,10 @@ public final class HcrtSprite {
             result=(long)generated.invokeExact(sprite,matrix);
         }
         try { return validated(result); }
-        catch(RuntimeException invalid) { DataHeap.free(result); throw invalid; }
+        catch(RuntimeException invalid) {
+            if(!DataHeap.Results.owns(result)) DataHeap.free(result);
+            throw invalid;
+        }
     }
 
     private static long interpolate(MethodHandle generated,double factor,long first,long second) throws Throwable {
@@ -210,10 +216,10 @@ public final class HcrtSprite {
         if(size<1 || size>MAX_BYTES) throw malformed("invalid copy size");
         int count=Math.toIntExact(size);
         var source=NativeMemory.frameBytesRemaining(src)>=size
-            ? MemorySegment.ofArray(NativeMemory.readFrame(src,count))
+            ? DataHeap.currentOwner().view(MemorySegment.ofArray(NativeMemory.readFrame(src,count)))
             : allocationTail(src).asSlice(0,size);
         if(NativeMemory.frameBytesRemaining(dst)>=size) NativeMemory.writeFrame(dst,source.toArray(BYTE),count);
-        else MemorySegment.copy(source,0,allocationTail(dst),0,size);
+        else DataHeap.View.copy(source,0,allocationTail(dst),0,size);
         return dst;
     }
 
@@ -245,7 +251,7 @@ public final class HcrtSprite {
                         long pointer=DataHeap.calloc(bytes.length,0);
                         if(pointer==0) throw new OutOfMemoryError("HolyC sprite fixture");
                         try {
-                            MemorySegment.copy(MemorySegment.ofArray(bytes),0,allocationTail(pointer),0,bytes.length);
+                            DataHeap.View.copy(MemorySegment.ofArray(bytes),0,allocationTail(pointer),0,bytes.length);
                             plot.invokeExact(dc,number==7?16L:31L,number==7?34L:9L,0L,pointer);
                             try {
                                 plot.invokeExact(dc,0L,0L,0L,pointer+bytes.length);
@@ -266,7 +272,7 @@ public final class HcrtSprite {
     // lighting callbacks can borrow it on another thread. Keep it shared.
     // On a thrown callback, release only live blocks from this invocation.
     private static final ThreadLocal<DrawScope> draws=new ThreadLocal<>();
-    private static final class DrawScope implements AutoCloseable {
+    static final class DrawScope implements AutoCloseable {
         final DataHeap owner=DataHeap.currentOwner();
         final DrawScope previous=draws.get();
         final java.util.HashMap<Long,MemorySegment> live=new java.util.HashMap<>();
@@ -315,6 +321,45 @@ public final class HcrtSprite {
         }
     }
 
+    private static void rotate(MethodHandle generated,boolean matrix,long address,long x,long y,long z,long sprite,long arg)
+            throws Throwable {
+        long dc=HcrtRaster.spriteContext(address);
+        var state=allocationTail(dc);
+        var word=ValueLayout.JAVA_LONG_UNALIGNED;
+        var flags=ValueLayout.JAVA_INT_UNALIGNED;
+        long r=HcrtRaster.layout(9), f=HcrtRaster.layout(4);
+        int mask=(int)HcrtRaster.layout(15);
+        long old=state.get(word,r);
+        int transform=state.get(flags,f)&mask;
+        if(matrix) {
+            if(allocationTail(arg).byteSize()<128) throw malformed("truncated transform matrix");
+        } else HcrtRaster.angle(Double.longBitsToDouble(arg));
+        try(var scope=new DrawScope()) {
+            try {
+                generated.invokeExact(dc,HcrtRaster.bounded(x),HcrtRaster.bounded(y),HcrtRaster.depth(z),validated(sprite),arg);
+            } finally {
+                // A failed callback must not leave the temporary matrix installed.
+                state.set(word,r,old);
+                state.set(flags,f,(state.get(flags,f)&~mask)|transform);
+            }
+        }
+    }
+
+    public static MethodHandle checkedRotation(String name,MethodHandle target) throws ReflectiveOperationException {
+        var lookup=MethodHandles.lookup();
+        boolean matrix=name.equals("Sprite3Mat4x4B");
+        if(!matrix) {
+            if(!name.matches("Sprite3[XYZ]B")) throw malformed("unknown rotation");
+            target=MethodHandles.filterArguments(target,5,lookup.findStatic(Double.class,"longBitsToDouble",
+                MethodType.methodType(double.class,long.class)));
+        }
+        var scope=MethodHandles.insertArguments(lookup.findStatic(HcrtSprite.class,"rotate",
+            target.type().insertParameterTypes(0,MethodHandle.class,boolean.class)),0,target,matrix);
+        if(matrix) return scope;
+        return MethodHandles.filterArguments(scope,5,lookup.findStatic(Double.class,"doubleToRawLongBits",
+            MethodType.methodType(long.class,double.class)));
+    }
+
     private static void draw(MethodHandle generated,long dc,long x,long y,long z,long sprite,long one)
             throws Throwable {
         try(var ignored=new DrawScope()) {
@@ -332,6 +377,7 @@ public final class HcrtSprite {
         var scoped=lookup.findStatic(HcrtSprite.class,"draw",
             target.type().insertParameterTypes(0,MethodHandle.class)).bindTo(target);
         if(translated) scoped=MethodHandles.insertArguments(scoped,5,0L);
-        return MethodHandles.filterArguments(scoped,0,dc,coord,coord,coord,wellFormed);
+        var depth=lookup.findStatic(HcrtRaster.class,"depth",MethodType.methodType(long.class,long.class));
+        return MethodHandles.filterArguments(scoped,0,dc,coord,coord,depth,wellFormed);
     }
 }

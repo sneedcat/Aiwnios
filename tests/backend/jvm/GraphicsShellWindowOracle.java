@@ -45,8 +45,12 @@ public final class GraphicsShellWindowOracle {
     }
 
     private static boolean contains(BufferedImage image,long... expected) {
+        return containsFrom(image,28,expected);
+    }
+
+    private static boolean containsFrom(BufferedImage image,int left,long... expected) {
         if(image.getWidth()!=640||image.getHeight()!=480) return false;
-        for(int y=4;y<=26;y++) for(int x=28;x+expected.length<=79;x++) {
+        for(int y=4;y<=26;y++) for(int x=left;x+expected.length<=79;x++) {
             boolean matches=true;
             for(int i=0;i<expected.length;i++) if(glyph(image,x+i,y)!=expected[i]) {
                 matches=false;
@@ -163,6 +167,112 @@ public final class GraphicsShellWindowOracle {
             "cnts.jiffies did not advance inside a non-yielding draw",8);
     }
 
+    private static void interruptGuest(Robot keyboard) {
+        keyboard.keyPress(KeyEvent.VK_CONTROL);
+        keyboard.keyPress(KeyEvent.VK_ALT);
+        try { press(keyboard,KeyEvent.VK_C); }
+        finally {
+            keyboard.keyRelease(KeyEvent.VK_ALT);
+            keyboard.keyRelease(KeyEvent.VK_CONTROL);
+        }
+    }
+
+    private static void checkBreak(JFrame frame,AtomicReference<Throwable> failure,
+                                   Robot keyboard) throws Exception {
+        keyboard.setAutoDelay(30);
+        type(keyboard,"U0 WaitBreak(){try {while(TRUE) Refresh;} catch PutExcept;}");
+        type(keyboard,"WaitBreak;");
+        Thread.sleep(500);
+        interruptGuest(keyboard);
+        Thread.sleep(400);
+        type(keyboard,"21*2+9;");
+        await(frame,failure,img->contains(img,EQ,FIVE,ONE),
+            "Focused guest did not catch Break and recover its original prompt");
+    }
+
+    private static int ink(BufferedImage image,int left,int top,int width,int height) {
+        int n=0;
+        for(int y=top;y<top+height;y++) for(int x=left;x<left+width;x++)
+            if((image.getRGB(x,y)&0xffffff)==0) n++;
+        return n;
+    }
+
+    private static void playTicTacToe(JFrame frame,AtomicReference<Throwable> failure,
+                                     Robot robot,Rectangle area,String screenshot) throws Exception {
+        robot.setAutoDelay(30);
+        robot.mouseMove(area.x+450,area.y+185);
+        type(robot,"#include \"T:/Demo/Games/TicTacToe.HC\";");
+        await(frame,failure,img->ink(img,197,110,7,290)>1100 && ink(img,297,110,7,290)>1100
+                && ink(img,118,126,64,64)==0 && ink(img,218,126,64,64)==0,
+            "Stock TicTacToe did not draw the initial grid");
+        // Its floating turn preview follows the mouse. Move it off the board
+        // before checking each committed mark, or the cursor alone can pass.
+        for(int move=0;move<2;move++) {
+            boolean second=move==1;
+            int x=150+100*move;
+            robot.mouseMove(area.x+x,area.y+158);
+            await(frame,failure,img->ink(img,x-32,126,64,64)>(second?700:400),
+                "Guest did not preview the active player's mark");
+            robot.mousePress(InputEvent.BUTTON1_DOWN_MASK);
+            Thread.sleep(150);
+            robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);
+            Thread.sleep(150);
+            robot.mouseMove(area.x+450,area.y+185);
+            var board=await(frame,failure,img->ink(img,418,153,64,64)>(second?400:700)
+                    && ink(img,118,126,64,64)>400
+                    && ink(img,147,155,7,7)>15 && ink(img,247,155,7,7)==0
+                    && (second ? ink(img,218,126,64,64)>700 : ink(img,218,126,64,64)==0),
+                "Stock TicTacToe lost the committed "+(second?"O":"X"));
+            if(screenshot!=null) ImageIO.write(board,"png",Path.of(screenshot+"-move"+move+".png").toFile());
+        }
+        interruptGuest(robot);
+        await(frame,failure,img->ink(img,197,110,7,290)<100 && containsFrom(img,0,PROMPT),
+            "Stock TicTacToe did not release its board on Ctrl+Alt+C");
+        type(robot,"21*2+9;");
+        await(frame,failure,img->containsFrom(img,0,EQ,FIVE,ONE),"Shell did not recover after TicTacToe");
+    }
+
+    private static long pasture(BufferedImage image) {
+        int green=0,river=0;
+        long hash=1;
+        // Exclude the clock and the window border. Moving sprites, not
+        // ticking text or a blinking shell cursor, must change this region.
+        for(int y=40;y<462;y+=2) for(int x=20;x<620;x+=2) {
+            int color=image.getRGB(x,y)&0xffffff;
+            if(color==0x55ff55) green++;
+            else if(color==0x0000aa) river++;
+            hash=hash*31+color;
+        }
+        return green>44000 && river>450 ? hash : 0;
+    }
+
+    private static void playRawHide(JFrame frame,AtomicReference<Throwable> failure,
+                                    Robot robot,String screenshot) throws Exception {
+        robot.setAutoDelay(30);
+        type(robot,"#include \"T:/Demo/Games/RawHide.HC\";");
+        await(frame,failure,img->(img.getRGB(262,277)&0xffffff)==0x0000aa
+                && (img.getRGB(378,289)&0xffffff)==0x0000aa
+                && ink(img,62,303,520,8)>1800,
+            "Stock RawHide never opened its OK dialog",30);
+        press(robot,KeyEvent.VK_ENTER);
+        var a=await(frame,failure,img->pasture(img)!=0,
+            "Stock RawHide did not draw the cattle and river",35);
+        long first=pasture(a);
+        var b=await(frame,failure,img->{long h=pasture(img);return h!=0 && h!=first;},
+            "RawHide stopped after its first pasture frame",20);
+        if(screenshot!=null) {
+            ImageIO.write(a,"png",Path.of(screenshot+"-herd0.png").toFile());
+            ImageIO.write(b,"png",Path.of(screenshot+"-herd1.png").toFile());
+        }
+        // RawHide waits for a KEY_UP message after its ESC KEY_DOWN.
+        robot.keyPress(KeyEvent.VK_ESCAPE);
+        try { Thread.sleep(1000); } finally { robot.keyRelease(KeyEvent.VK_ESCAPE); }
+        await(frame,failure,img->pasture(img)==0 && containsFrom(img,0,PROMPT),
+            "RawHide did not restore its shell after Escape",25);
+        type(robot,"21*2+9;");
+        await(frame,failure,img->containsFrom(img,0,EQ,FIVE,ONE),"Shell did not recover after RawHide");
+    }
+
     private static void playTalons(JFrame frame,AtomicReference<Throwable> failure,
                                    Robot keyboard,BufferedImage first,PrintStream output,String screenshot)
             throws Exception {
@@ -189,7 +299,10 @@ public final class GraphicsShellWindowOracle {
             "Physical Escape did not return from Talons to the original prompt",30);
         type(keyboard,"roll!=0;");
         await(frame,failure,img->contains(img,EQ,ONE),"The physical Right key did not update Talons roll");
-        type(keyboard,"21*2+9;");
+        // Talons defines exactly 24 functions. The old prompt could still
+        // evaluate an expression but rejected every subsequent definition.
+        type(keyboard,"I64 AfterTalons(I64 n){return n*2+9;}");
+        type(keyboard,"AfterTalons(21);");
         var finalFrame=await(frame,failure,img->contains(img,EQ,FIVE,ONE),
             "Physical post-Talons command did not visibly return 51");
         if(screenshot!=null) ImageIO.write(finalFrame,"png",Path.of(screenshot).toFile());
@@ -317,7 +430,11 @@ public final class GraphicsShellWindowOracle {
         boolean restart=save || args.length>0 && args[0].equals("--talons-restart");
         boolean audio=args.length>0 && args[0].equals("--audio");
         boolean grPrint=args.length>0 && args[0].equals("--grprint");
-        boolean combined=clock || grPrint || audio || collision || talons || restart || restore || args.length>0 && args[0].equals("--combined");
+        boolean checkBreak=args.length>0 && args[0].equals("--break");
+        boolean tic=args.length>0 && args[0].equals("--tictactoe");
+        boolean herd=args.length>0 && args[0].equals("--rawhide");
+        boolean links=args.length>0 && args[0].equals("--desktop-links");
+        boolean combined=links || herd || tic || checkBreak || clock || grPrint || audio || collision || talons || restart || restore || args.length>0 && args[0].equals("--combined");
         String screenshot=args.length>(combined?1:0)?args[combined?1:0]:null;
         System.setProperty("hcrt.graphicsShellVerify","true");
         var failure=new AtomicReference<Throwable>();
@@ -358,7 +475,25 @@ public final class GraphicsShellWindowOracle {
             keyboard.mouseMove(area.x+250,area.y+45);
             keyboard.mousePress(InputEvent.BUTTON1_DOWN_MASK);
             keyboard.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);
-            if(collision) playCollision(frame,failure,keyboard,first,output,screenshot);
+            if(links) {
+                keyboard.setAutoDelay(24);
+                type(keyboard,"#include \"T:/DesktopLinks.HC\";");
+                await(frame,failure,img->contains(img,EQ,EIGHT,FIVE),"Desktop links did not return 85");
+                type(keyboard,"IsPixCovered0(Fs,-1,0);");
+                type(keyboard,"WinScrollNull(Fs,NULL);");
+                type(keyboard,"CDoc *owned=DocNew;");
+                type(keyboard,"owned->head.next=NULL;");
+                type(keyboard,"DocDel(owned);");
+                type(keyboard,"owned->head.next=owned;");
+                type(keyboard,"DocDel(owned);");
+                type(keyboard,"DocDel(owned);");
+                type(keyboard,"21*2+9;");
+                await(frame,failure,img->contains(img,EQ,FIVE,ONE),"Rejected desktop calls did not recover");
+            }
+            else if(herd) playRawHide(frame,failure,keyboard,screenshot);
+            else if(tic) playTicTacToe(frame,failure,keyboard,area,screenshot);
+            else if(checkBreak) checkBreak(frame,failure,keyboard);
+            else if(collision) playCollision(frame,failure,keyboard,first,output,screenshot);
             else if(grPrint) playGrPrint(frame,failure,keyboard);
             else if(audio) playAudio(frame,failure,keyboard);
             else if(clock) checkJiffies(frame,failure,keyboard);
@@ -401,9 +536,24 @@ public final class GraphicsShellWindowOracle {
         String proof=captured.toString(StandardCharsets.UTF_8).lines().filter(s->s.startsWith(prefix))
             .findFirst().orElseThrow(()->new AssertionError("Guest DolDoc not verified"));
         String transcript=new String(Base64.getDecoder().decode(proof.substring(prefix.length())),StandardCharsets.UTF_8);
-        if(collision) {
-            if(transcript.contains("Compiler:") || !transcript.contains("=51"))
-                throw new AssertionError("Stock Collision did not cleanly return to its original shell: "+transcript);
+        if(links) {
+            output.println("DESKTOP_TRACE\n"+transcript+"END_DESKTOP_TRACE");
+            if(!transcript.contains("=85\n") || !transcript.contains("=51\n") ||
+               transcript.lines().filter(line->line.startsWith("Compiler:")).count()!=4 ||
+               !transcript.contains("Compiler: Desktop PIXEL:") ||
+               !transcript.contains("Compiler: Desktop SCROLL:") ||
+               !transcript.contains("Compiler: Desktop: only linked empty documents") ||
+               !transcript.contains("Compiler: Desktop DOC_DESTROY:"))
+                throw new AssertionError("Unexpected desktop link recovery: "+transcript);
+        }
+        else if(tic || checkBreak) {
+            if(transcript.contains("Compiler:") || !transcript.contains("=51\n") ||
+               transcript.lines().filter(line->line.equals("Except: 0x6b61657242")).count()!=1)
+                throw new AssertionError("Unexpected Ctrl+Alt+C transcript: "+transcript);
+        }
+        else if(collision || herd) {
+            if(transcript.contains("Compiler:") || transcript.contains("Except:") || !transcript.contains("=51"))
+                throw new AssertionError("Stock game did not cleanly return to its original shell: "+transcript);
         }
         else if(grPrint) {
             if(!transcript.contains("=51\n") || !transcript.contains("=72\n") ||
@@ -435,7 +585,11 @@ public final class GraphicsShellWindowOracle {
         if(combined && !captured.toString(StandardCharsets.UTF_8).contains("boot-doldoc-open 17 3 3F68CE431B80E93B"))
             throw new AssertionError("Original formatted document was not verified in the shell process");
         if(combined) output.println("guest-desktop-complete welcome pixels and shell answer in the same framebuffer");
-        if(collision) output.println("stock-collision physical Escape restored the shell; answer 51");
+        if(links) output.println("Desktop AIR links verified, rejected invalid arguments, prompt returned 51");
+        else if(herd) output.println("Stock RawHide OK dialog, moving cattle, physical Escape returned to prompt; answer 51");
+        else if(tic) output.println("Stock TicTacToe committed X and O via mouse; Ctrl+Alt+C returned to prompt; answer 51");
+        else if(checkBreak) output.println("Focused Ctrl+Alt+C caught once in guest; answer 51");
+        else if(collision) output.println("stock-collision physical Escape restored the shell; answer 51");
         else if(grPrint) output.println("GrPrint drew literal and mixed-argument text, and recovered from a malformed call");
         else if(audio) output.println("stock HolyC Beep, Play, mute state and invalid-score recovery verified");
         else if(clock) output.println("stock-talons 25 ms deadline advanced without Refresh");

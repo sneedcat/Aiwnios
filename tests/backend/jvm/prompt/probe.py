@@ -430,6 +430,43 @@ def comparisons(binary,native,env,argv,options):
                      b'session 18 0 0\ndefinitions 3')
 
 
+def equality_chains(binary,native,env,argv,options):
+    cases=[
+        ('I64 Hits=0;',None), ('I64 Touch(I64 n){Hits=Hits*10+n;return n;}',None),
+        ('I64 Match(I64 p,I64 a,I64 b,I64 c){return p==a==b==c;}',None),
+        ('Match(1,1,0,0);',0), ('Match(1,0,0,0);',0), ('Match(1,0,1,0);',0),
+        ('Match(1,1,1,1);',1), ('Match(2,2,2,2);',1), ('Match(2,1,1,2);',0),
+        ('2==2==2;',1), ('1==1==0==0;',0),
+        ('(2==2)==1;',1), ('2==(2==1);',0),
+        ('(2==2==2)==1;',1), ('(2==2==1)==0;',1),
+        ('(1<2)==1;',1), ('1<2==1;',0), ('1<2==2;',1), ('1==2<3;',1),
+        ('1!=2!=1;',1), ('1!=2==2;',1), ('2==2!=2;',0),
+        ('Touch(2)==Touch(2)==Touch(2);',1), ('Hits;',222),
+        ('Touch(2)==Touch(9)==Touch(1);',0), ('Hits;',222291),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-equality-chains',cases,
+                     b'session 23 0 222291\ndefinitions 3')
+
+
+def game_operators(binary,native,env,argv,options):
+    cases=[
+        ('I64 GMask(F64 x,F64 y){if(x|y)return 1;return 0;}',None),
+        ('GMask(0.5,0.);',1), ('GMask(0.,0.);',0),
+        ('I64 GBit(F64 x,F64 y){return (x|y)(I64);}',None),
+        ('GBit(0.5,0.);',0x3fe0000000000000), ('GBit(1.0,2.0);',0x7ff0000000000000),
+        ('I64 GMasked(F64 x,F64 y){return (x&y)(I64);}',None), ('GMasked(1.0,2.0);',0),
+        ('I64 GXor(F64 x,F64 y){return (x^y)(I64);}',None), ('GXor(1.0,1.0);',0),
+        ('I64 GNum(F64 x,F64 y){return x|y;}',None), ('GNum(1.5,0.);',1),
+        ('I64 GPr(I64 v){return v`2.0;}',None), ('GPr(3);',9),
+        ('I64 GPl(F64 v){return v`1.25;}',None), ('GPl(16.);',32),
+        ('I64 LoopUntil(I64 x){return x<5;}',None),
+        ('I64 Counter(){I64 x=0;do{x++;}while(LoopUntil(x));return x;}',None),
+        ('Counter;',5),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-game-operators',cases,
+                     b'session 10 0 5\ndefinitions 9')
+
+
 def short_circuit(binary,native,env,argv,options):
     cases=[
         ('I64 Hits;',None),
@@ -567,6 +604,141 @@ def evaluated_arrays(binary,native,env,argv,options):
                      b'session 3 1 0\ndefinitions 4')
 
 
+def game_declarations(binary,native,env,argv,options):
+    # These are fresh source commands, not a precompiled game fixture.
+    # A new command has a fresh compiler heap, so all types, defaults,
+    # image pointers and static slots have to survive a genuine rebind.
+    cases=[
+        ('F64 GRem(F64 x,F64 y){return x%y;}',None),
+        ('GRem(7.5,2.);',1.5), ('GRem(-7.5,2.);',-1.5),
+        ('F64 GCRem(F64 x,F64 y){x%=y;return x;}',None),
+        ('GCRem(7.5,-2.);',1.5), ('GCRem(-7.5,-2.);',-1.5),
+        ('GCRem(1.,0.1);',0.), # drem would return a result close to 0.1
+        ('I64 GIntRem(I64 a,I64 b){return a%b;}',None), ('GIntRem(7,3);',1),
+        ('class GField{U8 bits[(4*10+7)/8];}; '
+         'I64 GSize(){I64 buf[2*3];buf[5]=12;return buf[5]+sizeof(GField);}',None),
+        ('GSize;',17),
+        ('class GBase { I64 key; }; class GChild:GBase { I64 val; }; GChild item;',None),
+        ('item.key=11;',11),('item.val=40;',40),
+        ('I64 GSum(GChild *it){return it->key+it->val;}',None),('GSum(&item);',51),
+        ('I64 GStatic(){static I64 x=2; static Bool active=TRUE; if(active) x++;return x;}',None),
+        ('GStatic;',3), ('GStatic;',4),
+        ('I64 GOther(){static I64 x=22;return ++x;}',None), ('GOther;',23), ('GStatic;',5),
+        ('public class GFrame { U8 *images[2]; F64 dt; }; '
+         'GFrame imgs[2]={{{"ab","cd"},2./8},{{"ef","gh"},0.5}};',None),
+        ('imgs[0].images[1][1];',100), ('imgs[1].dt;',0.5), ('imgs[1].images[0][1];',102),
+        ('I64 gdirt=5,ggrass=7,gtree=8;',None),
+        ('I64 *blocks[3]=&gdirt,&ggrass,&gtree;',None), ('*blocks[1];',7),
+        ('I64 GTable[2][3]={{1,2,3},{4,5,6}};',None), ('GTable[1][2];',6),
+        ('I64 GPartial[2][3]={{1}};',None), ('GPartial[0][2]+GPartial[1][2];',1),
+        ('public I64 GDef(I64 n,I64 y=4|2,F64 x=7.5) {return n+2*x+y;}',None),
+        ('GDef(30);',51), ('GDef(10,1,20.);',51),
+        ('I64 GFail(){static I64 x=2;return x+;}','error'),
+        ('I64 GFail(){static I64 x=7;return x;}',None),('GFail;',7),
+        ('I64 GInvalid[2]={1,2,3};','error'), ('I64 GInvalid[2]={9};',None),
+        ('GInvalid[1];',9), ('51;',51),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-game-declarations',cases,
+                     b'session 25 2 51\ndefinitions 18')
+
+
+def game_linkage(binary,native,env,argv,options):
+    # The original identifier bytes are distinct, but neither is valid
+    # stand-alone UTF-8. Rebind the first include before compiling the second.
+    for dest in (native,options['cwd']):
+        (dest/'Names.HC').write_bytes(b'I64 Dip\xe9(I64 x){return x+1;}\n'
+                                      b'I64 Dip\xea(I64 x){return x+2;}\n')
+        (dest/'UseNames.HC').write_bytes(b'I64 GBytes(){return Dip\xe9(20)+Dip\xea(28);}\n')
+    cases=[
+        ('#include "T:/Names.HC";',None), ('#include "T:/UseNames.HC";',None),
+        ('GBytes;',51),
+        ('extern I64 GCalc(I64 n);',None),
+        ('I64 GCall(I64 n){return GCalc(n)+1;}',None),
+        ('GCall(25);','error'),
+        ('I64 GCalc(F64 n){return n*2;}','error'),
+        ('I64 GCalc(I64 n){return n*2;}',None),
+        ('GCall(25);',51), ('I64 GCalc(I64 n){return n*2;}','error'),
+        ('GCall(25);',51),
+        ('class GA {I64 n;}; GA ga;',None),
+        ('extern GA *GGet(I64 x);',None),
+        ('I64 GCheck(I64 x){return GGet(x)->n;}',None),
+        ('GA *GGet(I64 x){ga.n=x;return &ga;}',None), ('GCheck(51);',51),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-game-linkage',cases,
+                     b'session 4 3 51\ndefinitions 8')
+
+
+def guarded_reads(binary,native,env,argv,options):
+    cases=[
+        ('I64 GGuard(I64 a){I64 x;Bool fire;if(a){fire=TRUE;x=51;}else fire=FALSE;if(fire)return x;return 0;}',None),
+        ('GGuard(1);',51),
+        ('GGuard(0);',0),
+        ('I64 GFirst(I64 n){I64 x,r=0;Bool first=TRUE;while(n--){if(first)first=FALSE;else r+=x;x=17;}return r;}',None),
+        ('GFirst(4);',51),
+        ('I64 GBoard(I64 n){I64 x=0,y=0,i;while(!(100<=x<400)||!(100<=y<400)||i<0){x=n;y=n;i=51;}return i;}',None),
+        ('GBoard(112);',51),
+        ('I64 GLeak(I64 skip){I64 x;if(skip || (x=7)) return x;return 0;}','error'),
+        ('I64 GWrong(I64 n){I64 x;Bool ok=FALSE;if(n){ok=TRUE;if(n>3)x=12;}if(ok)return x;return 0;}','error'),
+        ('51;',51),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-guarded-reads',cases,
+                     b'session 5 2 51\ndefinitions 3')
+
+
+def switch_tags(binary,native,env,argv,options):
+    cases=[
+        ('I64 GTag(I64 n){I64 x;switch(n){case 0:x=13;break;case 1:x=51;break;}return x;}',None),
+        ('GTag(0);',13), ('GTag(1);',51), ('GTag(2);','error'),
+        ('F64 GTagF(I64 n){F64 x;switch(n){case 1:x=1.5;break;case 2:x=2.5;break;}return x;}',None),
+        ('GTagF(2);',2.5), ('GTagF(3);','error'),
+        ('I64 GEx(I64 n){I64 x,i,t=0;switch(n){case 0:x=8;break;case 1:x=51;break;}for(i=0;i<x;i++)t++;return t;}',None),
+        ('GEx(1);',51), ('GEx(2);','error'),
+        # A miss that might already have a value, or might skip the read,
+        # cannot safely be moved to a guaranteed runtime failure.
+        ('I64 GEarly(I64 n){I64 x;if(n>3)x=12;switch(n){case 1:x=3;break;}return x;}','error'),
+        ('I64 GExit(I64 n){I64 x;switch(n){case 1:x=3;break;}if(!n)return 0;return x;}','error'),
+        ('51;',51),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-switch-tags',cases,
+                     b'session 5 5 51\ndefinitions 3',native_float_direct=True)
+
+
+def source_varargs(binary,native,env,argv,options):
+    cases=[
+        ('U0 Dbg(U8*,...) {}',None),
+        ('I64 GCount(...){return argc;}',None),
+        ('GCount;',0),
+        ('GCount();',0),
+        ('GCount(1,2,3);',3),
+        ('I64 GSum(I64 x,...){I64 n;for(n=0;n<argc;n++)x+=argv[n];return x;}',None),
+        ('GSum(12,13,26);',51),
+        ('GSum(51);',51),
+        ('F64 GMul(F64 x,...){return x*argv[0](F64);}',None),
+        ('GMul(4.,12.75);',51.0),
+        ('I64 GPair(I64 n,...){return n+GSum(argv[0],argv[1],argv[2])+argv[3];}',None),
+        ('GPair(1,2,3,4,41);',51),
+        ('51;',51),
+        ('I64 GDbg(){Dbg("x");Dbg("y",12,0.5);return 51;}',None),('GDbg;',51),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-source-varargs',cases,
+                     b'session 9 0 51\ndefinitions 6')
+
+
+def game_views(binary,native,env,argv,options):
+    cases=[
+        ('U8 *labels[2]={"red","green"};',None), ('U8 **ref=labels;',None),
+        ('ref[0][1]+ref[1][2];',202),
+        ('class PairX{F64 x,y;}; class PairY{I64 flags; PairX *xy;}; PairX x1;PairY y1;',None),
+        ('F64 GNested(){y1.xy=&x1;x1.x=51.;return y1.xy->x;}',None),('GNested;',51.),
+        ('I64 GNoWarn(I64 a,I64 b,I64 c){no_warn a,b;return c;}',None), ('GNoWarn(0,0,51);',51),
+        ('I64 GTail(I64 a){a+7;}',None), ('GTail(44);',51),
+        ('I64 GBare(I64 a){if(a)a=1;else a=2;}',None), ('GBare(0);',0),
+        ('I64 GBadWarn(I64 a){no_warn unknown;return a;}','error'), ('51;',51),
+    ]
+    persistent_cases(binary,native,env,argv,options,'prompt-game-views',cases,
+                     b'session 6 1 51\ndefinitions 8')
+
+
 def initialized_arrays(binary,native,env,argv,options):
     cases=[
         ('I64 Numbers[4]={3,5}, Spare[2];',None),
@@ -589,7 +761,7 @@ def global_arrays(binary,native,env,argv,options):
         ('U8 Small[16];',None), ('Small[8]=255;',255), ('Small[8];',255),
         ('I16 Words[8];',None), ('Words[3]=-2;',-2), ('Words[3];',-2),
         ('F64 Gains[4];',None), ('Gains[1]=0.125;',0.125), ('Gains[1];',0.125),
-        ('I64 TooMany[65537];','error'), ('I64 NestedInit[2][3]={{1}};','error'),
+        ('I64 TooMany[65537];','error'), ('I64 NestedInit[2][3]={{1},{2,3,4,5}};','error'),
         ('I64 TooManyValues[2]={1,2,3};','error'),
         ('I64 Across(I64 n){return Slots[n]+Small[8]+Words[3];}',None), ('Across(2);',294),
     ]
@@ -797,6 +969,12 @@ def run(binary,boot,jdk,air,out):
     float_globals(binary,native,env,argv,options)
     global_arrays(binary,native,env,argv,options)
     initialized_arrays(binary,native,env,argv,options)
+    game_declarations(binary,native,env,argv,options)
+    game_linkage(binary,native,env,argv,options)
+    guarded_reads(binary,native,env,argv,options)
+    switch_tags(binary,native,env,argv,options)
+    source_varargs(binary,native,env,argv,options)
+    game_views(binary,native,env,argv,options)
     evaluated_arrays(binary,native,env,argv,options)
     multidimensional_arrays(binary,native,env,argv,options)
     void_functions(binary,native,env,argv,options)
@@ -808,6 +986,8 @@ def run(binary,boot,jdk,air,out):
     discarded_calls(binary,native,env,argv,options)
     short_circuit(binary,native,env,argv,options)
     comparisons(binary,native,env,argv,options)
+    equality_chains(binary,native,env,argv,options)
+    game_operators(binary,native,env,argv,options)
     layout_queries(binary,native,env,argv,options)
     record_locals(binary,native,env,argv,options)
     scalar_records(binary,native,env,argv,options)

@@ -1,5 +1,7 @@
-U0 PromptStart(CCmpCtrl *cc) { cc->flags|=CCF_CMD_LINE|CCF_PMT; }
-U0 PromptStop(CCmpCtrl *cc) { cc->flags&=~CCF_PMT; }
+U0 PromptActive(CCmpCtrl *cc,Bool active) {
+  if(active) cc->flags|=CCF_CMD_LINE|CCF_PMT;
+  else cc->flags&=~CCF_PMT;
+}
 I64 PromptAnswer(I64 field) {
   switch(field) {
   case 0: return sizeof(CTask);

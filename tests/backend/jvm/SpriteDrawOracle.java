@@ -13,7 +13,7 @@ public final class SpriteDrawOracle {
     private static long layout(int i) { return HcrtRaster.layout(i); }
     private static void require(boolean ok) { if(!ok) throw new AssertionError(); }
     private static final class Expected extends RuntimeException {}
-    private static long heapId, mesh, point;
+    private static long heapId, mesh, point, packed;
     private static MethodHandle draw;
     private static MemorySegment stale;
     private static boolean nested;
@@ -41,6 +41,7 @@ public final class SpriteDrawOracle {
         Thread.ofVirtual().start(()->{
             try(var scope=heap.enter(heapId)) {
                 require(heap.allocation(a).get(JAVA_INT,0)==17);
+                if(packed!=0) require(heap.allocationTail(packed)==null && !heap.containsRange(packed,1));
             } catch(Throwable ex) {error.set(ex);}
         }).join();
         if(error.get()!=null) throw error.get();
@@ -88,6 +89,25 @@ public final class SpriteDrawOracle {
                 require(!stale.scope().isAlive());
                 try {stale.get(JAVA_BYTE,0);throw new AssertionError();}
                 catch(IllegalStateException expected) {}
+
+                // Lighting may retain a checked vertex view during the draw,
+                // but never gets the packed result. Throw during a nested
+                // draw and verify that both independent lifetimes unwind.
+                DataHeap.Results.enter();
+                MemorySegment serialized;
+                try {
+                    DataHeap.Results.arm();
+                    packed=HcrtSprite.result(data.byteSize());
+                    serialized=heap.allocation(packed);
+                    serialized.copyFrom(data);
+                    try {draw.invokeExact(address,2L,0L,0L,packed,0L);throw new AssertionError();}
+                    catch(Expected expected) {}
+                    require(!stale.scope().isAlive() && serialized.get(JAVA_INT_UNALIGNED,9)==10);
+                } finally {
+                    packed=0;
+                    DataHeap.Results.exit(null,0);
+                }
+                require(!serialized.scope().isAlive() && heap.control(heapId).get(JAVA_LONG,32)==before);
 
                 // Public Gr3Mesh must not use Sprite3's in-place specialization.
                 var publicMesh=HcrtRaster.checked("Gr3Mesh",lookup.findStatic(

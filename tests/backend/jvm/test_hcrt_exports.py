@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 from prompt.probe import persistent_cases
 
@@ -187,6 +188,37 @@ AUTOMATIC_CASES = [
 ]
 
 
+GRAPH_CASES = [
+    ("I64 GTree(){CDirEntry *a=CAlloc(sizeof(CDirEntry)),*b=CAlloc(sizeof(CDirEntry)),"
+     "*c=CAlloc(sizeof(CDirEntry));I64 n;a->next=b;a->attr=RS_ATTR_DIR;a->sub=c;"
+     "n=FileCnt(a);Free(a);Free(b);Free(c);return n;}",None),
+    ("GTree;",2), ("FileCnt(NULL);",0),
+    ("I64 GFifo(){CFifoI64 *f=CAlloc(sizeof(CFifoI64));I64 *v=CAlloc(8);I64 n;"
+     "f->buf=CAlloc(32);f->mask=3;FifoI64Ins(f,17);FifoI64Ins(f,31);FifoI64Rem(f,v);"
+     "n=*v*100+FifoI64Cnt(f);Free(v);Free(f->buf);Free(f);return n;}",None),
+    ("GFifo;",1701),
+    ("I64 GList(){U8 **a=CAlloc(8),**b=CAlloc(8),**c=CAlloc(8);I64 n;*a=b;*b=c;"
+     "n=LinkedLstCnt(a);Free(a);Free(b);Free(c);return n;}",None),
+    ("GList;",3),
+    # Invalid dereferences run only on the JVM. Neither may end the session.
+    ("FifoI64Cnt(NULL);","error"), ("FileCnt(8);","error"), ("51;",51),
+]
+
+
+CHECKED_CASES = [
+    ("StrOcc(\"banana\",'a');",3), ("StrOcc(NULL,'a');",0),
+    ('HasLower("ABCd");',1), ('HashStr("A");',183019),
+    ("I64 Unpack(I64 n){U8 *src=CAlloc(16);BFieldOrU32(src,3,n);"
+     "I64 v=BFieldExtU32(src,3,7);Free(src);return v;}",None),
+    ("Unpack(71);",71),
+    ("I64 StackProbe(){CPrsStk *s=CAlloc(sizeof(CPrsStk));PrsPush(s,9);PrsPush2(s,8);"
+     "PrsPush3(s,7);I64 n=PrsPop(s)*100+PrsPop2(s)*10+PrsPop3(s);Free(s);return n;}",None),
+    ("StackProbe;",987),
+    ("I64 JvmMod(){U64 k=31;U64 n=ModU64(&k,7);return n*100+k;}",None),
+    ("JvmMod;",304), ("51;",51),
+]
+
+
 CONTROL_CASES = [
     ("I64 JvmCases(I64 k){I64 x=1;switch(k){start: x+=10;"
      "case -5 ... -2: x+=2;break;case 5 ... 2: x+=3;break;end: x+=40;"
@@ -205,6 +237,215 @@ CONTROL_CASES = [
 ]
 
 
+# A self-call and a typed adapter in one function must use distinct slots.
+# The stale ordinal scheme either passed the wrong number of arguments to
+# the first adapter or silently called the wrong target when arities matched.
+RECURSIVE_CASES = [
+    ("U0 Bump(CDC *dc,I64 *x,I64 *y,I64 *z){*x+=1;return;}", None),
+    ("I64 Nested(I64 n){CDC dc;I64 x=2,y=0,z=0;dc.transform=&Bump;"
+     "if(n==0){(*dc.transform)(&dc,&x,&y,&z);return x;}return Nested(n-1)+1;}", None),
+    ("Nested(4);", 7),
+    ("I64 Reuse(I64 n){return Nested(n)+Nested(n+1);}", None),
+    ("Reuse(4);", 15),
+]
+
+
+def prompt_directives(binary, native, env, java, options):
+    # The body executes at compile time, including in an unfinished
+    # function. A second include must not re-enter the guarded body.
+    for root in (native, options["cwd"]):
+        source = root / "Directives"
+        source.mkdir()
+        (source / "Guard.HC").write_text(
+            '#ifndef JVM_GUARD\n#define JVM_GUARD\n'
+            '#exe {Cd(__DIR__); preCounter+=5;};;\n'
+            '#include "Child"\n#endif\n')
+        (source / "Child.HC").write_text(
+            '#if __CMD_LINE__\nNotExpected;\n#else\npreCounter+=9;\n#endif\n')
+        (source / "Start.HC").write_text(
+            '#include "T:/Directives/Guard.HC"\n#include "T:/Directives/Guard.HC"\n'
+            'I64 Pending(I64 a){I64 x=a+1; #exe {preCounter+=10;}; return x*2;}\n'
+            'preCounter;\n')
+    persistent_cases(binary, native, env, java, options, "prompt-directives", [
+        ('I64 preCounter=1;', None), ('#include "T:/Directives/Start.HC";', 25),
+        ('Pending(6);', 14), ('preCounter;', 25),
+        ('#include "Child";', 34), ('preCounter;', 34),
+        ('#exe {NotDefinedHere;}', 'error'), ('21*2+9;', 51),
+    ], b"session 10 1 51\ndefinitions 2")
+    persistent_cases(binary, native, env, java, options, "dynamic-defines", [
+        ('TEXT_ROWS*FONT_HEIGHT==GR_HEIGHT;', 1), ('TEXT_COLS*FONT_WIDTH==GR_WIDTH;', 1),
+        ('WIG_TASK_DFT;', 0x52f3ff),
+        ('sprite_elem_base_sizes[SPT_MESH]==sizeof(CSpriteMeshU8s);', 1),
+        ('DefineLstLoad("MENU_ITEMS","Edit\\0@skip\\0Play\\0")!=NULL;', 1),
+        ('DefineCnt("MENU_ITEMS");', 2), ('*DefineSub(1,"MENU_ITEMS");', ord("P")),
+        ('DefineSub(2,"MENU_ITEMS")==NULL;', 1), ('DefineSub(-1,"MENU_ITEMS")==NULL;', 1),
+        ('*Define("MENU_ITEMS");', ord("E")),
+        ('DefineLoad("TWENTY","2*10")!=NULL;', 1), ('TWENTY+1;', 21),
+        ('I64 InitMacro(){DefinePrint("HALF","%12.9f",7.25);return 17;}', None),
+        ('InitMacro;', 17), ('ToI64(4*HALF);', 29),
+        ('1+;', 'error'), ('TWENTY+ToI64(4*HALF)+DefineCnt("MENU_ITEMS");', 51),
+    ], b"session 15 1 51\ndefinitions 1")
+    persistent_cases(binary, native, env, java, options, "pointer-strides", [
+        ('I64 PointerStride(){I32 a[5]; I32 *p=a; *p++=10; *p++=20; *++p=30; *--p=40;'
+         '*p--=50;return a[0]+a[1]+a[2]+a[3];}', None),
+        ('PointerStride;', 110),
+        ('I64 CastStride(){I64 a[2]; U8 *p=a; *p(I32 *)++=21; *p(I32 *)++=30;'
+         'return a(I32 *)[0]+a(I32 *)[1];}', None), ('CastStride;', 51),
+        ('I64 Back(){I64 a[3];I64 *p=a+2; *p--=3;*p--=4;*p=10;'
+         'return a[0]*100+a[1]*10+a[2];}', None), ('Back;', 1043),
+    ], b"session 3 0 1043\ndefinitions 3")
+    for root in (native, options["cwd"]):
+        folder = root / "Chapter"
+        folder.mkdir()
+        (folder / "Two.DD").write_bytes(b"xx")
+        (folder / "One.DD").write_bytes(b"x")
+        (folder / "Other.TXT").write_bytes(b"xx")
+    persistent_cases(binary, native, env, java, options, "directory-records", [
+        ('class WideRecord {I64 n[11];};', None), ('WideRecord rowsWide[4];', None),
+        ('I64 Stride88(){WideRecord *p=rowsWide; p++; p->n[1]=7; (++p)->n[1]=9; p--; '
+         'return p->n[1]+rowsWide[2].n[1];}', None),
+        ('I64_MIN;', -(1 << 63)), ('I32_MIN;', -(1 << 31)), ('I16_MIN;', -32768), ('I8_MIN;', -128),
+        ('Stride88;', 16), ('sizeof(WideRecord);', 88),
+        ('I64 ListEntries(){CDirEntry *d=FilesFind("Chapter/*.DD*"),*e=d; I64 i=0;'
+         'while(e){i=i*10+e->size;e=e->next;} DirTreeDel(d); return i;}', None),
+        ('ListEntries;', 12),
+        ('I64 SkipOne(){CDirEntry *d=FilesFind("Chapter/*.DD*;!Two.*");I64 i=d->name[0];'
+         'DirTreeDel(d);return i;}', None), ('SkipOne;', ord("O")),
+        ('U8 *title=StrNew("Three.DD.Z");', None), ('U8 ext[16];', None),
+        ('FileExtRem(title,ext)==ext;', 1), ('ext[3];', ord("Z")), ('title[5];', 0),
+        ('WildMatch("Sprite.HC","Spri?e.*");', 1), ('Unix2CDate(0);', 3090344665154992),
+        ('I64 FreeTitle(){Free(title);return 51;}', None), ('FreeTitle;', 51),
+    ], b"session 14 0 51\ndefinitions 7")
+    persistent_cases(binary, native, env, java, options, "format-in-place", [
+        ('GR_SCALE;', 1 << 32),
+        ('I64 RenderTest(){U8 buf[64]; if(StrPrint(buf,"Unique.%s-%02d","Hi",7)!=buf)return 0;'
+         'return buf[10]*1000+buf[11]+buf[12];}', None),
+        ('RenderTest;', 48055),
+        ('I64 AllocTest(){U8 *value=StrPrint(NULL,"%d",51);I64 code=value[0]*1000+value[1];'
+         ' Free(value);return code;}', None), ('AllocTest;',53049),
+    ], b"session 3 0 53049\ndefinitions 2")
+    proc = subprocess.run([*java, "--definitions"], capture_output=True, timeout=30,
+                          cwd=options["cwd"], env=options["env"],
+                          input=b'U8 buf[2];\nStrPrint(buf,"ABCDE");\nbuf[0]+51;\n')
+    if proc.returncode or b"StrPrint: destination is too small" not in proc.stdout or \
+            b"session 1 1 51" not in proc.stdout:
+        raise ValueError(f"StrPrint destination overrun: {proc.stdout!r} {proc.stderr!r}")
+    # Generate two real compressed archives with the reference implementation.
+    # Both cross code-width boundaries and recycle dictionary entries. Compare
+    # every byte, not just sizes or a magic prefix.
+    archive = []
+    for kind in (7, 8):
+        plain = bytes((i * 13 + (i // 333)) % (1 << kind) for i in range(120000))
+        for root in (native, options["cwd"]):
+            (root / f"Raw{kind}.BIN").write_bytes(plain)
+        archive.append(f'PackFile("Raw{kind}.BIN","Packed{kind}.BIN.Z");\n')
+    (native / "Pack.HC").write_text(
+        'U0 PackFile(U8 *src,U8 *dst){I64 n;U8 *data=FileRead(src,&n);FileWrite(dst,data,n);Free(data);}\n'
+        + ''.join(archive) + 'ExitAiwnios(0);\n')
+    subprocess.run([binary, "-F", "-dc", "Pack.HC"], cwd=native, env=env, check=True,
+                   stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    for kind in (7,8):
+        path = native / f"Packed{kind}.BIN.Z"
+        data = path.read_bytes()
+        if data[16] != kind - 5:
+            raise ValueError(f"Native archive did not use {kind}-bit coding")
+        (options["cwd"] / path.name).write_bytes(data)
+    persistent_cases(binary, native, env, java, options, "read-find", [
+        ('FileFind("Chapter",NULL,FUF_JUST_DIRS);', 1),
+        ('FileFind("Chapter",NULL,FUF_JUST_FILES);', 0),
+        ('FileFind("Chapter/One.DD.Z");', 1),
+        ('FileFind("Packed8.BIN",NULL,0);', 0),
+        ('FileFind("Packed8.BIN");', 1),
+        ('I64 FindOne(){CDirEntry de;I64 n;if(!FileFind("Chapter/One.DD",&de))return -1;'
+         'n=de.size+de.name[0]+de.full_name[3];Free(de.full_name);'
+         'if(FileFind("Chapter/Never.DD",&de))return -2;return n+de.size;}',None),
+        ('FindOne;', 1 + ord("O")+ord("C")),
+        ('I64 MatchArchive(U8 *a,U8 *b){I64 nx,ny,attr;U8 *x=FileRead(a,&nx,&attr),*y=FileRead(b,&ny);'
+         'I64 ok=(nx==120000)&&(nx==ny)&&(attr&RS_ATTR_COMPRESSED)&&!x[nx]&&!y[ny]&&!MemCmp(x,y,nx);'
+         'Free(x);Free(y);return ok;}',None),
+        ('MatchArchive("Packed7.BIN","Raw7.BIN");', 1),
+        ('Cd("Chapter");', 1),
+        ('FileFind("Packed7.BIN.Z");', 0),
+        ('FileFind("Packed7.BIN.Z",NULL,FUF_SCAN_PARENTS);', 1),
+        ('MatchArchive("Packed8.BIN","Raw8.BIN");', 1),
+        ('FileFind("Two.DD");', 1),
+        ('I64 NotHere(){I64 n=1,a=1;U8 *p=FileRead("FileMissing.DD",&n,&a);return n+a+(p!=NULL);}',None),
+        ('NotHere;',0),
+    ], b"session 13 0 0\ndefinitions 3")
+    # Guest I/O rejects malformed payloads before native-address access.
+    (options["cwd"] / "Broken.BIN.Z").write_bytes(data[:-1])
+    (options["cwd"] / "Code.BIN.Z").write_bytes(data[:17] + b"\xff\xff" + data[19:])
+    proc = subprocess.run([*java, "--definitions"], capture_output=True, timeout=30,
+                          cwd=options["cwd"], env=options["env"],
+                          input=b'FileRead("Broken.BIN");\nFileRead("Code.BIN");\n21*2+9;\n')
+    if proc.returncode or b"Invalid HolyC archive header" not in proc.stdout or \
+            b"Invalid initial HolyC archive symbol" not in proc.stdout or b"session 1 2 51" not in proc.stdout:
+        raise ValueError(f"Invalid archive handling: {proc.stdout!r} {proc.stderr!r}")
+    # Path resolution inside a compile-time block must use exactly the
+    # same guest mount rules as an ordinary include.
+    (options["cwd"] / "outside-link.HC").symlink_to(native / "Directives" / "Child.HC")
+    try:
+        proc = subprocess.run([*java, "--definitions"], capture_output=True, timeout=30,
+                              cwd=options["cwd"], env=options["env"],
+                              input=b'#exe { #include "T:/outside-link.HC"; }\n#exe { 10;\n'
+                                    b'FilesFind("T:/outside-link.HC/*.DD");\nFileFind("T:/outside-link.HC");\n'
+                                    b'FileRead("T:/outside-link.HC");\n21*2+9;\n')
+        if proc.returncode or b"Guest path uses a symlink" not in proc.stdout or \
+                b"Missing '}' after #exe" not in proc.stdout or b"Cannot enumerate the guest directory" not in proc.stdout or \
+                b"session 2 5 51" not in proc.stdout:
+            raise ValueError(f"Prompt directive rejection/recovery: {proc.stdout!r} {proc.stderr!r}")
+    finally:
+        (options["cwd"] / "outside-link.HC").unlink()
+
+
+def directory_launch(binary, native, env, java, options):
+    # The second include is entered in another command. Resolving it
+    # requires the task directory, not just the lexer's parent fallback.
+    for root in (native, options["cwd"]):
+        sub = root / "Launch" / "Nested"
+        sub.mkdir(parents=True)
+        (sub / "Start.HC").write_text(
+            '#help_index "Directory check"\nCd(__DIR__);; // __DIR__\n'
+            'I64 FolderCheck(){U8 *p=__DIR__,*s="__DIR__";return p[10]+s[0];}\n')
+        (sub / "Next.HC").write_text('I64 LookupInCwd(){return 51;}\n')
+    persistent_cases(binary, native, env, java, options, "directory-launch", [
+        ('#include "T:/Launch/Nested/Start.HC";', 1),
+        ('Cd("");', 1), ('Cd("NoSuchDirectory");', 0),
+        ('#include "Next.HC";', None),
+        ('FolderCheck;', ord("N") + ord("_")),
+        ('LookupInCwd;', 51),
+        ('U8 *SavedPath=DirCur();', None),
+        ('Cd("..");', 1), ('SavedPath[10];', ord("N")),
+        ('I64 FreeSavedPath(){Free(SavedPath);return 51;}', None), ('FreeSavedPath;', 51),
+        ('Cd();', 1), ('Cd("::/");', 1),
+    ], b"session 10 0 1\ndefinitions 4")
+
+
+def terminal_branches(binary, native, env, java, options):
+    # Both arms return; the synthetic jump after the first return has
+    # no live successor. Keep the second test's reachable join intact.
+    persistent_cases(binary, native, env, java, options, "terminal-branches", [
+        ('I64 SelectX(I64 x){if(x) return 7;else return 9;}', None),
+        ('SelectX(1);', 7), ('SelectX(0);', 9),
+        ('I64 JoinX(I64 x){I64 n;if(x){if(x>3)return 7;else return 9;}else n=12;return n;}', None),
+        ('JoinX(4);', 7), ('JoinX(2);', 9), ('JoinX(0);', 12),
+    ], b"session 5 0 12\ndefinitions 2")
+
+
+def large_include(binary, native, env, java, options):
+    source = "I64 Step0(I64 n){return n;}\n" + "".join(
+        f"I64 Step{i}(I64 n){{return Step{i-1}(n)+1;}}\n" for i in range(1, 48))
+    for root in (native, options["cwd"]):
+        (root / "Steps.HC").write_text(source)
+    # Rebuild the guest compiler context after a diagnostic. Check both
+    # low and high KCAL ordinals, not merely how many declarations survived.
+    persistent_cases(binary, native, env, java, options, "live-steps", [
+        ('#include "T:/Steps.HC";', None),
+        ('Step47(4);', 51), ('1 + ;', 'error'),
+        ('Step0(11)+Step27(4)+Step47(4);', 93),
+    ], b"session 2 1 93\ndefinitions 48")
+
+
 CALLBACK_CASES = [
     ("U0 JvmShift(I64 *x,I64 *y,I64 *z){*x+=10;*y-=3;*z*=4;return;}", None),
     ("U0 JvmTransform(CDC *dc,I64 *x,I64 *y,I64 *z){JvmShift(x,y,z);return;}", None),
@@ -221,6 +462,37 @@ CALLBACK_CASES = [
     ("JvmShortAssign(1);", 33),
     ("51;", 51),
 ]
+
+
+def verify_environment(jar):
+    from prompt.auto_hcrt import ENVIRONMENT, environment, inventory, service
+    from dataclasses import replace
+    with zipfile.ZipFile(jar) as image:
+        with image.open("hcrt-functions.tsv") as entry:
+            source=entry.read()
+        with tempfile.TemporaryDirectory() as work:
+            fn=Path(work)/"functions.tsv"
+            fn.write_bytes(source)
+            symbols=inventory(fn)
+        policy=environment(ENVIRONMENT,symbols)
+        rows=[line.split("\t") for line in image.read("hcrt-auto.tsv").decode("ascii").splitlines()[1:]]
+        status={name:(owner,state,detail) for name,owner,state,detail in rows}
+        if len(rows)!=len(status) or status.keys()!=symbols.keys():
+            raise ValueError("Incomplete automatic HCRT inventory")
+        for name,(state,reason) in policy.items():
+            if status[name]!=("-",state,reason) or "HcrtAuto_"+name+".class" in image.namelist():
+                raise ValueError("Platform leaf was automatically emitted: "+name)
+        if (status["tS"][1]!="emitted" or b"aiwnios/runtime/GuestHostIO" not in image.read("HcrtAuto_tS.class")
+                or service(replace(symbols["__GetTicksHP"],result="F64:0:10"),"host-provided") is not None
+                or service(symbols["__GetTicksHP"],"host-required") is not None
+                or service(symbols["Free"],"host-provided") is not None):
+            raise ValueError("HCRT dependency does not respect the checked service ABI")
+        for name,(owner,state,detail) in status.items():
+            if state=="emitted" and detail.startswith(("checked:","graph:","cursor:")):
+                data=image.read(owner+".class")
+                if any(c in data for c in (b"air/runtime/Native",b"air/runtime/TaskContext",b"air/runtime/ModuleBlobs")):
+                    raise ValueError("Unscoped helper in checked HCRT class "+name)
+    print(f"HCRT inventory: {len(symbols)} entries, {len(policy)} host leaves excluded; clock imported safely.")
 
 
 def verify_frame_guard(binary, boot, work):
@@ -269,6 +541,12 @@ def main():
         options = dict(cwd=isolate, env={"PATH": "", "LC_ALL": "C"},
                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if args.callback:
+            terminal_branches(args.native.resolve(), native, env, java, options)
+            prompt_directives(args.native.resolve(), native, env, java, options)
+            directory_launch(args.native.resolve(), native, env, java, options)
+            large_include(args.native.resolve(), native, env, java, options)
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "callback-recursive", RECURSIVE_CASES, b"session 2 0 15\ndefinitions 3")
             persistent_cases(args.native.resolve(), native, env, java, options,
                              "callback-exports", CALLBACK_CASES, b"session 5 0 51\ndefinitions 6")
             persistent_cases(args.native.resolve(), native, env, java, options,
@@ -298,7 +576,16 @@ def main():
             print("Escaping addresses, uninitialized locals and invalid callback tokens rejected; prompt recovered.")
             return
         if args.automatic:
+            verify_environment(jar)
             verify_frame_guard(args.native.resolve(), args.boot.resolve(), work)
+            subprocess.run([jdk / "javac", "--release", "24", "-cp", jar, "-d", isolate,
+                            HERE / "prompt/CheckedExportOracle.java"], check=True, timeout=60)
+            subprocess.run([*java[:-1], "aiwnios.runtime.CheckedExportOracle"], cwd=isolate,
+                           env=options["env"], check=True, timeout=30)
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "graph-exports", GRAPH_CASES, b"session 5 2 51\ndefinitions 3")
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "checked-exports", CHECKED_CASES, b"session 8 0 51\ndefinitions 3")
             persistent_cases(args.native.resolve(), native, env, java, options,
                              "automatic-exports", AUTOMATIC_CASES, b"session 12 1 51\ndefinitions 1")
             return

@@ -61,6 +61,34 @@ def build(work, binary, boot, jdk, bindings=None):
     Free(asset);
   }
 """+marker)
+        # StreamDir is a source-location macro. Resolve it at the identifier
+        # token, not with a textual rewrite (quoted strings, comments, binary
+        # attachments and user defines must remain untouched).
+        front+=b'extern U8 *JvmLexSourceDir(U8 *);\n'
+        ident=b'  if (j & HTT_DEFINE_STR && !(cc->flags & CCF_NO_DEFINES)) {'
+        if implementation.count(ident)!=1: raise ValueError("Original lexer define path changed")
+        implementation=implementation.replace(ident,b"""
+  if (!tmph && !cc->local_var_entry && !(cc->flags&CCF_NO_DEFINES) &&
+      i==13 && !StrCmp(buf,"__CMD_LINE__")) {
+    cc->cur_i64=cc->flags&CCF_CMD_LINE && cc->lex_include_stk->depth<1;
+    cc->hash_entry=NULL;
+    cc->token=TK_I64;
+    goto lex_end;
+  }
+  if (!tmph && !cc->local_var_entry && !(cc->flags&CCF_NO_DEFINES) &&
+      i==8 && !StrCmp(buf,"__DIR__")) {
+    CLexFile *frame=cc->lex_include_stk;
+    while (frame->flags&LFSF_DEFINE && frame->next) frame=frame->next;
+    Free(cc->cur_str);
+    cc->cur_str=JvmLexSourceDir(frame->full_name);
+    i=0;
+    while (cc->cur_str[i]) i++;
+    cc->cur_str_len=i+1;
+    cc->hash_entry=NULL;
+    cc->token=TK_STR;
+    goto lex_end;
+  }
+"""+ident)
         start = implementation.index(b'    fbuf=ExtDft(cc->cur_str,"HC.Z");')
         end = implementation.index(b'\n\t    break;', start)
         implementation = (implementation[:start] +
@@ -73,7 +101,8 @@ def build(work, binary, boot, jdk, bindings=None):
         push = push.replace(b'  LexBackupLastChar(cc);',
             b'  if (cc->lex_include_stk->depth>=32) LexExcept(cc,"Include or macro nesting exceeds 32");\n  LexBackupLastChar(cc);')
         push = push.replace(b'StrNew(blkdev.tmp_filename);', b'StrNew("<define>");')
-        backup = lib[lib.index(b'U0 LexBackupLastChar('):lib.index(b'U0 LexPush(')]
+        backup = lib[:lib.index(b'U0 LexPush(')]
+        backup += (HERE/"PromptDirectives.HC").read_bytes()
         metadata = hashes[hashes.index(b'U0 HashSrcFileSet('):hashes.index(b'CHashGeneric *HashPublic(')]
         metadata = metadata.replace(b'MStrPrint("FL:%s,%d",tmpf->full_name,line_num)',
                                     b'JvmLexSourceLink(tmpf->full_name,line_num)')
@@ -82,8 +111,8 @@ def build(work, binary, boot, jdk, bindings=None):
         ext_string = lib[lib.index(b'U8 *LexExtStr('):]
         helpers = (b'extern U8 *JvmLexSourceLink(U8 *,I64);\n'+stack+backup+push+metadata+ext_string+
                    (HERE/'PromptTypeState.HC').read_bytes()+square)
-    methods = METHODS + (('LexFilePush','LexFilePop','LexBackupLastChar','LexIncludeStr','HashSrcFileSet','LexExtStr',
-                           'PromptTypeResolve','PromptTypeInfo','PromptRecordNew','PromptRecordMember','PromptBorrowHash','SqrI64') if source_files else ())
+    methods = METHODS + (('LexSkipIfBody','PrsStreamBlk','LexExpression','LexFilePush','LexFilePop','LexBackupLastChar','LexIncludeStr','HashSrcFileSet','LexExtStr',
+                           'PromptMakeDefine','PromptAttachDefine','PromptQueryDefine','PromptTypeResolve','PromptTypeInfo','PromptRecordNew','PromptRecordMember','PromptBorrowHash','SqrI64') if source_files else ())
     source.write_bytes(b'#define LEX_CALLER_SCRATCH 1\n#define TEXT_MODE 0\nextern U32 lex_zeros;\n'
         b'extern U8 *LexIncludeFileName(CCmpCtrl *cc,U8 *fbuf);\n'
         b'extern Bool LexSkipIfBody(CCmpCtrl *cc,I64 j,Bool break_on_else);\n'
@@ -117,12 +146,16 @@ def build(work, binary, boot, jdk, bindings=None):
     stub=work/'LexUnavailable.java'
     stub.write_text('\n'.join(stubs)+'\n')
     if bindings:
-        if not bindings.keys() <= UNAVAILABLE.keys() | {'LexExcept','JvmReadInclude','JvmLexSourceLink','JvmLexAttachment','JvmLexForget','PrsClassNew','MemberAdd','MemberLstNew'}:
+        if not bindings.keys() <= UNAVAILABLE.keys() | {'LexExcept','JvmReadInclude','JvmLexSourceLink','JvmLexSourceDir','JvmLexAttachment','JvmLexForget','PrsClassNew','MemberAdd','MemberLstNew'}:
             raise ValueError('only unavailable lexer services and diagnostic hook may be rebound')
         imports.update(bindings)
     if source_files:
-        for name in ('LexFilePop','LexIncludeStr','HashSrcFileSet','LexExtStr'):
+        for name in ('LexFilePop','LexIncludeStr','HashSrcFileSet','LexExtStr',
+                     'PrsStreamBlk','LexSkipIfBody','LexExpression'):
             imports.pop(name)
+        for name,sig in (('PrsKeyWord','J'),('COCInit','V'),('CirFreeAll','V'),
+                         ('LexExpressionI64','J'),('ExeCmdLine','J')):
+            imports[name]=f'HolyCLoop.{name}:(J){sig}'
     flags=[x for n,t in imports.items() for x in ('--import',f'{n}={t}')]
     for name in ('lex_zeros','cmp',*('char_bmp_'+n for n in TABLES)):
         flags+=['--data-import',f'{name}={HOST}.{name}:()J']

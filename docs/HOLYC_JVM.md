@@ -84,26 +84,40 @@ the JVM, or turn the whole operating environment into a Java library.
 
 ## Automatically populate HCRT exports
 
-The desktop and prompt images built by `tools/build-jvm-image.py` read the
-native HCRT function inventory, including source links and parameter defaults,
-at build time. For each eligible scalar routine they recover the original
-source body and its HCRT function dependencies from the staged kernel sources,
-then compile that closure through the ordinary HolyC/AIR JVM exporter. This is
-offline generation: the running JAR does not need a native compiler or Wasm.
+The default desktop and prompt builds in `tools/build-jvm-image.py` enable
+the JVM image sink for the existing native `-db` capture pass. An ordinary
+native build has no extra output. The original HolyC `Cmp` processes
+`STAGE1.HC` in its normal include and preprocessor order. Each named function
+hands its typed CIR to the regular AIR lowerer with the JVM return ABI, then
+the native ABI. At the end of the AOT scope the sink checks the final symbol
+identity and definition offset, links resolved calls, and emits a class for
+each supported dependency closure. It never searches source text or
+recompiles snippets to discover calls. Runtime prompt compilation is a
+separate JVM-resident frontend; this is not yet a self-hosting JVM bootstrap.
 
-The generated `hcrt-auto.tsv` records what was emitted and why other symbols
-were skipped. The JVM binds only the named method from each successful
-generated class and checks its exact descriptor against the native inventory.
-Existing checked host and HCRT adapters take precedence. No raw executable
-addresses or arbitrary class scans are used to make runtime bindings.
+`hcrt-auto.tsv` covers the loaded HCRT inventory, including rejected symbols
+and platform services. Only classes matching that inventory, its parameter
+defaults and the recorded layouts enter the JAR. Existing checked host and
+HCRT adapters take precedence. An emitted class therefore does not imply
+a new runtime binding. Use the audit below to count actual bindings. Standalone
+tests starting with a native boot directory but no `air-image` stage repeat
+one isolated `-db` build and require a byte-identical `HCRT2.BIN`.
 
-`--module --frame-only` allows scalar routines to spill into bounded private
-frames. It rejects pointer parameters/results, unbound memory loads or stores,
-external data, and indirect call mappings. This is deliberately not generic
-parity for pointer, callback, varargs, asm, kernel, or platform ABIs. A routine
-whose exact source or dependency closure cannot be resolved is reported, not
-silently replaced. The source locator deliberately supports ordinary named
-kernel definitions; it does not reconstruct arbitrary preprocessor scopes.
+`prompt/hcrt_environment.tsv` under `tests/backend/jvm` excludes environment
+services and hardware operations. A host-provided service still requires an
+explicit compatible Java import. Scalar routines may spill into bounded
+private frames. A compatible fixed-layout data pointer uses the scoped
+`LiveDataMemory.Checked` path for every access, with the same discipline
+throughout its closure. Unresolved data, indirect calls, pointer lifetimes,
+callback and variadic ABIs remain outside this automatic pass. The runtime
+does not load native addresses or need a native compiler or Wasm.
+
+To exercise the initial compile with and without the side output, including
+a macro call and an inactive branch in a temporary HCRT source tree:
+
+```sh
+python3 tests/backend/jvm/test_hcrt_image.py --native /path/to/aiwnios --jdk /path/to/jdk
+```
 
 To check the generated exports against native Aiwnios (same source and boot
 image as the export):
@@ -118,6 +132,34 @@ The regression also verifies that a scalar argument cast to a pointer cannot
 bypass the private-frame exporter. On this x64 checkpoint, build the native
 oracle with `AIWN_JVM_HCRT_PROBE=ON`, `AIWN_BOOT_DEBUG=ON` and `AIWN_LTO=ON`;
 the non-LTO bootstrap currently fails in native `Misc_Caller`.
+
+## Link trusted desktop modules
+
+During packaging, `DesktopLinks` joins existing desktop AIR methods to their
+native source unit, typed ABI, JVM descriptor and a reviewed set of direct
+call edges. `hcrt-links.tsv` records the resulting providers and module
+digests. An owner digest detects a stale pairing, not unsafe code. This
+path trusts the build's own desktop modules. Its effect classification
+ignores ordinary AIR frame, memory and numeric intrinsics and does not
+prove bounds or transitive effects for arbitrary bytecode. It is separate
+from the checked Cmp closure exporter above.
+
+Live callers must use the active task, in-range pixels and owned scroll
+storage. Window geometry updates require the existing task lock, while the
+higher-level task update takes that lock itself. The document constructor
+rolls back partial allocations. Document distance and deletion accept
+only tracked, unlocked, empty documents with intact list sentinels. Rich
+editing, nonempty lists and foreign documents are not supported here.
+
+This Linux test pins all 12 reviewed name/owner/descriptor/source/effect
+rows and fails on unexpected additions. It tests exclusion rules, constructor
+rollback and stale aliases, compares a native HCRT run to actual JVM desktop
+output, and verifies prompt recovery after invalid inputs. Requires Xvfb.
+
+```sh
+python3 tests/backend/jvm/test_desktop_links.py AiwniosGraphics.jar \
+  --jdk /path/to/jdk --native /path/to/aiwnios --boot /path/to/boot
+```
 
 ## Desktop audio
 

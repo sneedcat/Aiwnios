@@ -1,6 +1,5 @@
 package aiwnios.runtime;
 
-import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -37,10 +36,10 @@ final class HcrtDevices {
     }
 
     private static long abi(int field) {return HcrtRaster.layout(field);}
-    private static long field(MemorySegment record,int i) {return record.get(LONG,abi(i));}
-    private MemorySegment device(long address) {
+    private static long field(DataHeap.View record,int i) {return record.get(LONG,abi(i));}
+    private DataHeap.View device(long address) {
         HcrtRaster.context(false,address);
-        return heap.allocation(address).asSlice(0,abi(0));
+        return heap.viewBase(address).asSlice(0,abi(0));
     }
 
     private void own(long address,boolean alias) {

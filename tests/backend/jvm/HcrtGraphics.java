@@ -415,16 +415,16 @@ public final class HcrtGraphics implements AutoCloseable {
     }
 
     // Only graphics-owned storage and scoped DataHeap blocks can enter these host APIs.
-    private MemorySegment span(long address) {
+    private DataHeap.View span(long address) {
         for (MemorySegment s : new MemorySegment[]{gr,winmgr,stdPalette,currentPalette,manager,drawTask,ode,setPalette,oldMouse,clickOrigin,music,autoComplete,menuEntry,printable}) {
             long off=address-s.address();
-            if (Long.compareUnsigned(off,s.byteSize())<0) return s.asSlice(off);
+            if (Long.compareUnsigned(off,s.byteSize())<0) return heap.view(s.asSlice(off));
         }
         var mouse=HcrtMouse.stateTail(address);
-        return mouse!=null?mouse:heap.allocationTail(address);
+        return mouse!=null?heap.view(mouse):heap.viewTail(address);
     }
 
-    private MemorySegment required(long address,long size) {
+    private DataHeap.View required(long address,long size) {
         var s=span(address);
         if (s==null) throw new IllegalArgumentException("Unowned guest graphics address");
         return s.asSlice(0,size);
@@ -495,8 +495,16 @@ public final class HcrtGraphics implements AutoCloseable {
             // Gs points at the current CCPU in the 64-entry boot array.
             g.reads.add(g.heap.publishReadOnly(g.cpuAddress,g.cpuBytes/64,NativeMemory::load));
             g.reads.add(g.heap.publishScalars(g.music));
+            for(var pointer:List.of(g.drawTask,g.manager))
+                g.reads.add(g.heap.publishReadOnly(pointer.address(),pointer.byteSize(),NativeMemory::load));
+            g.reads.add(g.heap.publishReadOnly(g.gr.address(),g.gr.byteSize(),NativeMemory::load));
+            long mouse=HcrtMouse.mouse();
+            g.reads.add(g.heap.publishReadOnly(mouse,HcrtMouse.stateTail(mouse).byteSize(),NativeMemory::load));
+            g.reads.add(g.heap.publishReadOnly(HcrtKeyboard.keyboard(),HcrtKeyboard.keyboardBytes(),NativeMemory::load));
         }
-        return java.util.Map.of("winmgr",g.winmgr.address(),"cnts",g.countAddress,"music",g.music.address());
+        return java.util.Map.of("winmgr",g.winmgr.address(),"cnts",g.countAddress,"music",g.music.address(),
+            "gr",g.gr.address(),"ms",HcrtMouse.mouse(),"kbd",HcrtKeyboard.keyboard(),
+            "sys_task_being_scrn_updated",g.drawTask.address(),"sys_winmgr_task",g.manager.address());
     }
 
     public static long graphics() { return active().gr.address(); }
@@ -529,7 +537,7 @@ public final class HcrtGraphics implements AutoCloseable {
     public static long isValidPtr(long address) {
         var g=active();
         if (address==0) return 0;
-        try { return g.heap.allocation(address).byteSize()>=g.taskBytes ? 1 : 0; }
+        try { return g.heap.payloadSize(address)>=g.taskBytes ? 1 : 0; }
         catch(IllegalArgumentException notLive) { return 0; }
     }
     public static void free(long address) { if(address!=0) DataHeap.free(address); }
@@ -542,23 +550,23 @@ public final class HcrtGraphics implements AutoCloseable {
     }
     public static long memSetU16(long dst,long value,long count) {
         var s=active().required(dst,Math.multiplyExact(count,2));
-        for(long i=0;i<count;i++) s.setAtIndex(SHORT,i,(short)value);
+        for(long i=0;i<count;i++) s.set(SHORT,i*2,(short)value);
         return dst;
     }
     public static long memSetU32(long dst,long value,long count) {
         var s=active().required(dst,Math.multiplyExact(count,4));
-        for(long i=0;i<count;i++) s.setAtIndex(INT,i,(int)value);
+        for(long i=0;i<count;i++) s.set(INT,i*4,(int)value);
         return dst;
     }
     public static long memCpy(long dst,long src,long count) {
         var g=active();
         var target=g.required(dst,count);
         var source=g.span(src);
-        if (source!=null) MemorySegment.copy(source,0,target,0,count);
+        if (source!=null) DataHeap.View.copy(source,0,target,0,count);
         else {
             var bytes=ModuleBlobs.readBytes(g.guest,src,Math.toIntExact(count));
             if (bytes==null) throw new IllegalArgumentException("Unowned guest graphics MemCpy source");
-            MemorySegment.copy(MemorySegment.ofArray(bytes),0,target,0,count);
+            DataHeap.View.copy(MemorySegment.ofArray(bytes),0,target,0,count);
         }
         return dst;
     }
@@ -616,6 +624,25 @@ public final class HcrtGraphics implements AutoCloseable {
             new String(bytes,java.nio.charset.StandardCharsets.US_ASCII).strip());
     }
 
+    /** The native scheduler replaces a focused task's saved IP with Break.
+     * Here resume at a cooperative boundary, after guest code has restored
+     * its idle state. Do not steal a break from another task or consume it
+     * while delivery is locked. The keyboard owns the actual KBCb flag. */
+    public static void applicationCheckpoint(long bit,long taskFlags,long deferred,
+                                              long inhibit,long noFocus) {
+        var g=ACTIVE.get();
+        if(g==null || g.applications==null) return;
+        long flags=HcrtKeyboard.breakFlags();
+        if((NativeMemory.load(flags,8)&(1L<<bit))==0) return;
+        long self=TaskContext.load(0,0xf0);
+        if(self==0 || NativeMemory.load(g.focusCell,8)!=self) return;
+        var task=DataHeap.currentOwner().allocation(self);
+        if((task.get(INT,taskFlags)&deferred)!=0 || (task.get(INT,inhibit)&noFocus)!=0) return;
+        // Locked BTR uses the same native word and CAS as generated KBCb.
+        if(NativeMemory.bitOp(flags,bit,5)!=0)
+            GuestExceptions.raise(0x6b61657242L,0); // 'Break', low byte first
+    }
+
     public static void settingsPutExcept(long caught) throws Exception {
         var message="Except: 0x"+Long.toHexString(GuestExceptions.code())+"\n";
         var g=active();
@@ -651,7 +678,7 @@ public final class HcrtGraphics implements AutoCloseable {
             }
         }
         if(words!=0) {
-            var list=g.heap.allocationTail(words);
+            var list=g.heap.viewTail(words);
             if(list==null || list.byteSize()<2)
                 throw new IllegalArgumentException("Invalid HolyC lyrics list");
             long len=Math.min(list.byteSize(),1L<<20);
@@ -706,6 +733,73 @@ public final class HcrtGraphics implements AutoCloseable {
         }
     }
 
+    private static final class Modal {
+        static final Class<?> guest;
+        static final MethodHandle input;
+        static {
+            try {
+                guest=Class.forName("HcrtGameModal");
+                input=MethodHandles.publicLookup().findStatic(Class.forName("HcrtGameInput"),"GetChar",
+                    MethodType.methodType(long.class,long.class,long.class,long.class));
+            } catch(ReflectiveOperationException ex) {throw new ExceptionInInitializerError(ex);}
+        }
+    }
+
+    private static String dialogText(long p) {
+        if(p==0) return "";
+        byte[] array=ModuleBlobs.readCString(Modal.guest,p);
+        if(array==null) array=active().cString(p);
+        if(array.length>8192) throw new IllegalArgumentException("Modal text too long");
+        return new String(array,java.nio.charset.StandardCharsets.ISO_8859_1);
+    }
+
+    public static void printInteger(long label,long value) {
+        System.out.printf(java.util.Locale.ROOT,"%s:%d%n",dialogText(label),value);
+    }
+    public static void printFloat(long label,double value) {
+        System.out.printf(java.util.Locale.ROOT,"%s:%f%n",dialogText(label),value);
+    }
+
+    public static long promptUpper(long ch) {
+        if(applicationInputOpen()==0) throw new DesktopClosed();
+        return ch>='a' && ch<='z'?ch-32:ch;
+    }
+
+    /** The shell is a plain-text DolDoc. Keep visible labels, not style codes. */
+    private static String plain(String source) {
+        return source.replace("$$","$").replaceAll("\\$TX[^$]*?\"([^\"]*)\"\\$","$1")
+            .replaceAll("\\$[A-Z][^$\\n]{0,80}\\$","").replace('\t',' ');
+    }
+
+    public static void promptWrite(long p) throws Exception {
+        String text=plain(dialogText(p));
+        for(int i=0;i<text.length();i++) applicationEcho(text.charAt(i));
+    }
+
+    public static long popupOne(long button,long value,long header,long footer) throws Throwable {
+        return popupTwo(button,value,0,0,header,footer);
+    }
+
+    public static long popupTwo(long first,long a,long second,long b,long header,long footer) throws Throwable {
+        String primary=dialogText(first),secondary=dialogText(second);
+        String description=plain(dialogText(header)+"\n"+dialogText(footer)).strip();
+        var desktop=active().desktop;
+        if(desktop==null) throw new IllegalStateException("PopUp needs a live guest display");
+        try(var overlay=desktop.dialog(description,primary,secondary)) {
+            while(applicationInputOpen()!=0) {
+                long ch=(long)Modal.input.invokeExact(0L,0L,0L);
+                if(ch==27 || ch==28) return -1;
+                if(ch==10 || ch==13 || ch==32 || ch=='1' || matches(primary,ch)) return a;
+                if(second!=0 && (ch=='2' || matches(secondary,ch))) return b;
+            }
+            return -1;
+        }
+    }
+
+    private static boolean matches(String label,long ch) {
+        return !label.isEmpty() && Character.toUpperCase(label.charAt(0))==Character.toUpperCase((char)ch);
+    }
+
     public static long applicationInputOpen() {
         var g=active();
         return g.desktop!=null && !g.desktop.closeRequested()?1:0;
@@ -742,7 +836,7 @@ public final class HcrtGraphics implements AutoCloseable {
         var current=active();
         byte[] bytes=current.cString(source);
         var target=current.required(destination,bytes.length+1L);
-        MemorySegment.copy(MemorySegment.ofArray(bytes),0,target,0,bytes.length);
+        DataHeap.View.copy(MemorySegment.ofArray(bytes),0,target,0,bytes.length);
         target.set(BYTE,bytes.length,(byte)0);
         return destination;
     }

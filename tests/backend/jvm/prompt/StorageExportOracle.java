@@ -14,6 +14,43 @@ public final class StorageExportOracle {
         throw new AssertionError("Incomplete guest operand accepted");
     }
 
+    private static void vectors(MethodHandle sub) throws Throwable {
+        try(var heap=DataHeap.shared(8192)) {
+            long task=heap.registerHeap();
+            try(var scope=heap.enter(task)) {
+                long first=DataHeap.calloc(48,0),second=first+24;
+                long out=DataHeap.enterFrame(24);
+                try {
+                    for(int i=0;i<3;i++) {
+                        LiveDataMemory.storeF64(first+8*i,10+i);
+                        LiveDataMemory.storeF64(second+8*i,2*i);
+                    }
+                    if((long)sub.invokeExact(out,first,second)!=out) throw new AssertionError("Wrong result pointer");
+                    reject(sub,out+1,first,second);
+                    reject(sub,out,second+1,first);
+                    reject(sub,out,first,second+1);
+                    reject(sub,out,first,Long.MAX_VALUE);
+                    for(int i=0;i<3;i++) if(LiveDataMemory.loadF64(out+8*i)!=10-i)
+                        throw new AssertionError("Bad vector result or partial write");
+                    var failure=new java.util.concurrent.atomic.AtomicReference<Throwable>();
+                    Thread.ofVirtual().start(()->{
+                        try(var other=heap.enter(task)) {
+                            reject(sub,out,first,second);
+                            reject(sub,first,out,second);
+                            reject(sub,first,second,out);
+                        } catch(Throwable ex) {failure.set(ex);}
+                    }).join();
+                    if(failure.get()!=null) throw failure.get();
+                    long alias=(long)sub.invokeExact(first,first,first);
+                    if(alias!=first || LiveDataMemory.loadF64(first)!=0)
+                        throw new AssertionError("Aliased operands changed semantics");
+                } finally {DataHeap.leaveFrame(out);}
+                reject(sub,first,second,out);
+                DataHeap.free(first);
+            }
+        }
+    }
+
     private static void readOnlyGlobals(DataHeap heap) throws Exception {
         try(var arena=java.lang.foreign.Arena.ofConfined()) {
             var bytes=arena.allocate(16,8);
@@ -87,11 +124,36 @@ public final class StorageExportOracle {
         }
     }
 
+    private static void guestMemory() {
+        try (var heap = DataHeap.shared(1 << 20);
+             var scope = heap.enter(heap.registerHeap())) {
+            long head = DataHeap.guestAlloc(24, 0), node = DataHeap.guestAlloc(24, 0);
+            LiveDataMemory.MemSetU64(head, 51, 3);
+            LiveDataMemory.MemCpy(node, head, 24);
+            if (LiveDataMemory.MemCmp(head, node, 24) != 0 || LiveDataMemory.Bts(node, 2) != 0 ||
+                LiveDataMemory.load(node, 8) != 55 || LiveDataMemory.load(head, 8) != 51)
+                throw new AssertionError("Guest copy or bit operation crossed a slot boundary");
+            LiveDataMemory.QueInit(head);
+            LiveDataMemory.QueIns(node, head);
+            if (LiveDataMemory.QueCnt(head) != 1) throw new AssertionError("Guest queue insertion");
+            LiveDataMemory.QueRem(node);
+            DataHeap.free(node);
+            if (LiveDataMemory.QueCnt(head) != 0) throw new AssertionError("Guest queue removal");
+            try {
+                LiveDataMemory.MemCpy(node, head, 8);
+                throw new AssertionError("Bulk write to a released slot");
+            } catch (IndexOutOfBoundsException expected) {}
+            DataHeap.free(head);
+        }
+    }
+
     public static void main(String[] args) throws Throwable {
         var loader = StorageExportOracle.class.getClassLoader();
         var methods = new HashMap<String, MethodHandle>();
         for (var entry : KernelExports.desktop(loader, Class.forName("HcrtGamePrimitives")))
             methods.put(entry.signature().name(), entry.handle());
+        vectors(methods.get("D3Sub"));
+        guestMemory();
         try (var heap = new DataHeap(256L * 1024); var scope = heap.enter(heap.registerHeap())) {
             long left = DataHeap.calloc(8, 0), right = DataHeap.calloc(8, 0);
             interiorScalars();

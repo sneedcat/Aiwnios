@@ -50,7 +50,14 @@ def export(work, binary, boot):
     stage.mkdir()
     for name in ("Src", "Doc", "God", "HCRT2.BIN", "HCRT2.DBG.Z"):
         (stage / name).symlink_to((boot / name).resolve())
-    (stage / "KernelTypeOracle.HC").write_bytes((HERE / "KernelTypeOracle.HC").read_bytes())
+    # JVMConstOracle copies scalar literals only. For the HCRT window,
+    # scan-code, signed minimum and raster flag families, ask the compiler for
+    # their evaluated integers, not the host language or a second parser.
+    header = (boot / "Src/KernelA.HH").read_bytes()
+    names = re.findall(rb"(?m)^#define[ \t]+((?:WIG|SCF|ROP)_[A-Z0-9_]+|I(?:8|16|32|64)_MIN|GR_Z_ALL|GR_SCALE|TEXT_ROWS|TEXT_COLS)[ \t]+", header)
+    computed = b"".join(b'"literal ' + name + b' %d\\n",' + name + b';\n' for name in sorted(set(names)))
+    oracle = (HERE / "KernelTypeOracle.HC").read_bytes()
+    (stage / "KernelTypeOracle.HC").write_bytes(oracle.replace(b"// JVM_COMPUTED_CONSTANTS", computed))
     env = {k: v for k, v in os.environ.items() if not k.startswith("AIWN_")}
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
                AIWN_BLOCK_BACKEND="1", AIWN_BLOCK_STRICT="1")
@@ -97,8 +104,7 @@ def export(work, binary, boot):
     # Hash bucket enumeration order is not meaningful.
     rows.sort(key=lambda p: p[1])
     (work / RESOURCE).write_bytes(b"AIWNIOS-KERNEL-TYPES-1\n" + b"\n".join(b"\t".join(p) for p in rows) + b"\n")
-    # All source harvesting and AIR emission is offline, tied to the same
-    # native image that supplied the live hash table and function ABI.
+    # Link Cmp's AOT side output against the ABI from this native image.
     import sys
     subprocess.run([sys.executable,HERE/"auto_hcrt.py",binary,boot,work],
                    check=True,timeout=180,env=env)
@@ -120,9 +126,26 @@ def compile_guest(work, binary, boot, root):
     methods = ["JvmKernelDeclareType", "JvmKernelScalar", "JvmKernelAddMember",
                "JvmKernelAddDim", "JvmKernelFirstDim", "JvmKernelSetBase",
                "JvmKernelCallback", "JvmKernelCallbackArg", "JvmKernelInspectMember", "JvmKernelBindLiteral"]
+    # Match the guest's own '*'/'?' handling and date conversion rather
+    # than Java glob/host locale behavior. The Unix epoch is 1 January 1970,
+    # i.e. the native YearStartDate in the high word of CDate.
+    def body(unit, start):
+        src = (boot / "Src" / unit).read_bytes()
+        first = src.index(start)
+        return src[first:src.index(b"\n}", first) + 2] + b"\n"
+    guest = work / "KernelTypes.HC"
+    date = body("KDate.HC", b"CDate Unix2CDate(")
+    if date.count(b'Str2Date("1/1/1970")') != 1:
+        raise ValueError("Unexpected Unix2CDate epoch")
+    guest.write_bytes(body("StrA.HC", b"Bool WildMatch(")
+                      + body("DskStrA.HC", b"U8 *FileExtDot(")
+                      + body("KDate.HC", b"I64 YearStartDate(")
+                      + date.replace(b'Str2Date("1/1/1970")', b'(YearStartDate(1970)<<32)')
+                      + (HERE / "KernelTypes.HC").read_bytes())
+    methods += ["WildMatch", "FileExtDot", "YearStartDate", "Unix2CDate", "JvmDirEntry"]
     args = [sys.executable, root / "tools/holyc-to-jvm.py", "--module", "--unsafe",
             "--data-import", "cmp=aiwnios/runtime/HolyCLexHost.cmp:()J"]
     for name, binding in imports.items():
         args.extend(("--import", f"{name}={binding}"))
-    subprocess.run([*args, binary, boot, HERE / "KernelTypes.HC", ",".join(methods),
+    subprocess.run([*args, binary, boot, guest, ",".join(methods),
                     work / "HolyCKernelTypes.class"], check=True, timeout=60)

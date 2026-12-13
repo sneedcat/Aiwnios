@@ -249,7 +249,13 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
         boot_opts = []
         if task_init:
             env["AIWN_HCRT_TASK_RECORD"] = "1"
-        log = bootstrap(binary, root, env)
+        # Attach the classfile sink to Cmp itself. Keep capture options out
+        # of later command compiles, or a child could reopen this scope.
+        capture_env = env.copy()
+        if prompt or guest_shell:
+            from prompt.auto_hcrt import image_env
+            capture_env.update(image_env(root/"air-image"))
+        log = bootstrap(binary, root, capture_env)
         check = inventory(root/"HCRT2.BIN", baseline_limit)
         validate(check)
         if capture != check[-1][:len(capture)]:

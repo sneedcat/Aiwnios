@@ -224,7 +224,9 @@ def export(binary, root, out, env, markup=False):
         "DocScanLine","JvmDocShellAttach","JvmDocShellDetach","JvmDocShellRead","JvmDocShellLine","JvmDocShellEnd","JvmDocShellPutS",
     ]
     imports={
-        "CAlloc":f"{HEAP}.calloc:(JJ)J","MAlloc":f"{HEAP}.malloc:(JJ)J",
+        # Both DataHeap allocators supply zeroed bytes. Live constructor
+        # scopes record partial objects and fail before generated null access.
+        "CAlloc":f"{HEAP}.objectPart:(JJ)J","MAlloc":f"{HEAP}.objectPart:(JJ)J",
         "Free":f"{HOST}.free:(J)V","MemCpy":f"{HOST}.copy:(JJJ)J",
         "StrLen":f"{HOST}.length:(J)J","StrCmp":f"{HOST}.compare:(JJ)J",
         "StrCpy":f"{HOST}.stringCopy:(JJ)J",

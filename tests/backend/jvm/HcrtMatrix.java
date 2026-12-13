@@ -50,7 +50,7 @@ public final class HcrtMatrix {
     private static long dc(long address) throws ReflectiveOperationException {
         if (address != 0) {
             long bytes = (long) Class.forName("HcrtMatrixProduct").getMethod("MatrixDCBytes").invoke(null);
-            var tail = DataHeap.currentOwner().allocationTail(address);
+            var tail = DataHeap.currentOwner().viewTail(address);
             if (tail == null || tail.byteSize() < bytes)
                 throw new IndexOutOfBoundsException("HolyC CDC exceeds owned guest storage");
         }
@@ -66,12 +66,12 @@ public final class HcrtMatrix {
 
     // Null denotes an active statically emitted frame, whose bytes can only be
     // processed via NativeMemory's thread-bound borrow helpers.
-    private static MemorySegment span(long address, int bytes) {
+    private static DataHeap.View span(long address, int bytes) {
         if (address == 0 || bytes < 1 || bytes > MATRIX)
             throw new IllegalArgumentException("Invalid HolyC matrix range");
         long stack = NativeMemory.frameBytesRemaining(address);
         if (stack >= bytes) return null;
-        var tail = DataHeap.currentOwner().allocationTail(address);
+        var tail = DataHeap.currentOwner().viewTail(address);
         if (tail == null || tail.byteSize() < bytes)
             throw new IndexOutOfBoundsException("HolyC matrix exceeds owned guest storage");
         return tail.asSlice(0, bytes);
@@ -93,11 +93,11 @@ public final class HcrtMatrix {
         int count = Math.toIntExact(size);
         var target = span(dst, count);
         var source = span(src, count);
-        if (target != null && source != null) MemorySegment.copy(source, 0, target, 0, count);
+        if (target != null && source != null) DataHeap.View.copy(source, 0, target, 0, count);
         else {
             var data = source == null ? NativeMemory.readFrame(src, count) : source.toArray(ValueLayout.JAVA_BYTE);
             if (target == null) NativeMemory.writeFrame(dst, data, count);
-            else MemorySegment.copy(MemorySegment.ofArray(data), 0, target, 0, count);
+            else DataHeap.View.copy(MemorySegment.ofArray(data), 0, target, 0, count);
         }
         return dst;
     }

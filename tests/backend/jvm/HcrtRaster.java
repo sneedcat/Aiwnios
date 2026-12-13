@@ -28,8 +28,8 @@ public final class HcrtRaster {
         }
     }
 
-    private static MemorySegment range(long address,long size) {
-        var tail=DataHeap.currentOwner().allocationTail(address);
+    private static DataHeap.View range(long address,long size) {
+        var tail=DataHeap.currentOwner().viewTail(address);
         if(tail==null || size<0 || tail.byteSize()<size)
             throw new IllegalArgumentException("Invalid guest raster storage");
         return tail.asSlice(0,size);
@@ -97,7 +97,7 @@ public final class HcrtRaster {
     public static void borrowLighting(long target,long dc,long a,long b,long c,long color) {
         int bytes=Math.toIntExact(Layout.ABI[20]);
         var owner=DataHeap.currentOwner();
-        if(owner.containsRange(a,bytes) && owner.containsRange(b,bytes) && owner.containsRange(c,bytes)) {
+        if(owner.containsTriple(a,b,c,bytes)) {
             NativeCalls.invokeManaged(target,new long[]{dc,a,b,c,color},"JJJJJ:J");
             return;
         }
@@ -116,7 +116,7 @@ public final class HcrtRaster {
                 points[i]=copy+bytes*i;
                 for(int j=0;j<i;j++) if(source[i]==source[j]) points[i]=points[j];
                 var before=MemorySegment.ofArray(NativeMemory.readFrame(source[i],bytes));
-                MemorySegment.copy(before,0,range(points[i],bytes),0,bytes);
+                DataHeap.View.copy(before,0,range(points[i],bytes),0,bytes);
             }
             NativeCalls.invokeManaged(target,new long[]{dc,points[0],points[1],points[2],color},"JJJJJ:J");
             for(int i=0;i<3;i++)
@@ -138,7 +138,7 @@ public final class HcrtRaster {
         for(long i=0;i<count;i++) for(long k=0;k<3;k++) bounded(data.get(INT,i*width+4*k));
     }
 
-    static void indices(long vertices,long faces,MemorySegment data) {
+    static void indices(long vertices,long faces,DataHeap.View data) {
         long width=Layout.ABI[21], member=Layout.ABI[22];
         for(long i=0;i<faces;i++) for(long j=0;j<3;j++) {
             int vertex=data.get(INT,i*width+member+4*j);
@@ -212,6 +212,57 @@ public final class HcrtRaster {
         return dc;
     }
 
+    public static double argument(double x,double y) { return Math.atan2(y,x); }
+
+    static long depth(long value) {
+        return value==Integer.MAX_VALUE/2 ? value : bounded(value); // GR_Z_ALL
+    }
+
+    static double angle(double value) {
+        if(!Double.isFinite(value) || Math.abs(value)>1L<<20)
+            throw new IllegalArgumentException("Invalid HolyC drawing angle");
+        return value;
+    }
+
+    private static long optionalWord(long p) {
+        if(p!=0) range(p,8);
+        return p;
+    }
+
+    private static long currentTask(long task) {
+        if(task!=0 && task!=air.runtime.TaskContext.load(0,0xf0))
+            throw new IllegalArgumentException("Only the current task's input queue is available");
+        return task;
+    }
+
+    private static long optionalTask(long p) {
+        if(p!=0) range(p,layout(12));
+        return p;
+    }
+
+    public static void floodOverflow() { throw new IllegalArgumentException("HolyC flood stack exhausted"); }
+
+    private static long flood(MethodHandle fill,long address,long x,long y,long negate,long z,long db) throws Throwable {
+        long dc=context(false,address);
+        var state=range(dc,layout(0));
+        long pixels=(long)state.get(INT,layout(2))*state.get(INT,layout(3));
+        if(db!=0) range(db,pixels*4);
+        try(var scope=new HcrtSprite.DrawScope()) {
+            return (long)fill.invokeExact(dc,bounded(x),bounded(y),negate,depth(z),db);
+        }
+    }
+
+    private static long curve(MethodHandle generated,long address,long ctrl,long count,long closed) throws Throwable {
+        points(count,ctrl);
+        long dc=context(false,address);
+        var state=range(dc,layout(0));
+        int flags=state.get(INT,layout(4));
+        try(var scope=new HcrtSprite.DrawScope()) {
+            try {return (long)generated.invokeExact(dc,ctrl,count,closed);}
+            finally {state.set(INT,layout(4),flags);}
+        }
+    }
+
     public static MethodHandle checked(String name,MethodHandle method) throws ReflectiveOperationException {
         var lookup=MethodHandles.lookup();
         var validate=lookup.findStatic(HcrtRaster.class,"context",MethodType.methodType(long.class,boolean.class,long.class));
@@ -220,6 +271,45 @@ public final class HcrtRaster {
         var dest=MethodHandles.insertArguments(validate,0,false);
         var image=MethodHandles.insertArguments(validate,0,true);
         return switch(name) {
+            case "DCTransform" -> MethodHandles.filterArguments(method,0,lookup.findStatic(
+                HcrtRaster.class,"spriteContext",MethodType.methodType(long.class,long.class)),word,word,word);
+            case "Gr2Bezier","Gr3Bezier","Gr2Bezier3","Gr3Bezier3",
+                 "Gr2BSpline","Gr3BSpline","Gr2BSpline3","Gr3BSpline3" -> {
+                boolean fixed=name.contains("Bezier");
+                if(fixed) method=MethodHandles.dropArguments(method,2,long.class,long.class);
+                var curve=lookup.findStatic(HcrtRaster.class,"curve",
+                    method.type().insertParameterTypes(0,MethodHandle.class)).bindTo(method);
+                yield fixed?MethodHandles.insertArguments(curve,2,name.startsWith("Gr2")?3L:4L,0L):curve;
+            }
+            case "FlushMsgs" -> MethodHandles.filterArguments(method,0,lookup.findStatic(HcrtRaster.class,
+                "currentTask",MethodType.methodType(long.class,long.class)));
+            case "ScanChar" -> method;
+            case "ScanMsg","GetMsg" -> {
+                var optional=lookup.findStatic(HcrtRaster.class,"optionalWord",MethodType.methodType(long.class,long.class));
+                var self=lookup.findStatic(HcrtRaster.class,"currentTask",MethodType.methodType(long.class,long.class));
+                yield MethodHandles.filterArguments(MethodHandles.filterArguments(method,0,optional,optional),3,self);
+            }
+            case "GetKey" -> MethodHandles.filterArguments(method,0,lookup.findStatic(HcrtRaster.class,
+                "optionalWord",MethodType.methodType(long.class,long.class)));
+            case "R2P","P2R" -> {
+                var optional=lookup.findStatic(HcrtRaster.class,"optionalWord",MethodType.methodType(long.class,long.class));
+                yield MethodHandles.filterArguments(method,0,optional,optional);
+            }
+            case "Seed" -> MethodHandles.filterArguments(method,1,lookup.findStatic(HcrtRaster.class,"optionalTask",
+                MethodType.methodType(long.class,long.class)));
+            case "GrFloodFill" -> lookup.findStatic(HcrtRaster.class,"flood",
+                method.type().insertParameterTypes(0,MethodHandle.class)).bindTo(method);
+            case "Line" -> MethodHandles.filterArguments(MethodHandles.filterArguments(method,1,
+                coordinate,coordinate,coordinate,coordinate,coordinate,coordinate),8,coordinate,coordinate);
+            case "DCSymmetry3Set","GrLine","GrRect","GrBorder","GrEllipse","GrEllipse3","GrCircle3","GrArrow3" -> {
+                var angle=lookup.findStatic(HcrtRaster.class,"angle",MethodType.methodType(double.class,double.class));
+                var depth=lookup.findStatic(HcrtRaster.class,"depth",MethodType.methodType(long.class,long.class));
+                for(int i=1;i<method.type().parameterCount();i++) {
+                    boolean z=name.endsWith("3") && (i==3 || name.equals("GrArrow3") && i==6);
+                    method=MethodHandles.filterArguments(method,i,method.type().parameterType(i)==double.class?angle:z?depth:coordinate);
+                }
+                yield MethodHandles.filterArguments(method,0,dest);
+            }
             case "GrFillPoly3","Gr3Mesh" -> {
                 var guarded=lookup.findStatic(HcrtRaster.class,name.equals("Gr3Mesh")?"mesh":"polygon",
                     method.type().insertParameterTypes(0,MethodHandle.class));
@@ -274,7 +364,7 @@ public final class HcrtRaster {
             if(z==0) throw new OutOfMemoryError("HolyC raster depth fixture");
             dc.set(LONG,abi[6],z);
             var depth=range(z,4*4096);
-            for(long i=0;i<4096;i++) depth.setAtIndex(INT,i,Integer.MAX_VALUE);
+            for(long i=0;i<4096;i++) depth.set(INT,i*4,Integer.MAX_VALUE);
             dc.set(LONG,abi[10],callback.handle());
             long result=(long)sample.invokeExact(address);
             var pixel=range(dc.get(LONG,abi[5]),4096);
@@ -283,8 +373,8 @@ public final class HcrtRaster {
                 throw new AssertionError("Truncated device accepted: "+unexpected);
             } catch(IllegalArgumentException rejected) {}
             var sha=java.security.MessageDigest.getInstance("SHA-256");
-            sha.update(pixel.asByteBuffer());
-            sha.update(depth.asByteBuffer());
+            sha.update(pixel.toArray(ValueLayout.JAVA_BYTE));
+            sha.update(depth.toArray(ValueLayout.JAVA_BYTE));
             return "boot-graphics-raster3d "+result+" "+java.util.HexFormat.of().formatHex(sha.digest());
         } finally { drop.invokeExact(address); }
     }
@@ -308,7 +398,7 @@ public final class HcrtRaster {
                 if(z==0) throw new OutOfMemoryError("HolyC mesh depth fixture");
                 dc.set(LONG,abi[6],z);
                 var depth=range(z,4*4096);
-                for(long i=0;i<4096;i++) depth.setAtIndex(INT,i,Integer.MAX_VALUE);
+                for(long i=0;i<4096;i++) depth.set(INT,i*4,Integer.MAX_VALUE);
                 long result=(long)sample.invokeExact(address);
                 var pixel=range(dc.get(LONG,abi[5]),4096);
                 long vertices=DataHeap.calloc(abi[20],0), face=DataHeap.calloc(abi[21],0);
@@ -319,8 +409,8 @@ public final class HcrtRaster {
                 } catch(IllegalArgumentException rejected) {
                 } finally {DataHeap.free(face);DataHeap.free(vertices);}
                 var sha=java.security.MessageDigest.getInstance("SHA-256");
-                sha.update(pixel.asByteBuffer());
-                sha.update(depth.asByteBuffer());
+                sha.update(pixel.toArray(ValueLayout.JAVA_BYTE));
+                sha.update(depth.toArray(ValueLayout.JAVA_BYTE));
                 return "boot-graphics-mesh "+result+" "+java.util.HexFormat.of().formatHex(sha.digest());
             } finally { drop.invokeExact(address); }
         } catch(RuntimeException | Error failure) { throw failure; }

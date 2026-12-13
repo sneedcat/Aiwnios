@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import aiwnios.runtime.LiveDataMemory.Checked.Shape;
 
 /** The native boot hash table provides types, never targets. Only explicit
  * managed capabilities and reviewed, dedicated AIR modules can supply code.
@@ -53,7 +54,9 @@ final class KernelExports {
             var defaults = new LinkedHashMap<Integer, Long>();
             for (int i = 0; i < args.size(); i++) {
                 var arg = args.get(i);
-                if ((arg.flags() & (2 | 4 | 8 | 16)) != 0)
+                // Line accepts a managed call token for its plot callback.
+                boolean plot = name.equals("Line") && i==7 && arg.flags()==8 && arg.depth()==1;
+                if (!plot && (arg.flags() & (2 | 4 | 8 | 16)) != 0)
                     throw new IllegalStateException("HCRT export needs an explicit adapter: " + name);
                 if (arg.scalarDefault()!=null) defaults.put(i,arg.scalarDefault());
                 else if (arg.zeroDefault()) defaults.put(i,0L);
@@ -138,19 +141,27 @@ final class KernelExports {
                     String name = fields[0];
                     if (!fields[2].equals("emitted")) {
                         if (!fields[1].equals("-") ||
-                            !List.of("not-emitted", "blocked-dependency", "compiler-rejected").contains(fields[2]))
+                            !List.of("not-emitted", "blocked-dependency", "compiler-rejected",
+                                     "host-provided", "host-required", "virtual-or-out-of-scope").contains(fields[2]))
                             throw new IllegalStateException("Invalid automatic HCRT state: " + name);
                         continue;
                     }
                     String owner = fields[1];
                     var fn = signature(name);
-                    if (!owner.equals("HcrtAuto_" + name) || !autoScalar(fn.result()) ||
-                        fn.args().stream().anyMatch(a -> !autoScalar(a) || (a.flags() & 30) != 0))
+                    if (!owner.equals("HcrtAuto_" + name) || (!autoScalar(fn.result()) &&
+                            fn.result().carrier()!=void.class) || (fn.flags()&0x7f00)!=0)
                         throw new IllegalStateException("Invalid automatic HCRT binding: " + name);
+                    var plan=checkedPlan(fn,fields[3]);
                     if (existing.contains(name))
                         continue;
                     var klass = Class.forName(owner, false, loader);
                     var handle = MethodHandles.publicLookup().findStatic(klass, name, fn.descriptor());
+                    if (plan!=null) {
+                        var call=MethodHandles.lookup().findStatic(KernelExports.class,"checked",
+                            MethodType.methodType(Object.class,MethodHandle.class,CheckedPlan.class,Object[].class));
+                        handle=MethodHandles.insertArguments(call,0,handle,plan)
+                            .asCollector(Object[].class,plan.widths().length).asType(fn.descriptor());
+                    }
                     list.add(target(name, handle));
                 }
                 if (!seen.equals(FUNCTIONS.keySet()))
@@ -160,6 +171,63 @@ final class KernelExports {
             throw new IllegalStateException("Cannot read automatic HCRT manifest", e);
         }
         return List.copyOf(list);
+    }
+
+    private record CheckedPlan(long[] widths,Shape[] types) {}
+    private static Object checked(MethodHandle target,CheckedPlan plan,Object[] args) throws Throwable {
+        try(var scope=new LiveDataMemory.Checked.Scope(plan.widths(),args,plan.types())) {
+            return target.invokeWithArguments(args);
+        } catch(IndexOutOfBoundsException | IllegalStateException | IllegalArgumentException bad) {
+            if(plan.types()==null) throw bad;
+            throw new PromptHost.SourceFailure("Guest graph: "+bad.getMessage());
+        } catch(StackOverflowError recursion) {
+            if(plan.types()==null) throw recursion;
+            throw new PromptHost.SourceFailure("Guest graph nesting limit");
+        }
+    }
+
+    // Recompute the checked operand shape from the image ABI. The generator
+    // cannot widen the authorized range by changing a policy string.
+    private static CheckedPlan checkedPlan(Prototype fn,String closure) {
+        long[] widths=new long[fn.args().size()];
+        Shape[] types=new Shape[widths.length];
+        boolean hasPointers=false,graph=false,cursor=false;
+        for(int i=0;i<widths.length;i++) {
+            Type arg=fn.args().get(i);
+            if((arg.flags()&30)!=0) throw new IllegalStateException("Unsupported argument: "+fn.name());
+            if(autoScalar(arg)) continue;
+            if(arg.depth()==2 && widths.length==1 && arg.raw()>=1 && arg.raw()<=10) {
+                // AIR proved a read-only word fed back to this cursor.
+                var slot=new Shape(8);
+                slot.fields.put(0L,slot);
+                types[i]=slot;
+                widths[i]=8;
+                cursor=graph=hasPointers=true;
+                continue;
+            }
+            if(arg.depth()!=1) throw new IllegalStateException("Unsupported pointer: "+fn.name());
+            widths[i]=switch(arg.raw()) {
+                case 1,2 -> 1;
+                case 3,4 -> 2;
+                case 5,6 -> 4;
+                case 7,8,10 -> 8;
+                case 9 -> {
+                    var layout=KernelTypes.checkedLayout(arg.name());
+                    if(KernelTypes.hasDataLinks(arg.name())) {types[i]=layout; graph=true;}
+                    yield layout.width;
+                }
+                default -> throw new IllegalStateException("Unsupported layout: "+fn.name());
+            };
+            hasPointers=true;
+        }
+        fn.defaults();
+        String prefix=cursor?"cursor:":graph?"graph:":"checked:";
+        String policy=hasPointers?prefix+java.util.Arrays.stream(widths)
+            .mapToObj(Long::toString).collect(java.util.stream.Collectors.joining(","))+";":"";
+        if(!closure.startsWith(policy) || !closure.substring(policy.length()).matches(
+                "(?:[A-Za-z_][A-Za-z_0-9]*,)*"+fn.name()))
+            throw new IllegalStateException("Incorrect automatic policy: "+fn.name());
+        return hasPointers?new CheckedPlan(widths,graph?types:null):null;
     }
 
     private static boolean autoScalar(Type type) {
@@ -204,7 +272,22 @@ final class KernelExports {
         return handle;
     }
 
+    private static void threeRecords(long bytes,long a,long b,long c) {
+        if(!DataHeap.currentOwner().containsTriple(a,b,c,bytes))
+            throw new IndexOutOfBoundsException("HCRT record outside owned guest storage");
+    }
+
     private static MethodHandle vector(Prototype fn, MethodHandle handle) throws ReflectiveOperationException {
+        if(fn.args().size()==3) {
+            var name=fn.args().getFirst().name();
+            if((name.equals("CD3") || name.equals("CD3I32")) &&
+                    fn.args().stream().allMatch(a->a.depth()==1 && name.equals(a.name()))) {
+                var check=MethodHandles.lookup().findStatic(KernelExports.class,"threeRecords",
+                    MethodType.methodType(void.class,long.class,long.class,long.class,long.class));
+                return MethodHandles.foldArguments(handle,
+                    MethodHandles.insertArguments(check,0,KernelTypes.recordBytes(name)));
+            }
+        }
         var check = MethodHandles.lookup().findStatic(KernelExports.class, "record",
             MethodType.methodType(long.class, long.class, long.class));
         for (int i = 0; i < fn.args().size(); i++) {
@@ -259,10 +342,17 @@ final class KernelExports {
             "HcrtRasterTriangle",List.of("GrFillTri0"),
             "HcrtRasterMesh",List.of("GrFillPoly3","Gr3Mesh"),
             "HcrtRasterRectangle",List.of("GrRect3"),
-            "HcrtRaster3D",List.of("GrLine3","GrLineFat3","GrPlot3","GrPlot3B","GrBlot","GrBlot3",
+            "HcrtCompiledGraphics",List.of("GrRect","DCTransform","ScanMsg"),
+            "HcrtCompiledTask",List.of("Seed"),
+            "HcrtGameInput",List.of("GetKey"),
+            "HcrtRaster3D",List.of("Line","GrLine3","GrLineFat3","GrPlot3","GrPlot3B","GrBlot","GrBlot3",
                                  "GrFillCircle","GrFillSemiCircle","GrPlot","GrPeek","GrHLine","GrVLine"));
         var result=new TreeMap<String,Target>();
-        for(var group:methods.entrySet()) {
+        // The entire input module has a checked ABI.
+        var groups=new TreeMap<>(methods);
+        groups.put("HcrtGameMessages",List.of("GetMsg","FlushMsgs"));
+        groups.put("HcrtKeyScan",List.of("ScanChar"));
+        for(var group:groups.entrySet()) {
             var owner=Class.forName(group.getKey(),false,loader);
             for(String name:group.getValue()) {
                 var method=lookup.findStatic(owner,name,signature(name).descriptor());
@@ -271,6 +361,36 @@ final class KernelExports {
                 catch(RuntimeException | Error ex) {throw ex;}
                 catch(Throwable ex) {throw new IllegalStateException("Could not validate raster binding "+name,ex);}
             }
+        }
+        // The build selects original public HCRT bodies. Discover their
+        // descriptors here; never publish an unreviewed pointer signature.
+        for(String owner:List.of("HcrtDrawing","HcrtPolar")) {
+            for(var method:Class.forName(owner,false,loader).getDeclaredMethods()) {
+                var name=method.getName();
+                if(!Modifier.isPublic(method.getModifiers()) || !Modifier.isStatic(method.getModifiers()) ||
+                        !FUNCTIONS.containsKey(name) || name.startsWith("Sprite") ||
+                        (!name.startsWith("Gr") && !name.startsWith("DC") && owner.equals("HcrtDrawing")) ||
+                        name.startsWith("GrRayLen") || name.equals("GrFloodFillRay")) continue;
+                try {
+                    var h=lookup.unreflect(method);
+                    result.put(name,target(name,(MethodHandle)guard.invokeExact(name,h)));
+                } catch(ReflectiveOperationException ex) {throw ex;}
+                catch(RuntimeException | Error ex) {throw ex;}
+                catch(Throwable ex) {throw new IllegalStateException("Could not validate drawing binding "+name,ex);}
+            }
+        }
+        var host=Class.forName("aiwnios.runtime.HcrtRaster",false,loader);
+        result.put("Arg",target("Arg",lookup.findStatic(host,"argument",signature("Arg").descriptor())));
+        for(var method:Class.forName("HcrtGameModal",false,loader).getDeclaredMethods()) {
+            String name=method.getName();
+            if(Modifier.isStatic(method.getModifiers()) && Modifier.isPublic(method.getModifiers()) &&
+                    FUNCTIONS.containsKey(name))
+                result.put(name,target(name,lookup.unreflect(method)));
+        }
+        var graphics=Class.forName("aiwnios.runtime.HcrtGraphics",false,loader);
+        for(var service:Map.of("PopUp1","popupOne","PopUp2","popupTwo","PrintI","printInteger","PrintF","printFloat").entrySet()) {
+            String name=service.getKey();
+            result.put(name,target(name,lookup.findStatic(graphics,service.getValue(),signature(name).descriptor())));
         }
         return List.copyOf(result.values());
     }
@@ -287,6 +407,16 @@ final class KernelExports {
             catch(ReflectiveOperationException ex) {throw ex;}
             catch(RuntimeException | Error ex) {throw ex;}
             catch(Throwable ex) {throw new IllegalStateException("Could not validate sprite binding "+name,ex);}
+        }
+        var rotation=lookup.findStatic(Class.forName("aiwnios.runtime.HcrtSprite",false,loader),"checkedRotation",
+            MethodType.methodType(MethodHandle.class,String.class,MethodHandle.class));
+        for(var method:Class.forName("HcrtDrawing",false,loader).getDeclaredMethods()) {
+            String name=method.getName();
+            if(!name.startsWith("Sprite3") || !FUNCTIONS.containsKey(name)) continue;
+            try {result.add(target(name,(MethodHandle)rotation.invokeExact(name,lookup.unreflect(method))));}
+            catch(ReflectiveOperationException ex) {throw ex;}
+            catch(RuntimeException | Error ex) {throw ex;}
+            catch(Throwable ex) {throw new IllegalStateException("Could not validate sprite rotation "+name,ex);}
         }
         var edit=Class.forName("HcrtSpriteEdit",false,loader);
         var editGuard=lookup.findStatic(Class.forName("aiwnios.runtime.HcrtSprite",false,loader),"checkedEdit",

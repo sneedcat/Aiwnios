@@ -32,7 +32,11 @@ final class CirLoopLowering {
     }
     private static int localRaw(long id) { return (int)(-id&15); }
     private record Operand(int value,int var,int symbol,int memory,Type type,int raw,int baseRaw,int spill,long token,
-                           Operand chainRight) {
+                           Operand chainRight,boolean beforeEquality) {
+        Operand(int value,int var,int symbol,int memory,Type type,int raw,int baseRaw,int spill,long token,
+                Operand chainRight) {
+            this(value,var,symbol,memory,type,raw,baseRaw,spill,token,chainRight,false);
+        }
         Operand(int value,int var,int symbol,int memory,Type type,int raw,int baseRaw,int spill,long token) {
             this(value,var,symbol,memory,type,raw,baseRaw,spill,token,null);
         }
@@ -116,7 +120,7 @@ final class CirLoopLowering {
                     middle=new Operand(-1,-1,-1,0,middle.type(),middle.raw(),middle.raw(),saved);
                 }
                 retained.addLast(new Operand(-1,item.var(),item.symbol(),item.memory(),item.type(),
-                                             item.raw(),item.baseRaw(),slot,item.token(),middle));
+                                             item.raw(),item.baseRaw(),slot,item.token(),middle,item.beforeEquality()));
             } else retained.addLast(item);
         }
         return retained;
@@ -129,6 +133,15 @@ final class CirLoopLowering {
         var op=to==F64?(unsigned(sourceRaw)?U2F:I2F):(unsigned(destRaw)?F2U:F2I);
         return add(out,op,v,0,0);
     }
+    // Match air_fmod_inline in c/backend/block_lower.inc: truncate the
+    // quotient to a signed word, then subtract. JVM drem rounds differently
+    // for e.g. 1.0 % 0.1. Each operand has already been evaluated once.
+    private static int floatRemainder(ArrayList<AirWordClass.Value> out,int a,int b) {
+        int quotient=add(out,FDIV,a,b,0);
+        int whole=add(out,F2I,quotient,0,0);
+        int factor=add(out,I2F,whole,0,0);
+        return add(out,FSUB,a,add(out,FMUL,factor,b,0),0);
+    }
     private static AirWordClass.Op floatOp(AirWordClass.Op op) {
         return switch(op) {
         case ADD -> FADD; case SUB -> FSUB; case MUL -> FMUL; case SDIV -> FDIV;
@@ -138,8 +151,22 @@ final class CirLoopLowering {
         };
     }
 
+    private static int reinterpret(ArrayList<AirWordClass.Value> code,List<AirWordClass.Call> calls,
+                                   SourceOperands operands,int value,Type to) throws Throwable {
+        int result=add(code,CALL,0,0,calls.size());
+        calls.add(new AirWordClass.Call(operands.reinterpretSlot(to),List.of(value)));
+        return result;
+    }
+
     interface SourceOperands {
+        default int missingCaseSlot(Type result) throws Throwable {
+            throw new UnsupportedOperationException("Read of potentially uninitialized HolyC local");
+        }
+        default int reinterpretSlot(Type to) throws Throwable {
+            throw new UnsupportedOperationException("No bit reinterpretation in this compiler session");
+        }
         default long codeToken(int slot) { return 0; }
+        default int directSlot(int slot) { return slot; }
         default int indirectSlot(List<Type> arguments, Type result) throws Throwable {
             throw new UnsupportedOperationException("Managed indirect calls are unavailable in this compiler session");
         }
@@ -245,6 +272,9 @@ final class CirLoopLowering {
             used.add((long)detail.invokeExact(cc,i,2L));
             long opcode=(long)node.invokeExact(cc,i,0L);
             long id=(long)detail.invokeExact(cc,i,0L);
+            // PrsDoWhile appends HC_C_GOTO_IF after the expression with no
+            // arg link. Its test is still consumed from the postfix stack.
+            if(opcode==branch && i>1) used.add((long)detail.invokeExact(cc,i-1,0L));
             if(opcode==subCall) {
                 long entry=(long)node.invokeExact(cc,i,1L);
                 long continuation=nextLogicalLabel--;
@@ -341,6 +371,7 @@ final class CirLoopLowering {
         int returnStart=-1;
         var expr=new ArrayDeque<Operand>();
         var pending=new ArrayList<Pending>();
+        var switchMisses=new BitSet();
         var values=new ArrayList<AirWordClass.Value>();
         var calls=new ArrayList<AirWordClass.Call>();
         var extraWords=new HashMap<Operand,List<Operand>>();
@@ -455,6 +486,7 @@ final class CirLoopLowering {
                     pending.add(new Pending(values,AirWordClass.Exit.JNZ,match,dest));
                     values=new ArrayList<>();
                 }
+                if(values.isEmpty()) switchMisses.set(pending.size());
                 pending.add(new Pending(values,AirWordClass.Exit.JUMP,0,fallback));
                 values=new ArrayList<>();
                 expr.clear();
@@ -526,6 +558,12 @@ final class CirLoopLowering {
                 var operand=expr.pop();
                 boolean castFloat=(long)detail.invokeExact(cc,i,8L)!=0;
                 boolean castWord=(long)detail.invokeExact(cc,i,13L)!=0;
+                // A same-width memory view is a typed load/store at the
+                // original address, including argv[i](F64) in HolyC varargs.
+                if(operand.memory()==8 && (castFloat || castWord && width(raw)==8)) {
+                    expr.push(new Operand(operand.value(),-1,-1,8,castFloat?F64:I64,raw,operand.baseRaw(),operand.spill()));
+                    continue;
+                }
                 if((castFloat || castWord && width(raw)==8) && operand.type()!=(castFloat?F64:I64)
                    && operand.value()>=0 && operand.var()<0 && operand.symbol()<0
                    && operand.memory()==0 && operand.spill()<0 && width(operand.raw())==8) {
@@ -535,6 +573,10 @@ final class CirLoopLowering {
                         expr.push(new Operand(reinterpreted,castFloat?F64:I64,raw));
                         continue;
                     }
+                    var to=castFloat?F64:I64;
+                    int bitsView=reinterpret(values,calls,operands,operand.value(),to);
+                    expr.push(new Operand(bitsView,to,raw));
+                    continue;
                 }
                 if(operand.type()==F64 || !castWord)
                     throw new UnsupportedOperationException("Unsupported non-constant floating-point raw view");
@@ -563,12 +605,12 @@ final class CirLoopLowering {
                     var mathOp=compound.get(op);
                     int old=load(values,target);
                     if(target.type()==F64 || valueType==F64) {
-                        mathOp=floatOp(mathOp);
                         old=convert(values,old,target.type(),target.raw(),F64,0);
                         value=convert(values,value,valueType,source.raw(),F64,0);
                         valueType=F64;
-                    }
-                    value=add(values,integerOp(mathOp,target.raw(),source.raw()),old,value,0);
+                        value=mathOp==SMOD ? floatRemainder(values,old,value)
+                                          : add(values,floatOp(mathOp),old,value,0);
+                    } else value=add(values,integerOp(mathOp,target.raw(),source.raw()),old,value,0);
                 }
                 value=convert(values,value,valueType,source.raw(),target.type(),target.raw());
                 store(values,target,value);
@@ -577,16 +619,20 @@ final class CirLoopLowering {
                 if(used.contains((long)detail.invokeExact(cc,i,0L)))
                     expr.push(new Operand(value,target.type(),target.raw()));
             } else if(update.containsKey(op)) {
-                if(expr.isEmpty() || bits!=1)
+                // CIR already records the byte stride after pointer casts. In
+                // particular, *dst(I32 *)++ updates the original U8 * by four.
+                if(expr.isEmpty() || bits<=0 || bits>Integer.MAX_VALUE)
                     throw new UnsupportedOperationException("Unsupported CIR increment/decrement stride: "+bits);
                 var target=expr.pop();
                 if(target.var()<0 && target.memory()==0)
                     throw new UnsupportedOperationException("CIR update needs an lvalue");
+                if(target.type()==F64 && bits!=1)
+                    throw new UnsupportedOperationException("Invalid floating-point update stride");
                 int old=load(values,target);
                 var mathOp=update.get(op);
-                int one=target.type()==F64 ? add(values,FIMM,0,0,Double.doubleToRawLongBits(1.0))
-                                           : add(values,IMM,0,0,1);
-                int updated=add(values,target.type()==F64?floatOp(mathOp):mathOp,old,one,0);
+                int step=target.type()==F64 ? add(values,FIMM,0,0,Double.doubleToRawLongBits(1.0))
+                                            : add(values,IMM,0,0,bits);
+                int updated=add(values,target.type()==F64?floatOp(mathOp):mathOp,old,step,0);
                 store(values,target,updated);
                 if(used.contains((long)detail.invokeExact(cc,i,0L)))
                     expr.push(new Operand(op==postInc || op==postDec ? old : updated,target.type(),target.raw()));
@@ -626,7 +672,10 @@ final class CirLoopLowering {
                         extras.stream().map(Operand::type).toList(),resultType);
                     for(var arg:fixed) inputs.add(load(values,arg));
                     for(var arg:extras) inputs.add(load(values,arg));
-                } else for(Operand arg:args) inputs.add(load(values,arg));
+                } else {
+                    if(callee.symbol()>=0) target=operands.directSlot(target);
+                    for(Operand arg:args) inputs.add(load(values,arg));
+                }
                 int result=add(values,CALL,0,0,calls.size());
                 if(target<ANY_BUILTIN && used.contains((long)detail.invokeExact(cc,i,0L)))
                     expr.push(new Operand(result,resultType,raw));
@@ -636,6 +685,7 @@ final class CirLoopLowering {
                 if(air==null) throw new UnsupportedOperationException("Unsupported word CIR opcode: "+op);
                 int a=0,b=0,previous=-1;
                 Operand middle=null;
+                boolean beforeEquality=false;
                 Type resultType=I64;
                 switch(air) {
                 case IMM -> {
@@ -666,7 +716,9 @@ final class CirLoopLowering {
                 default -> {
                     var r=expr.pop(); var l=expr.pop();
                     boolean relation=CirWordLowering.relational(air);
-                    if(relation && l.chainRight()!=null) {
+                    boolean equality=air==EQ || air==NE;
+                    beforeEquality=(relation || equality) && (long)detail.invokeExact(cc,i,22L)!=0;
+                    if((relation || equality && l.beforeEquality()) && l.chainRight()!=null) {
                         previous=load(values,l);
                         l=l.chainRight();
                     }
@@ -674,18 +726,35 @@ final class CirLoopLowering {
                     // HolyC a<b<c compares adjacent pairs and combines the
                     // results eagerly. Capture b once, before conversion, so
                     // a call or load is never repeated or rounded too early.
-                    if(relation) middle=new Operand(b,r.type(),r.raw());
+                    if(relation || beforeEquality) middle=new Operand(b,r.type(),r.raw());
                     if(l.type()==F64 || r.type()==F64) {
-                        air=floatOp(air);
+                        // HolyC bitwise operations use the raw operand words,
+                        // even for doubles. Only reinterpret; never F2I here.
+                        if(air==AND || air==OR || air==XOR || air==SHL || air==SAR || air==SHR) {
+                            if(l.type()==F64) a=reinterpret(values,calls,operands,a,I64);
+                            if(r.type()==F64) b=reinterpret(values,calls,operands,b,I64);
+                            int v=add(values,integerOp(air,l.raw(),r.raw()),a,b,0);
+                            if((long)detail.invokeExact(cc,i,8L)!=0) {
+                                v=reinterpret(values,calls,operands,v,F64);
+                                resultType=F64;
+                            }
+                            expr.push(new Operand(v,resultType,raw));
+                            continue;
+                        }
                         a=convert(values,a,l.type(),l.raw(),F64,0);
                         b=convert(values,b,r.type(),r.raw(),F64,0);
+                        if(air==SMOD) {
+                            expr.push(new Operand(floatRemainder(values,a,b),F64,raw));
+                            continue;
+                        }
+                        air=floatOp(air);
                         if(air==FADD || air==FSUB || air==FMUL || air==FDIV) resultType=F64;
                     } else air=integerOp(air,l.raw(),r.raw());
                 }
                 }
                 int value=add(values,air,a,b,bits);
                 if(previous>=0) value=add(values,AND,previous,value,0);
-                expr.push(new Operand(value,-1,-1,0,resultType,raw,raw,-1,0,middle));
+                expr.push(new Operand(value,-1,-1,0,resultType,raw,raw,-1,0,middle,beforeEquality));
             }
         }
         if(!values.isEmpty() || returnStart>=0 || !shortResults.isEmpty()) throw new UnsupportedOperationException("unterminated CIR block");
@@ -713,7 +782,25 @@ final class CirLoopLowering {
             }
         }
         forwardLogicalBranches(blocks,logicalMerges);
-        verifyInitialized(blocks,slots.size(),ranges);
+        for(;;) {
+            try {
+                verifyAndPrune(blocks,slots.size(),ranges);
+                break;
+            } catch(Unassigned ex) {
+                if(!ranges.isEmpty()) throw ex;
+                int miss=switchMisses.nextSetBit(0);
+                while(miss>=0 && !alwaysUndefined(blocks,miss,ex.slot))
+                    miss=switchMisses.nextSetBit(miss+1);
+                if(miss<0) throw ex;
+                // Only this unmatched tag is invalid. Matched cases retain
+                // their original code, and an unknown tag fails at runtime.
+                switchMisses.clear(miss);
+                int target=operands.missingCaseSlot(returnType);
+                var fail=new AirWordClass.Value(CALL,0,0,calls.size());
+                calls.add(new AirWordClass.Call(target,List.of()));
+                blocks.set(miss,new AirWordClass.Block(List.of(fail),AirWordClass.Exit.RET,0,0,0));
+            }
+        }
         return new AirWordClass.Function(name,argc,slots.size(),blocks,calls,
                                          returnType,types.subList(0,argc),slots,ranges);
     }
@@ -756,9 +843,123 @@ final class CirLoopLowering {
         }
     }
 
+    /** Rare slow path for a rejected read. Follow just the paths on which
+     * the suspect local is STILL unset. After its first VSET a path can no
+     * longer demonstrate an uninitialized read. This preserves facts such
+     * as first==true at a loop head, or enabled==false at a branch join.
+     * Unknown calls/loads never produce constants, unknown tests keep both
+     * successors, and disagreeing incoming values widen to unknown (null).
+     * Do not speculate about exception flow or build unbounded facts. */
+    private static boolean guardedReads(List<AirWordClass.Block> blocks,int variables,int suspect) {
+        if((long)blocks.size()*variables>1_000_000) return false;
+        Long[][] in=new Long[blocks.size()][];
+        var work=new ArrayDeque<Integer>();
+        in[0]=new Long[variables];
+        work.push(0);
+        nextBlock: while(!work.isEmpty()) {
+            int id=work.pop();
+            var out=in[id].clone();
+            var block=blocks.get(id);
+            var vals=new Long[block.code().size()];
+            for(int i=0;i<vals.length;i++) {
+                var v=block.code().get(i);
+                if(v.op()==VSET) {
+                    if(v.imm()==suspect) continue nextBlock;
+                    out[(int)v.imm()]=vals[v.a()];
+                } else if(v.op()==VGET) {
+                    if(v.imm()==suspect) return false;
+                    vals[i]=out[(int)v.imm()];
+                } else if(v.op()==IMM) vals[i]=v.imm();
+                else if(v.op()==COPY) vals[i]=vals[v.a()];
+                else if(v.op()==ZERO && vals[v.a()]!=null) vals[i]=vals[v.a()]==0?1L:0L;
+                else if((v.op()==SEXT || v.op()==ZEXT) && vals[v.a()]!=null) {
+                    int shift=64-8*(int)v.imm();
+                    long high=vals[v.a()]<<shift;
+                    vals[i]=v.op()==SEXT?high>>shift:high>>>shift;
+                } else switch(v.op()) {
+                case EQ,NE,SLT,SLE,SGT,SGE,ULT,ULE,UGT,UGE,AND,OR,XOR -> {
+                    Long a=vals[v.a()], b=vals[v.b()];
+                    if(v.op()==AND && (Long.valueOf(0).equals(a) || Long.valueOf(0).equals(b))) vals[i]=0L;
+                    else if(a!=null && b!=null) vals[i]=switch(v.op()) {
+                        case EQ -> a.equals(b)?1L:0L;
+                        case NE -> !a.equals(b)?1L:0L;
+                        case SLT -> a<b?1L:0L; case SLE -> a<=b?1L:0L;
+                        case SGT -> a>b?1L:0L; case SGE -> a>=b?1L:0L;
+                        case ULT -> Long.compareUnsigned(a,b)<0?1L:0L;
+                        case ULE -> Long.compareUnsigned(a,b)<=0?1L:0L;
+                        case UGT -> Long.compareUnsigned(a,b)>0?1L:0L;
+                        case UGE -> Long.compareUnsigned(a,b)>=0?1L:0L;
+                        case AND -> a&b; case OR -> a|b; case XOR -> a^b;
+                        default -> throw new AssertionError();
+                    };
+                }
+                default -> {}
+                }
+            }
+            if(block.exit()==AirWordClass.Exit.RET) continue;
+            if(block.exit()==AirWordClass.Exit.JUMP) joinConstants(block.target(),out,in,work);
+            else {
+                Long test=vals[block.value()];
+                boolean taken=test!=null && ((test==0)==(block.exit()==AirWordClass.Exit.JZ));
+                if(test==null || taken) joinConstants(block.target(),out,in,work);
+                if(test==null || !taken) joinConstants(block.other(),out,in,work);
+            }
+        }
+        return true;
+    }
+
+    private static void joinConstants(int target,Long[] state,Long[][] in,ArrayDeque<Integer> work) {
+        if(in[target]==null) {
+            in[target]=state.clone();
+            work.push(target);
+            return;
+        }
+        boolean changed=false;
+        for(int i=0;i<state.length;i++) if(in[target][i]!=null && !in[target][i].equals(state[i])) {
+            in[target][i]=null;
+            changed=true;
+        }
+        if(changed) work.push(target);
+    }
+
+    private static final class Unassigned extends UnsupportedOperationException {
+        final int slot;
+        Unassigned(int slot) {
+            super("Read of potentially uninitialized HolyC local");
+            this.slot=slot;
+        }
+    }
+
+    /** A tag-dispatch switch can omit default if all valid cases assign a
+     * variable. Only trap the miss if (1) no path to this edge could already
+     * hold a value, including any loop backedge, and (2) following the miss
+     * unconditionally reads the unset slot before observable work. Unknown
+     * control flow remains a compile error. */
+    private static boolean alwaysUndefined(List<AirWordClass.Block> blocks,int miss,int slot) {
+        for(int i=0;i<blocks.size();i++) {
+            var b=blocks.get(i);
+            if(i<=miss) {
+                for(var v:b.code()) if(v.op()==VSET && v.imm()==slot) return false;
+            } else if(b.exit()!=AirWordClass.Exit.RET && (b.target()<=miss ||
+                      b.exit()!=AirWordClass.Exit.JUMP && b.other()<=miss)) return false;
+        }
+        for(int i=miss;i<blocks.size();) {
+            var b=blocks.get(i);
+            for(var v:b.code()) switch(v.op()) {
+                case VGET -> { if(v.imm()==slot) return true; }
+                case VSET -> { if(v.imm()==slot) return false; }
+                case IMM,FIMM,COPY -> {}
+                default -> { return false; }
+            }
+            if(b.exit()!=AirWordClass.Exit.JUMP || b.target()<=i) return false;
+            i=b.target();
+        }
+        return false;
+    }
+
     /** A local must have been set along every reachable path before its read.
      * AIR variables start at zero but an uninitialized HolyC local doesn't. */
-    private static void verifyInitialized(List<AirWordClass.Block> blocks,int variables,
+    private static void verifyAndPrune(List<AirWordClass.Block> blocks,int variables,
                                           List<AirWordClass.ExceptionRegion> ranges) {
         if(blocks.isEmpty()) throw new IllegalArgumentException("Empty CIR control flow");
         var in=new BitSet[blocks.size()];
@@ -789,14 +990,41 @@ final class CirLoopLowering {
             }
             }
         }
+        var guarded=new BitSet(variables);
         for(int i=0;i<blocks.size();i++) if(in[i]!=null) {
             var set=(BitSet)in[i].clone();
             for(var v:blocks.get(i).code()) {
                 if(v.op()==VSET) set.set(Math.toIntExact(v.imm()));
-                if(v.op()==VGET && !set.get(Math.toIntExact(v.imm())))
-                    throw new UnsupportedOperationException("Read of potentially uninitialized HolyC local");
+                if(v.op()==VGET && !set.get(Math.toIntExact(v.imm())) && !guarded.get((int)v.imm())) {
+                    if(!ranges.isEmpty() || !guardedReads(blocks,variables,(int)v.imm()))
+                        throw new Unassigned((int)v.imm());
+                    guarded.set((int)v.imm());
+                }
             }
         }
+        // PrsIf emits a jump over the else arm even when the then arm
+        // returned. Its unused label can legally mark the end of the body.
+        // Discard unreachable code before AIR validates *all* emitted edges.
+        // join() above has already rejected every reachable invalid target.
+        int live=0;
+        for(var state:in) if(state!=null) live++;
+        if(live==blocks.size()) return;
+        int[] index=new int[blocks.size()+1]; // includes the half-open end
+        for(int i=0;i<blocks.size();i++) index[i+1]=index[i]+(in[i]==null?0:1);
+        for(int i=0;i<blocks.size();i++) if(in[i]!=null) {
+            var b=blocks.get(i);
+            boolean conditional=b.exit()==AirWordClass.Exit.JZ || b.exit()==AirWordClass.Exit.JNZ;
+            blocks.set(index[i],new AirWordClass.Block(b.code(),b.exit(),b.value(),
+                b.exit()==AirWordClass.Exit.RET?0:index[b.target()],conditional?index[b.other()]:0));
+        }
+        blocks.subList(live,blocks.size()).clear();
+        // Preserve inner-first dispatch also when trimming makes two
+        // nested intervals equal. A handler with no live throwing edge
+        // need not be emitted unless normal control flow reaches it.
+        ranges.sort(java.util.Comparator.comparingInt(r->r.end()-r.first()));
+        ranges.removeIf(r->index[r.first()]==index[r.end()] || in[r.target()]==null);
+        ranges.replaceAll(r->new AirWordClass.ExceptionRegion(index[r.first()],index[r.end()],
+                                                              index[r.target()],r.type()));
     }
 
     private static void join(int next,BitSet out,BitSet[] in,ArrayDeque<Integer> work) {

@@ -116,5 +116,6 @@ U0 JVMInspectFunctions()
   }
 }
 JVMAllTypes;
+// JVM_COMPUTED_CONSTANTS
 JVMInspectFunctions;
 ExitAiwnios(0);

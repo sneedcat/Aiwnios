@@ -173,6 +173,12 @@ public final class LiveDataMemory {
             final Map<String,Global> globals;
             Frame top;
             private final DataHeap.GuestBlocks.Pending pending;
+            private DataHeap.GuestBlocks.Access heap;
+            void bindHeap(DataHeap.GuestBlocks.Access access) {
+                if(scope()!=this || pending!=null || heap!=null || access==null)
+                    throw new IllegalStateException("Invalid guest heap contract");
+                heap=access;
+            }
             private Span fresh;
             long ownedResult(long pointer,long width) {
                 if(scope()!=this || pending==null || top!=null)
@@ -248,6 +254,19 @@ public final class LiveDataMemory {
             for(var value:scope.globals.values()) if(value.span.covers(p,width)) return value.span;
             throw new IndexOutOfBoundsException("Access outside checked HCRT operands");
         }
+
+        // A frame, global or interior address is not an allocation grant.
+        // Consult retained input/graph views only, never re-open by address.
+        private static long heapOperation(long p,boolean release) {
+            var call=scope();
+            if(call.heap==null) throw new IllegalStateException("No guest heap contract");
+            Span granted=call.graph==null?null:call.graph.links.get(p);
+            if(granted==null) for(var input:call.allowed)
+                if(input!=null && input.address==p) {granted=input; break;}
+            return call.heap.apply(granted==null?null:granted.bytes,p,release);
+        }
+        public static void freeOwned(long p) {heapOperation(p,true);}
+        public static long sizeOwned(long p) {return heapOperation(p,false);}
 
         /** The only allocating edge in a checked leaf. Authority comes from
          * this creation site, not from resolving the returned word later. */

@@ -1,7 +1,8 @@
 """Generate checked HCRT entry points from the pinned native symbol table.
 
 No name allowlist of HolyC functions, raw code/address bridge, or generated
-fallback. Bodies may call accepted source bodies or verified host primitives.
+fallback. Closures may use other accepted bodies, pure math, or explicit
+host services whose captured ABI and lifetime match the entry contract.
 Record compiler/dependency failures per symbol and leave those names unbound.
 """
 import argparse
@@ -41,6 +42,19 @@ CLOCK_SERVICES = {
     "__GetTicks":"aiwnios/runtime/GuestHostIO.ticksMillis:()J",
     "__GetTicksHP":"aiwnios/runtime/GuestHostIO.ticksMicros:()J",
 }
+
+
+HEAP_SERVICES = {
+    "Free": "aiwnios/runtime/LiveDataMemory$Checked.freeOwned:(J)V",
+    "MSize": "aiwnios/runtime/LiveDataMemory$Checked.sizeOwned:(J)J",
+}
+
+
+def heap_service(symbol,status):
+    return (status=="host-provided" and symbol.name in HEAP_SERVICES and symbol.code
+            and not symbol.qualifiers&0x40800000 and not symbol.attrs&0x7f00
+            and symbol.args in (("U8i:1:2:32:0:-",),("U8i:1:2:0:0:-",))
+            and symbol.result==("U0:0:-1" if symbol.name=="Free" else "I64i:0:7"))
 
 
 def environment(path,symbols):
@@ -207,7 +221,7 @@ def inventory(path):
 def image_env(output):
     """Options for the *original* -db compilation, before Cmp starts."""
     policy=environment(ENVIRONMENT,None)
-    supplied=HOST_MATH | {n:binding for n,binding in CLOCK_SERVICES.items()
+    supplied=HOST_MATH | {n:binding for n,binding in (CLOCK_SERVICES | HEAP_SERVICES).items()
                           if policy.get(n,(None,))[0]=="host-provided"}
     output.mkdir()
     return {
@@ -563,7 +577,11 @@ def package(image,out):
             if bad:
                 return name,"-","blocked-dependency","dependency "+dep+": "+bad
         owned=False
+        heap=[]
         for dep in imports:
+            if dep in policy and heap_service(symbols[dep],policy[dep][0]):
+                heap.append(dep)
+                continue
             if (dep in policy and allocation_service(symbols[dep],policy[dep][0])):
                 owned=True
                 continue
@@ -581,7 +599,7 @@ def package(image,out):
         graph=any(depth=="2" or (depth=="1" and raw=="9" and typ in graphs)
                   for typ,depth,raw,*_ in (arg.split(":") for arg in symbols[name].args))
         cursor=any(arg.split(":")[1]=="2" for arg in symbols[name].args)
-        if cursor!=(checked==2) or (cursor and (widths!=[8] or direct!=[name] or imports or name in uses)):
+        if cursor!=(checked==2) or (cursor and (widths!=[8] or direct!=[name] or imports!=heap or len(heap)>1 or name in uses)):
             raise ValueError("Unverified pointer cursor: "+name)
         kind="cursor:" if cursor else "graph:" if graph else "checked:"
         shape=kind+",".join(map(str,widths))+";" if checked else ""
@@ -592,6 +610,10 @@ def package(image,out):
         if result_width: shape+=("owned:" if owned else "borrow:")+f"{result_width};"
         if name in callbacks:
             shape+="callback:"+",".join(f"{i}={key}" for i,key in sorted(callbacks[name].items()))+";"
+        if heap:
+            if not checked or not any(widths) or owned:
+                raise ValueError("Unverified guest heap import: "+name)
+            shape+="heap:"+",".join(sorted(heap))+";"
         if name in uses: shape="data:"+shape
         owner="HcrtAuto_"+name
         source=image/(owner+".class")

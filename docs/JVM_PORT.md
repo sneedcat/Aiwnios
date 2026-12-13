@@ -105,7 +105,7 @@ unsupported. No stock variadic function was promoted by this slice.
 
 ## Status and verification
 
-The shared-symbol build has **388 of 1,741 HCRT symbols callable from the
+The shared-symbol checkpoint had **388 of 1,741 HCRT symbols callable from the
 shell**. Of the original 1,723 symbols, 46 additional symbols now bind
 and none stopped binding. Typed compiler metadata adds 18 names to the
 inventory; 17 bind. This count measures registration, not full behavior
@@ -126,6 +126,14 @@ grant a new capability. For the one supported recursive `T**` cursor shape, AIR
 proves that the same local is updated only by the single pointer load; this is
 not general `T**` support. The original strict checked mode still permits
 only its explicit operands and frames.
+
+An AOT closure can import `Free` and `MSize` through a checked heap contract.
+The address must be null or the exact base of a live application allocation
+borrowed from a typed input or a pointer field read during this call.
+Frames, globals, interior pointers and stale leases do not grant ownership,
+even if a freed address already has a new occupant. A cursor can measure its
+current node or save the next pointer before freeing that node. The JVM
+executes the original HolyC loop, not a Java version of the list routine.
 
 Native differential cases include `LinkedLstCnt` following three separate
 allocations, `FileCnt` following file-directory links, and the FIFO backing

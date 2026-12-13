@@ -550,6 +550,11 @@ public final class PromptHost {
             throw new SourceFailure("Free requires a live application allocation");
     }
 
+    static DataHeap.GuestBlocks.Access heapAccess(boolean canFree,boolean canSize) {
+        var s=current();
+        return s.ownedBlocks.new Access(s.compilerScope,()->s==current() && s.task==currentTask(),canFree,canSize);
+    }
+
     static DataHeap.GuestBlocks.Pending beginOwnedResult() {
         var s=current();
         if(s.task!=currentTask()) throw new SourceFailure("Foreign application task");

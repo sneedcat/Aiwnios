@@ -277,31 +277,96 @@ static AirJvmImageNode *air_jvm_image_begin(CCmpCtrl *cc, const CLFuncInfo *info
   return node;
 }
 
-/* HolyC allows an erased list cursor (T **p; p = *p). Only recognize
- * this recursive root if the AIR actually feeds a single read-only word
- * load back to the same pointer local. No second source, stores or calls. */
-static int air_jvm_image_cursor(const AirFunction *f) {
-  unsigned load = f->nv;
-  if (f->argc != 1 || f->ncalls) return 0;
+/* Only the two host heap operations have this ABI. A (J) carrier by
+ * itself is not evidence that a call accepts a guest pointer. Require
+ * the declared U8 * and a checked entry with a real data operand. */
+static int air_jvm_image_heap_import(const HcCHashFun *fun, const AirJvmImport *target) {
+  if (!fun) return 0;
+  const char *name = air_jvm_image_name(fun);
+  const HcCMemberLst *arg = fun->base.member_lst_and_root;
+  if (!name || air_jvm_named(name,air_jvm_image.excluded,air_jvm_image.nexcluded) < 0 ||
+      (fun->base.flags & 0x7f00) || fun->arg_cnt != 1 || !arg || (arg->flags & ~32u) || /* MLF_NO_UNUSED_WARN */
+      !arg->member_class || arg->member_class->ptr_stars_cnt != 1 ||
+      arg->member_class[-1].raw_type != RT_U8i || target->frame_borrow_args ||
+      strcmp(target->class_name,"aiwnios/runtime/LiveDataMemory$Checked")) return 0;
+  int64_t result = air_jvm_holyc_raw(fun->return_class);
+  return (!strcmp(name,"Free") && result == RT_U0 &&
+          !strcmp(target->method_name,"freeOwned") && !strcmp(target->descriptor,"(J)V")) ||
+         (!strcmp(name,"MSize") && result == RT_I64i &&
+          !strcmp(target->method_name,"sizeOwned") && !strcmp(target->descriptor,"(J)J"));
+}
+
+static int air_jvm_image_data_operand(const HcCHashFun *root) {
+  const HcCMemberLst *arg = root->base.member_lst_and_root;
+  for (unsigned i = 0; i < root->arg_cnt && arg; ++i, arg = arg->next)
+    if (!(arg->flags & HC_MLF_FUN) && arg->member_class->ptr_stars_cnt == 1) return 1;
+  return 0;
+}
+
+/* A cursor may read the next word once, advance to that value and
+ * optionally query or release the current node. It cannot follow a
+ * different word, store into the list, or call arbitrary guest code.
+ * The runtime still verifies each node against the caller's grants. */
+static int air_jvm_image_cursor(const AirJvmCapture *c) {
+  const AirFunction *f = &c->f;
+  if (f->argc != 1 || f->ncalls > 1 || c->ncalls != f->ncalls || c->naddresses) return 0;
+  unsigned load = f->nv, call = f->nv, target = f->nv, arg = f->nv;
+  int releases = 0;
+  if (c->ncalls) {
+    const AirJvmModuleCapture *m = &air_jvm_module;
+    unsigned idx = c->calls[0].index;
+    if (idx < m->nmethods || idx >= m->nmethods + m->nimports) return 0;
+    idx -= (unsigned)m->nmethods;
+    if (!air_jvm_image_heap_import(air_jvm_import_decl(m->import_symbols[idx]), m->imports+idx)) return 0;
+    releases = !strcmp(m->import_names[idx],"Free");
+    call = c->calls[0].value;
+    const AirCall *site = &f->calls[f->v[call].aux];
+    if (site->nargs != 1 || site->is_vararg) return 0;
+    if (!site->is_short) target = f->v[call].a;
+    arg = f->call_args[site->arg_start].val;
+    if (arg >= call || f->v[arg].op != AIR_VGET) return 0;
+  }
   for (unsigned i = 0; i < f->nv; ++i) {
     const AirValue *v = f->v + i;
     if (v->op == AIR_LOAD) {
       if (load != f->nv || (v->aux & ~16) != 8 || v->a >= i || f->v[v->a].op != AIR_VGET)
         return 0;
       load = i;
-    } else if (v->op > AIR_VSET && v->op != AIR_ICMP && v->op != AIR_ZERO && v->op != AIR_ADD) return 0;
+    } else if (i != call && i != target && v->op > AIR_VSET && v->op != AIR_ICMP &&
+               v->op != AIR_ZERO && v->op != AIR_ADD) return 0;
   }
   if (load == f->nv) return 0;
-  int root = 0, back = 0;
+  uint64_t slot = f->v[f->v[load].a].imm;
+  unsigned root = 0, back = f->nv;
   for (unsigned i = 0; i < f->nv; ++i) {
     const AirValue *v = f->v + i;
-    if (v->op != AIR_VSET || v->imm != f->v[f->v[load].a].imm) continue;
+    if (v->op != AIR_VSET || v->imm != slot) continue;
     if (v->a >= i) return 0;
-    if (f->v[v->a].op == AIR_ARG && !f->v[v->a].imm) root = 1;
-    else if (v->a == load) back = 1;
-    else return 0;
+    const AirValue *value = f->v + v->a;
+    if (value->op == AIR_ARG && !value->imm && i < f->block[0].end) { ++root; continue; }
+    if (back != f->nv) return 0;
+    if (v->a != load) {
+      // Free walkers save next in a local before releasing the node.
+      // Permit a single, unaliased definition of that local only.
+      if (!releases || value->op != AIR_VGET || v->a <= call) return 0;
+      unsigned saves = 0;
+      for (unsigned j = 0; j < f->nv; ++j) {
+        const AirValue *save = f->v + j;
+        if (save->op != AIR_VSET || save->imm != value->imm) continue;
+        if (save->a != load || j <= load || j >= call || ++saves > 1) return 0;
+      }
+      if (!saves) return 0;
+    }
+    back = i;
   }
-  return root && back;
+  if (root != 1 || back == f->nv) return 0;
+  if (!c->ncalls) return 1;
+  if (f->v[arg].imm != slot || call >= back || (releases && call <= load)) return 0;
+  for (unsigned i = 0; i < f->nb; ++i) {
+    const AirBlock *b = f->block+i;
+    if (b->start <= arg && b->start <= f->v[load].a && back < b->end) return 1;
+  }
+  return 0;
 }
 
 /* module_bind captures only Cmp's DK_BYTES / CMT_STRING data items.
@@ -1000,12 +1065,13 @@ static void air_jvm_image_capture(AirJvmImageNode *node, const CLFuncInfo *info,
       callbacks = 1;
     }
     if (arg->member_class->ptr_stars_cnt == 2) {
-      if (!air_jvm_image_cursor(f)) { node->why = "unproven pointer cursor"; return; }
+      if (f->argc != 1) { node->why = "unproven pointer cursor"; return; }
       node->checked = 2;
     } else if (arg->member_class->ptr_stars_cnt) node->checked = 1;
   }
   if (!air_jvm_clone_function(&c->f, f)) node->why = "unsupported AIR body";
   else if (!air_jvm_module_bind(c, data, ndata, callbacks)) node->why = "cannot bind symbols";
+  else if (node->checked == 2 && !air_jvm_image_cursor(c)) node->why = "unproven pointer cursor";
   else if (c->nglobals) node->why = "needs guest data";
   else node->why = air_jvm_image_varargs(node, ids);
   /* A void function with only private-frame spills and no calls has no
@@ -1119,10 +1185,12 @@ static int air_jvm_image_emit(unsigned root) {
         unsigned idx = target - JVM_IMAGE_LIMIT;
         const HcCHash *h = m->import_symbols[idx];
         const HcCHashFun *fun = air_jvm_import_decl(h);
+        int heap = checked && air_jvm_image_heap_import(fun, &m->imports[idx]) &&
+                   (checked == 2 || air_jvm_image_data_operand(img->nodes[root].fun));
         if (!fun || air_jvm_lookup_local(m->table, m->import_names[idx], HC_HTT_FUN) != h ||
             !(m->imports[idx].class_name == air_jvm_memory_owner
               ? air_jvm_image_memory_import(fun,m->imports+idx)
-              : air_jvm_import_signature(fun, m->imports[idx].descriptor, 0)))
+              : heap || air_jvm_import_signature(fun, m->imports[idx].descriptor, 0)))
           why = "incompatible host import";
         else {
           size_t p = 0;
@@ -1144,8 +1212,9 @@ static int air_jvm_image_emit(unsigned root) {
   if (!why && pointer_dependency && !checked) why = "pointer dependency without storage";
   for (size_t i = 0; !why && checked && i < ni; ++i)
     if (strcmp(linked[i].class_name, "java/lang/Math") &&
-        !(checked == 1 && linked[i].class_name == air_jvm_memory_owner))
-      why = "checked body requires pure imports";
+        !(checked == 1 && linked[i].class_name == air_jvm_memory_owner) &&
+        !air_jvm_image_heap_import(air_jvm_import_decl(m->import_symbols[imports[i]]), linked+i))
+      why = "checked body requires pure or checked imports";
   for (size_t i = 0; !why && !checked && i < ni; ++i)
     if (linked[i].class_name == air_jvm_memory_owner) why = "memory import without checked operands";
   for (size_t i = 0; !why && i < ng; ++i) {

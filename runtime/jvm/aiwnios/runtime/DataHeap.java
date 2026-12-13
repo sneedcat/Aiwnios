@@ -832,17 +832,56 @@ public final class DataHeap implements AutoCloseable {
             }
         }
 
+        private Scope caller(Scope compiler) {
+            var scope=active();
+            if(scope!=durable && (scope!=compiler || scope.previous!=durable || scope.owner!=owner))
+                throw new IllegalStateException("Foreign application scope");
+            return scope;
+        }
+
+        /** Heap effects require both a typed operand lease and an entry in
+         * this application's allocation ledger. Comparing tokens and acting
+         * on the block must be atomic, including when a slot is recycled. */
+        final class Access {
+            private final Scope scope;
+            private final java.util.function.BooleanSupplier principal;
+            private final boolean canFree,canSize;
+
+            Access(Scope compiler,java.util.function.BooleanSupplier principal,boolean canFree,boolean canSize) {
+                this.scope=caller(compiler);
+                this.principal=principal;
+                this.canFree=canFree;
+                this.canSize=canSize;
+            }
+
+            long apply(View operand,long address,boolean release) {
+                if(active()!=scope || !principal.getAsBoolean() || !(release?canFree:canSize))
+                    throw new IllegalStateException("Unauthorized guest heap operation");
+                synchronized(owner) {
+                    if(address==0) return 0;
+                    var block=live.get(address);
+                    if(operand==null || operand.owner!=owner || block==null || operand.token!=block ||
+                       !block.live || block.frameOwner!=null || block.heap!=owner.heaps.get(durable.defaultHeap) ||
+                       block.payload.address()!=address || operand.address()!=address)
+                        throw new IllegalStateException("Expected a live owned guest allocation base");
+                    if(!release) return owner.sizeOf(address);
+                    owner.release(address,false);
+                    live.remove(address);
+                    return 0;
+                }
+            }
+        }
+
         /** One fresh root per checked invocation. Always charge the durable
          * application heap, never a transient parser heap. Only the exact
          * owning session may name its temporary compiler scope. */
         final class Pending implements AutoCloseable {
-            private final Scope caller=active();
+            private final Scope caller;
             private Block block;
             private boolean used,finished;
 
             Pending(Scope compiler) {
-                if(caller!=durable && (caller!=compiler || caller.previous!=durable || caller.owner!=owner))
-                    throw new IllegalStateException("Foreign application scope");
+                caller=caller(compiler);
             }
             void check() {
                 if(finished || active()!=caller)

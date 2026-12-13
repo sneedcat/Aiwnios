@@ -294,6 +294,64 @@ def verify_private_fields(java,options):
         raise ValueError(f"Unresolved Cmp field or inline queue: {result.stdout!r}")
 
 
+# These are original linked HCRT destructors, not Java implementations.
+# Error cases are JVM-only. Never pass invalid addresses to a native Free.
+HEAP_CASES = [
+    ("CFifoU8 *ownedFifo=CAlloc(sizeof(CFifoU8));",None),
+    ("U8 *child=CAlloc(24);",None),
+    ("I64 GRelease(){ownedFifo->buf=child;FifoU8Del(ownedFifo);return 51;}",None),
+    ("GRelease;",51), ("Free(child),1;","error"), ("Free(ownedFifo),1;","error"),
+    ("I64 GDrop(){CFifoI64 *a=CAlloc(sizeof(CFifoI64));a->buf=CAlloc(32);FifoI64Del(a);return 51;}",None),
+    ("GDrop;",51),
+    ("I64 GEntries(){CDirEntry *a=CAlloc(sizeof(CDirEntry)),*b=CAlloc(sizeof(CDirEntry)),"
+     "*c=CAlloc(sizeof(CDirEntry));a->full_name=CAlloc(8);b->full_name=CAlloc(3);"
+     "a->sub=b;DirTreeDel2(a);DirEntryDel2(c);return 51;}",None),
+    ("GEntries;",51),
+    ("I64 GStack(){CCmpCtrl *cc=CAlloc(sizeof(CCmpCtrl));CLexFile *a=CAlloc(sizeof(CLexFile));"
+     "cc->lex_prs_stk=a;LexPopNoRestore(cc);I64 ok=!cc->lex_prs_stk;Free(cc);return ok;}",None),
+    ("GStack;",1),
+    ("I64 GQueue(){CQueVectU8 *a=CAlloc(sizeof(CQueVectU8)),*b=CAlloc(sizeof(CQueVectU8));"
+     "a->last=a->next=b;b->last=b->next=a;QueVectU8Del(a);return 51;}",None),
+    ("GQueue;",51),
+    ("I64 GMenus(){CMenu *a=CAlloc(sizeof(CMenu));CMenuEntry *x=CAlloc(sizeof(CMenuEntry)),"
+     "*y=CAlloc(sizeof(CMenuEntry)),*z=CAlloc(sizeof(CMenuEntry));a->sub=x;x->sub=y;"
+     "MenuDel(a);MenuDelSub(z);return 51;}",None),
+    ("GMenus;",51),
+    ("I64 GSound(){CSndData *a=CAlloc(sizeof(CSndData)),*b=CAlloc(sizeof(CSndData));"
+     "a->last=a->next=b;b->last=b->next=a;b->tS=1.;SndShift(a,2.);"
+     "I64 ok=a->next==a && a->last==a;Free(a);return ok;}",None),
+    ("GSound;",1),
+    ("I64 GFM(){CFMUncollapsedLst *a=CAlloc(sizeof(CFMUncollapsedLst)),*b=CAlloc(sizeof(CFMUncollapsedLst));"
+     "a->next=b;b->name=CAlloc(8);FMDelUncollapsedLst(a);return 51;}",None),
+    ("GFM;",51),
+    ("I64 GBlob(){CAiwniosAOTBlob *a=CAlloc(sizeof(CAiwniosAOTBlob));"
+     "CQue *x=CAlloc(sizeof(CQue)),*y=CAlloc(sizeof(CQue));x->next=x;y->next=y;"
+     "a->asm_patches=x;a->to_fill=y;a->data=CAlloc(8);AiwniosAOTBlobDel(a);return 51;}",None),
+    ("GBlob;",51),
+    ("I64 GMembers(){CHashClass *c=CAlloc(sizeof(CHashClass));"
+     "CMemberLst *m=CAlloc(sizeof(CMemberLst)),*n=CAlloc(sizeof(CMemberLst));n->str=CAlloc(6);"
+     "m->str=CAlloc(13);c->member_lst_and_root=m;c->size=15;ClassMemberLstDel(c);"
+     "I64 ok=!c->size && !c->member_lst_and_root;MemberLstDel(n);Free(c);return ok;}",None),
+    ("GMembers;",1),
+    ("I64 GHash(){CHashTable *t=CAlloc(sizeof(CHashTable));"
+     "CHashSrcSym *a=CAlloc(sizeof(CHashSrcSym)),*b=CAlloc(sizeof(CHashSrcSym)),*c=CAlloc(sizeof(CHashSrcSym));"
+     "t->body=CAlloc(8);a->str=CAlloc(8);a->str[0]=65;b->str=CAlloc(8);a->next=b;t->body[0]=a;"
+     "I64 ok=HashRemDel(a,t) && t->body[0]==b;HashTableDel(t);HashDel(c);return ok;}",None),
+    ("GHash;",1),
+    ("I64 GListSize(){U8 **a=CAlloc(8),**b=CAlloc(13),**c=CAlloc(96);I64 n;*a=b;*b=c;"
+     "n=LinkedLstSize(a);LinkedLstDel(a);return n;}",None),
+    ("GListSize;",280), ("LinkedLstSize(NULL);",0), ("LinkedLstDel(NULL),51;",51),
+    # user_data is declared as I64, not a pointer. A live numeric address
+    # in this field must never create an allocation grant.
+    ("CDirEntry *opaqueDir=CAlloc(sizeof(CDirEntry));",None),
+    ("U8 *privateBlock=CAlloc(8);",None),
+    ("I64 GForeign(){opaqueDir->user_data=privateBlock;DirEntryDel2(opaqueDir);return 1;}",None),
+    ("GForeign;","error"), ("Free(privateBlock),Free(opaqueDir),51;",51),
+    ("I64 GCycle(){U8 **a=CAlloc(8);*a=a;LinkedLstDel(a);return 1;}",None),
+    ("GCycle;","error"), ("FifoU8Del(NULL),51;","error"), ("51;",51),
+]
+
+
 GRAPH_CASES = [
     ("I64 GTree(){CDirEntry *a=CAlloc(sizeof(CDirEntry)),*b=CAlloc(sizeof(CDirEntry)),"
      "*c=CAlloc(sizeof(CDirEntry));I64 n;a->next=b;a->attr=RS_ATTR_DIR;a->sub=c;"
@@ -585,7 +643,7 @@ OWNED_CASES = [
 
 
 def verify_environment(jar):
-    from prompt.auto_hcrt import ENVIRONMENT, environment, inventory, service
+    from prompt.auto_hcrt import ENVIRONMENT, environment, inventory, service, heap_service
     from dataclasses import replace
     with zipfile.ZipFile(jar) as image:
         with image.open("hcrt-functions.tsv") as entry:
@@ -613,6 +671,17 @@ def verify_environment(jar):
             if (state!="emitted" or not detail.removeprefix("data:").startswith("graph:") or
                     owner+".class" not in image.namelist()):
                 raise ValueError("Unlinked typed record: "+name)
+        for name in ("Free","MSize"):
+            fn=symbols[name]
+            if (not heap_service(fn,"host-provided") or heap_service(fn,"host-required") or
+                    heap_service(replace(fn,args=("I64i:0:7:32:0:-",)),"host-provided") or
+                    heap_service(replace(fn,args=("U8i:2:2:32:0:-",)),"host-provided") or
+                    heap_service(replace(fn,result="F64:0:10"),"host-provided")):
+                raise ValueError("Invalid heap service declaration: "+name)
+        for name,service_name,helper in (("FifoI64Del","Free",b"freeOwned"),("LinkedLstSize","MSize",b"sizeOwned")):
+            owner,state,detail=status[name]
+            if state!="emitted" or ";heap:"+service_name+";" not in detail or helper not in image.read(owner+".class"):
+                raise ValueError("Unlinked checked heap service: "+name)
         for name in ("MemberLstNew","PrsClassNew","PrsFunNew"):
             owner,state,detail=status[name]
             if (state!="emitted" or ";owned:" not in detail or
@@ -729,8 +798,13 @@ def main():
             verify_environment(jar)
             verify_frame_guard(args.native.resolve(), args.boot.resolve(), work)
             subprocess.run([jdk / "javac", "--release", "24", "-cp", jar, "-d", isolate,
-                            HERE / "prompt/CheckedExportOracle.java", HERE / "prompt/OwnedResultOracle.java"],
+                            HERE / "prompt/CheckedExportOracle.java", HERE / "prompt/OwnedResultOracle.java",
+                            HERE / "prompt/HeapServiceOracle.java"],
                            check=True, timeout=60)
+            subprocess.run([*java[:-1], "aiwnios.runtime.HeapServiceOracle"], cwd=isolate,
+                           env=options["env"], check=True, timeout=30)
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "heap-exports", HEAP_CASES, b"session 16 5 51\ndefinitions 18")
             subprocess.run([*java[:-1], "aiwnios.runtime.OwnedResultOracle"], cwd=isolate,
                            env=options["env"], check=True, timeout=30)
             persistent_cases(args.native.resolve(), native, env, java, options,

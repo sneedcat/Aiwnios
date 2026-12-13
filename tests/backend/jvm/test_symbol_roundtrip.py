@@ -47,6 +47,11 @@ public I64 VAMax(){return VACount(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16);}
 public I64 VAOver(){return VACount(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17);}
 public I64 VALoop(I64 n){I64 x=0;while(n-->0)x=VASum(x,5,-4);return x;}
 public I64 *VAEscape(...){return argv;}
+public I64 HeapDispose(U8 *p) { I64 n=MSize(p); Free(p); return n; }
+public I64 HeapOuter(U8 *p) { return HeapDispose(p)+1; }
+public I64 HeapArena(CCmpCtrl *cc) {
+    CirFreeAll(cc); RpnArenaFreeAll(cc); return cc->ir==NULL;
+}
 public I64 *OwnDirect(I64 bytes) { return CAlloc(bytes); }
 public I64 *OwnInit(I64 n) { I64 *p=MAlloc(16); p[0]=n; p[1]=n+5; return p; }
 public I64 *OwnChoice(I64 n) { if (n<0) return NULL; return CAlloc(n); }
@@ -107,6 +112,9 @@ extern I64 VADirectRead(I64 n);
 extern I64 VADirectSet(I64 *dst);
 extern I64 VAMax();
 extern I64 VALoop(I64 n);
+extern I64 HeapDispose(U8 *p);
+extern I64 HeapOuter(U8 *p);
+extern I64 HeapArena(CCmpCtrl *cc);
 extern I64 *OwnDirect(I64 bytes);
 extern I64 *OwnInit(I64 n);
 extern I64 *OwnChoice(I64 n);
@@ -157,6 +165,14 @@ CASES = (
     ("LinkRoundtripRead();", 41),
     ("LinkRoundtripBump(1);", 42),
     ("LinkRoundtripCounter;", 42),
+    ("HeapDispose(NULL);", 0),
+    ("HeapDispose(CAlloc(8));", 8),
+    ("HeapOuter(CAlloc(9));", 73),
+    ("HeapOuter(CAlloc(96));", 201),
+    ("(PTCells[0]=CAlloc(sizeof(CCmpCtrl)))!=0;", 1),
+    ("(PTCells[0](CCmpCtrl *)->ir=CAlloc(sizeof(CIRArray)))!=0;", 1),
+    ("HeapArena(PTCells[0]);", 1),
+    ("Free(PTCells[0]),51;", 51),
     ("(PTCells[0]=OwnInit(39))!=0;", 1),
     ("PTCells[0](I64 *)[1];", 44),
     ("Free(PTCells[0]),51;", 51),
@@ -278,6 +294,11 @@ def verify(binary, jdk, work):
         for name in ("PTRaw","PTLocal","VAEscape","VAOver","LRaw"):
             if "HcrtAuto_"+name+".class" in image.namelist():
                 raise AssertionError(f"Unproven pointer result escaped: {name}")
+        for name in ("HeapDispose","HeapOuter","HeapArena"):
+            owner,state=exports.get(name,("", "missing"))
+            if (state!="emitted" or b"freeOwned" not in image.read(owner+".class") or
+                    name!="HeapArena" and b"sizeOwned" not in image.read(owner+".class")):
+                raise AssertionError(f"Unverified heap dependency: {name}")
         for name in ("OwnInit","OwnDirect","OwnChoice"):
             owner,state=exports.get(name,("", "missing"))
             if state!="emitted" or b"allocateResult" not in image.read(owner+".class"):

@@ -204,10 +204,13 @@ final class KernelExports {
     }
 
     private record CheckedPlan(long[] widths,Shape[] types,Map<String,LiveDataMemory.Checked.Global> globals,
-                               long resultWidth,boolean variadic,boolean hasVectors,Map<Integer,String> callbacks,boolean owned) {}
+                               long resultWidth,boolean variadic,boolean hasVectors,Map<Integer,String> callbacks,
+                               boolean owned,boolean canFree,boolean canSize) {}
     private static Object checked(MethodHandle target,CheckedPlan plan,Object[] args) throws Throwable {
         try(var pending=plan.owned()?PromptHost.beginOwnedResult():null;
             var scope=new LiveDataMemory.Checked.Scope(plan.widths(),args,plan.types(),plan.globals(),pending)) {
+            if(plan.canFree() || plan.canSize())
+                scope.bindHeap(PromptHost.heapAccess(plan.canFree(),plan.canSize()));
             if(plan.variadic()) {
                 // fixed arguments are already typed and checked. Only this
                 // adapter supplies the count and scoped argv, never the caller.
@@ -233,6 +236,7 @@ final class KernelExports {
             return LiveDataMemory.Checked.borrowResult(p,p,plan.resultWidth());
         } catch(IndexOutOfBoundsException | IllegalStateException | IllegalArgumentException bad) {
             if(plan.owned()) throw new PromptHost.SourceFailure("Guest allocation: "+bad.getMessage());
+            if(plan.canFree() || plan.canSize()) throw new PromptHost.SourceFailure("Guest heap: "+bad.getMessage());
             if(!plan.callbacks().isEmpty()) throw new PromptHost.SourceFailure("Guest callback: "+bad.getMessage());
             if(plan.hasVectors()) throw new PromptHost.SourceFailure("Guest varargs: "+bad.getMessage());
             if(!plan.globals().isEmpty()) throw new PromptHost.SourceFailure("Guest data: "+bad.getMessage());
@@ -317,10 +321,26 @@ final class KernelExports {
                 policy+=key+closure.charAt(end);
             }
         }
+        boolean canFree=false,canSize=false;
+        if(closure.startsWith(policy+"heap:")) {
+            int end=closure.indexOf(';',policy.length());
+            if(!hasPointers || owned || end<0) throw new IllegalStateException("Invalid heap policy: "+fn.name());
+            String effects=closure.substring(policy.length()+5,end);
+            switch(effects) {
+                case "Free" -> canFree=true;
+                case "MSize" -> canSize=true;
+                case "Free,MSize" -> {
+                    if(cursor) throw new IllegalStateException("Multiple cursor imports: "+fn.name());
+                    canFree=canSize=true;
+                }
+                default -> throw new IllegalStateException("Unknown heap import: "+fn.name());
+            }
+            policy+="heap:"+effects+";";
+        }
         if(!closure.startsWith(policy) || !closure.substring(policy.length()).matches(
                 "(?:[A-Za-z_][A-Za-z_0-9]*,)*"+fn.name()))
             throw new IllegalStateException("Incorrect automatic policy: "+fn.name());
-        return checked?new CheckedPlan(widths,graph?types:null,globals,resultWidth,fn.variadic(),hasVectors,Map.copyOf(callbacks),owned):null;
+        return checked?new CheckedPlan(widths,graph?types:null,globals,resultWidth,fn.variadic(),hasVectors,Map.copyOf(callbacks),owned,canFree,canSize):null;
     }
 
     private static boolean autoScalar(Type type) {

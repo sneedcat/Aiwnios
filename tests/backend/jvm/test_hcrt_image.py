@@ -12,7 +12,7 @@ from probe import bootstrap, ROOT
 from prompt.auto_hcrt import image_env
 
 # Insert only into the isolated test tree, never the application's sources.
-# A token scan sees a missing service (Free) and misses the real macro edge.
+# A token scan sees an inactive service (Free) and misses the real macro edge.
 FIXTURE = b'''
 #ifdef STAGE1
 I64 AotFixtureLeaf(I64 x) { return x * 7; }
@@ -30,6 +30,12 @@ I64 AotFixtureMemory(U8 *p) { return StrLen(p); }
 I64 AotFixtureWalk(U8 **p) { I64 n=0; while (p) { n++; p=*p; } return n; }
 I64 AotFixtureSlot(U8 **p) { return *p(I64 *); }
 U0 AotFixtureWrite(U8 **p) { *p=NULL; }
+U0 AotFixtureDrain(U8 **p) { U8 **q; while(p) { q=*p; Free(p); p=q; } }
+I64 AotFixtureMeasure(U8 **p) { I64 n=0; while(p) { n+=MSize(p); p=*p; } return n; }
+U0 AotFixtureDangling(U8 **p) { while(p) { Free(p); p=*p; } }
+U0 AotFixtureAdvance(U8 **p) { U8 **q; while(p) { q=*p; Free(p); p=q+1; } }
+I64 AotFixtureOffset(U8 **p) { I64 n=0; while(p) { n+=MSize(p+1); p=*p; } return n; }
+I64 AotFixtureForge(U64 p) { return MSize(p); }
 I64 AotFixtureCounter=11;
 U8 AotFixtureOctets[3]={5,7,9};
 I16 AotFixtureShort=-3;
@@ -79,6 +85,12 @@ def verify(binary, jdk, stage):
         "ref\tAotFixtureRoot\tAotFixtureLeaf",
         "emit\tAotFixtureMemory\t1\tAotFixtureMemory\tStrLen",
         "skip\tAotFixtureErased\tAotFixtureErased\tmemory import without checked operands",
+        "emit\tAotFixtureDrain\t2\tAotFixtureDrain\tFree",
+        "emit\tAotFixtureMeasure\t2\tAotFixtureMeasure\tMSize",
+        "skip\tAotFixtureDangling\tAotFixtureDangling\tunproven pointer cursor",
+        "skip\tAotFixtureAdvance\tAotFixtureAdvance\tunproven pointer cursor",
+        "skip\tAotFixtureOffset\tAotFixtureOffset\tunproven pointer cursor",
+        "skip\tAotFixtureForge\tAotFixtureForge\tincompatible host import",
         "emit\tAotFixtureWalk\t2\tAotFixtureWalk\t",
         "skip\tAotFixtureSlot\tAotFixtureSlot\tunproven pointer cursor",
         "skip\tAotFixtureWrite\tAotFixtureWrite\tunproven pointer cursor",

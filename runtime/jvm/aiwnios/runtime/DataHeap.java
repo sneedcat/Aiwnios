@@ -42,6 +42,7 @@ public final class DataHeap implements AutoCloseable {
     // Physical budget: charge an entire page (including its empty slots) once.
     // The guest CTRL_USED field still counts just the live size classes.
     private long committed;
+    private Arena literalArena;
 
     // One bit per free slot, one FFM scope per page. Only pages with spare
     // slots are linked; full pages are reachable through their live blocks.
@@ -400,6 +401,22 @@ public final class DataHeap implements AutoCloseable {
 
     private record StaticRead(long address,long size,StaticReader reader) {}
 
+    /** Private image constants are visible only through bounded read-only
+     * projections, never the writable allocation or free tables. */
+    synchronized long publishLiteral(byte[] bytes) {
+        checkOpen();
+        if(bytes.length<1 || bytes.length>(1<<20) || bytes[bytes.length-1]!=0)
+            throw new IllegalArgumentException("Invalid guest literal");
+        if(bytes.length>limit-committed)
+            throw new IllegalStateException("Data-heap budget exhausted");
+        if(literalArena==null) literalArena=arena();
+        var payload=literalArena.allocateFrom(ValueLayout.JAVA_BYTE,bytes).asReadOnly();
+        committed+=bytes.length;
+        long base=payload.address();
+        publishReadOnly(base,bytes.length,(p,mode)->loadSegment(payload,p-base,mode));
+        return base;
+    }
+
     synchronized AutoCloseable publishReadOnly(long address,long size,StaticReader reader) {
         checkOpen();
         long end=Math.addExact(address,size);
@@ -521,7 +538,10 @@ public final class DataHeap implements AutoCloseable {
     synchronized long load(long addr,int mode) {
         var block=scalarStorage(addr);
         if(block==null) return readStatic(addr,mode);
-        long offset=addr-block.address();
+        return loadSegment(block,addr-block.address(),mode);
+    }
+
+    private static long loadSegment(MemorySegment block,long offset,int mode) {
         return switch(mode) {
         case 1 -> Byte.toUnsignedLong(block.get(ValueLayout.JAVA_BYTE,offset));
         case 2 -> Short.toUnsignedLong(block.get(ValueLayout.JAVA_SHORT_UNALIGNED,offset));
@@ -988,6 +1008,7 @@ public final class DataHeap implements AutoCloseable {
         tasks.clear();
         bootSymbols.clear();
         readOnly.clear();
+        if(literalArena!=null) literalArena.close();
         writableScalars.clear();
         for (Block block : blocks.values()) retire(block);
         for (Heap heap : heaps.values()) heap.arena.close();

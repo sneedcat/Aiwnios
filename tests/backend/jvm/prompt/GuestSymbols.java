@@ -51,12 +51,25 @@ final class GuestSymbols {
                 String line;
                 while((line=lines.readLine())!=null && !line.equals("end")) {
                     var fields=line.split("\t",-1);
+                    if(fields[0].equals("literal")) {
+                        // Never insert private constants in the prompt's data namespace.
+                        if(fields.length!=4 || !fields[1].matches("\\$(?:0|[1-9][0-9]{0,9})") ||
+                                cells.containsKey(fields[1]))
+                            throw new IllegalStateException("Invalid HCRT literal");
+                        int size=Integer.parseInt(fields[2]);
+                        if(size<1 || size>(1<<20) || fields[3].length()!=size*2)
+                            throw new IllegalStateException("Invalid HCRT literal length");
+                        long base=heap.publishLiteral(java.util.HexFormat.of().parseHex(fields[3]));
+                        cells.put(fields[1],new Checked.Global(base,size));
+                        continue;
+                    }
                     if(line.length()>65536 || fields.length<3)
                         throw new IllegalStateException("Malformed HCRT symbol");
                     String name=identifier(fields[1]);
                     if(fields[0].equals("use")) {
                         var refs=List.copyOf(java.util.Arrays.asList(fields).subList(2,fields.length));
-                        if(uses.putIfAbsent(name,refs)!=null || !data.keySet().containsAll(refs) ||
+                        if(uses.putIfAbsent(name,refs)!=null ||
+                                refs.stream().anyMatch(key->!data.containsKey(key) && !cells.containsKey(key)) ||
                                 refs.stream().distinct().count()!=refs.size())
                             throw new IllegalStateException("Invalid HCRT data reference: "+name);
                         continue;

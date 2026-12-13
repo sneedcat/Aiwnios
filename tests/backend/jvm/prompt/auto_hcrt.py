@@ -209,8 +209,18 @@ def relocations(path,out,symbols,emitted,callbacks=None):
         raise ValueError("Incomplete AOT symbol table")
     if callbacks is None: callbacks={}
     data,dims,uses,calls,abi,initial={},{},{},{},{},{}
+    literals={}
     for line in body:
         tag,name,*args=line.split("\t")
+        # A compiler literal is a private relocation, never a HolyC identifier.
+        if tag=="literal":
+            if (not re.fullmatch(r"\$(?:0|[1-9][0-9]{0,9})",name) or name in literals or
+                    len(args)!=2 or not args[0].isdecimal() or not 1<=int(args[0])<=1<<20 or
+                    len(args[1])!=2*int(args[0]) or not args[1].endswith("00") or
+                    not re.fullmatch("[0-9a-f]+",args[1])):
+                raise ValueError("Invalid AOT literal: "+name)
+            literals[name]=(int(args[0]),args[1])
+            continue
         if not name.isascii() or not name.isidentifier() or len(name)>240 or len(line)>4096:
             raise ValueError("Invalid AOT symbol")
         if tag=="abi" and name not in abi and name in emitted:
@@ -260,8 +270,11 @@ def relocations(path,out,symbols,emitted,callbacks=None):
         elif fn.result!=native.result or fn.args!=native.args or fn.variadic!=native.variadic:
             raise ValueError("AOT definition ABI mismatch: "+name)
     joined=symbols | extra
+    declared=data.keys() | literals.keys()
+    if not literals.keys()<=set().union(*uses.values()):
+        raise ValueError("Unreferenced AOT literal")
     for root,deps in uses.items():
-        if not deps<=data.keys() or not emitted[root][0]:
+        if not deps<=declared or not emitted[root][0]:
             raise ValueError("Unresolved or unchecked AOT data: "+root)
     for caller,edges in calls.items():
         if caller not in emitted:
@@ -276,7 +289,7 @@ def relocations(path,out,symbols,emitted,callbacks=None):
         row=line.split("\t")
         if row[0]=="record":
             layouts[row[1]]=int(row[2])
-    available={}
+    available=dict(literals)
     for name,(typ,stars,raw,size,kind,bits) in data.items():
         shape=dims.get(name,[])
         if (kind=="unsupported" or not 0<=stars<=4 or len(shape)>8 or
@@ -310,10 +323,12 @@ def relocations(path,out,symbols,emitted,callbacks=None):
 def write_relocations(out,data,uses,report,callbacks):
     # The generated provider is pure indirection. A class has no global state,
     # including no addresses: different guests and invocations stay isolated.
+    used=set().union(*(uses[root] for root,_,state,_ in report if state=="emitted" and root in uses))
+    entries=sorted(name for name in data if not name.startswith("$") or name in used)
     with (out/"HcrtSymbols.java").open("w",encoding="ascii") as java:
         print("package aiwnios.runtime;\npublic final class HcrtSymbols {",file=java)
         print("    private HcrtSymbols() {}",file=java)
-        for name in sorted(data):
+        for name in entries:
             print(f'    public static long global_{name}() {{return LiveDataMemory.Checked.global("{name}");}}',file=java)
         for key in sorted({key for fields in callbacks.values() for key in fields.values()}):
             args=[f"a{i}" for i in range(key.count("_")-1)]
@@ -323,8 +338,8 @@ def write_relocations(out,data,uses,report,callbacks):
         print("}",file=java)
     with (out/"hcrt-symbols.tsv").open("w",encoding="ascii") as f:
         print("AIWNIOS-HCRT-SYMBOLS-1",file=f)
-        for name in sorted(data):
-            print("data",name,*data[name],sep="\t",file=f)
+        for name in entries:
+            print("literal" if name.startswith("$") else "data",name,*data[name],sep="\t",file=f)
         for root,_,state,_ in report:
             if state=="emitted" and root in uses:
                 print("use",root,*sorted(uses[root]),sep="\t",file=f)

@@ -15,6 +15,14 @@ ROOT = probe.ROOT
 HERE = Path(__file__).resolve().parent
 FIXTURE = b"""
 #ifdef STAGE1
+public I64 LCount(I64 ch){return StrOcc("abracadabra",ch);}
+public I64 LNested(I64 ch){return LCount(ch)+StrOcc("baa",ch);}
+public I64 LEnd(I64 pos){U8 *s="abc";return s[pos];}
+public I64 LEmpty(I64 pos){U8 *s="";return s[pos];}
+public I64 LWrite(I64 pos){U8 *s="immutable";s[pos]='x';return s[pos];}
+public U8 *LRaw(){return "address";}
+public I64 LAdd(I64 x){return StrOcc("bad"+1,x);}
+public I64 LInside(I64 x){U8 *s="A\\x00B";return s[x];}
 public I64 VACount(...){return argc;}
 public I64 VASum(I64 x=2,...){I64 n; for(n=0;n<argc;n++)x+=argv[n];return x;}
 public I64 VARepeat(I64 x,...){return argv[0]-argv[1]+argv[0]+x;}
@@ -70,6 +78,13 @@ public I64 PTIndirect(I64 *first,I64 *second,I64 index) {
 # Required by the native HCRT loader so the same fixture is callable there.
 # The JVM linker must use the typed definition, not an explicit Java mapping.
 DECLARATIONS = b"""
+extern I64 LCount(I64 ch);
+extern I64 LNested(I64 ch);
+extern I64 LEnd(I64 pos);
+extern I64 LEmpty(I64 pos);
+extern I64 LWrite(I64 pos);
+extern I64 LAdd(I64 x);
+extern I64 LInside(I64 x);
 extern I64 VACount(...);
 extern I64 VASum(I64 x=2,...);
 extern I64 VARepeat(I64 x,...);
@@ -149,6 +164,19 @@ CASES = (
     ("PTCells[0](I64 *)[1];", 0),
     ("Free(PTCells[0]),51;", 51),
     ("OwnChoice(-1)==NULL;", 1),
+    ("LCount(97);", 5),
+    ("LNested(97);", 7),
+    ("LEnd(3);", 0),
+    ("LEmpty(0);", 0),
+    ("LAdd(98);", 0),
+    ("LInside(0);", 65),
+    ("LInside(1);", 0),
+    ("LInside(2);", 66),
+    ("PTCells[0]=0;", 0),
+    ("StrPrintHex(PTCells,0xC0DE,4)==PTCells(U8 *)+4;", 1),
+    ("PTCells[0];", int.from_bytes(b"C0DE","little")),
+    ("StrPrintHex(PTCells,0x1234ABCD,8)==PTCells(U8 *)+8;", 1),
+    ("PTCells[0];", int.from_bytes(b"1234ABCD","little")),
     ("PTCells[1]=37;", 37),
     ("PTSelect(PTCells,PTCells,1)==PTCells+1;", 1),
     ("PTSelect(PTCells,PTCells,-1)==NULL;", 1),
@@ -223,11 +251,22 @@ def verify(binary, jdk, work):
     if jvm_values != native_values or f"session {len(CASES)} 0 {expected[-1]}".encode() not in prompt.stdout:
         raise AssertionError(f"AOT/JIT shared storage: expected {native_values}; "
                              f"JVM output {prompt.stdout!r}; {prompt.stderr[-500:]!r}")
+    faults = subprocess.run([jdk / "bin/java", "-Xverify:all", "--illegal-native-access=deny",
+                             "-cp", os.pathsep.join(map(str, (work, jar))),
+                             "aiwnios.runtime.PromptOracle", "--session"],
+                            input=b"LWrite(0);\nLEnd(4);\nLEnd(-1);\nLCount(97);\n",
+                            cwd=work, env={"PATH": "", "LC_ALL": "C"},
+                            capture_output=True, timeout=60)
+    if (faults.returncode or b"session 1 3 5" not in faults.stdout or
+            faults.stdout.count(b"Read-only HCRT data symbol")!=1 or
+            faults.stdout.count(b"Access outside checked HCRT operands")!=2):
+        raise AssertionError(f"Literal mutation/bounds recovery: {faults.stdout!r} {faults.stderr[-500:]!r}")
     with zipfile.ZipFile(jar) as image:
         rows = (line.split("\t") for line in
                 image.read("hcrt-auto.tsv").decode("ascii").splitlines()[1:])
         exports = {name: (owner, state) for name, owner, state, _ in rows}
         for name in ("LinkRoundtripBump", "LinkRoundtripRead", "PTSelect", "PTIndirect",
+                     "StrPrintHex", "LCount", "LNested", "LEnd", "LEmpty", "LWrite", "LAdd", "LInside",
                      "PTNullable", "PTGlobal", "PTZero", "VACount", "VASum", "VARepeat",
                      "VAMul", "VAWord", "VANonNull", "VARead", "VASet",
                      "VADirect", "VANested", "VAEmpty", "VADefault", "VAJoin",
@@ -236,7 +275,7 @@ def verify(binary, jdk, work):
             owner, state = exports.get(name, ("", "missing"))
             if state != "emitted" or owner + ".class" not in image.namelist():
                 raise AssertionError(f"{name} must come from the AOT image, got {state}")
-        for name in ("PTRaw","PTLocal","VAEscape","VAOver"):
+        for name in ("PTRaw","PTLocal","VAEscape","VAOver","LRaw"):
             if "HcrtAuto_"+name+".class" in image.namelist():
                 raise AssertionError(f"Unproven pointer result escaped: {name}")
         for name in ("OwnInit","OwnDirect","OwnChoice"):

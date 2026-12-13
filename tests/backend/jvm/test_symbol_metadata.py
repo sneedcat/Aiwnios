@@ -39,6 +39,26 @@ class SymbolMetadata(unittest.TestCase):
         self.assertEqual(self.symbols.keys(),{"Read","Use"})
         self.assertEqual(self.symbols,inventory(self.table))
 
+    def test_private_literal(self):
+        blob="literal\t$15\t4\t41004200"
+        use="use\tUse\t$15"
+        for label,lines in {
+            "missing":[use],"unused":[blob],"duplicate":[blob,blob,use],
+            "public alias":[blob.replace("$15","arr"),use.replace("$15","arr")],
+            "invalid private key":[blob.replace("$15","$01"),use.replace("$15","$01")],
+            "bad hex":[blob.replace("41","zz"),use],
+            "truncated":[blob.replace("4100","41"),use],
+            "no NUL":[blob[:-1]+"1",use],
+            "empty payload":["literal\t$15\t0\t",use],
+        }.items():
+            with self.subTest(case=label), self.assertRaises(ValueError):
+                self.link([*self.rows[:-1],*lines,"end"])
+            self.assertEqual(self.table.read_text(),self.original)
+        data,uses=self.link([*self.rows[:-1],blob,use,"end"])
+        self.assertEqual(data["$15"],(4,"41004200"))
+        self.assertEqual(uses["Use"],{"arr","$15"})
+        self.assertNotIn("$15",self.symbols)
+
     def test_callback_abi(self):
         rows=self.rows.copy()
         rows[1]=rows[1].replace(":0:7:0:",":1:7:8:")

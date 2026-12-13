@@ -760,4 +760,24 @@ public final class LiveDataMemory {
     public static void store(long addr,long bits,int width) {
         DataHeap.currentOwner().store(addr,bits,width);
     }
+    public static long atomicRmw(long addr,long mode,long opCode,long rhs) {
+        int loadMode=(int)(mode & 31);
+        int width=loadMode & 15;
+        boolean returnOld=(mode & 32)!=0;
+        var heap=DataHeap.currentOwner();
+        synchronized(heap) {
+            long old=heap.load(addr,loadMode);
+            long next=switch((int)opCode) {
+            case 0 -> old + rhs;
+            case 1 -> old - rhs;
+            case 2 -> old & rhs;
+            case 3 -> old | rhs;
+            case 4 -> old ^ rhs;
+            case 5 -> rhs;
+            default -> throw new IllegalArgumentException("Unsupported atomic RMW op: "+opCode);
+            };
+            heap.store(addr,next,width);
+            return returnOld ? old : heap.load(addr,loadMode);
+        }
+    }
 }

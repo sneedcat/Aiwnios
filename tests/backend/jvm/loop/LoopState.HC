@@ -140,6 +140,7 @@ U0 LoopBind(CCmpCtrl *cc) {
   CmpAddKw(h,"else",KW_ELSE);
   CmpAddKw(h,"break",KW_BREAK);
   CmpAddKw(h,"return",KW_RETURN);
+  CmpAddKw(h,"lock",KW_LOCK);
   CmpAddKw(h,"try",KW_TRY);
   CmpAddKw(h,"catch",KW_CATCH);
   LoopExceptBuiltin(h,i,"throw",-1,2,FALSE);
@@ -393,6 +394,7 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
   case 17: return node->length==CIR_ADDR_FIELD;
   case 18: return LoopFrameScalarBytes(node);
   case 22: return node->ic_flags&ICF_PUSH_CMP;
+  case 23: return node->ic_flags&ICF_LOCK;
   case 19:
     if(node->type!=IC_DEREF || !node->ic_class ||
        !(node->ic_class->type&HTT_FUN) || node->ic_class->ptr_stars_cnt)

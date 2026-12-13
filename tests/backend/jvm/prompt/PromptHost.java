@@ -76,6 +76,7 @@ public final class PromptHost {
         boolean reportedExports;
         final GuestJobs jobs;
         JobQueue queue;
+        GuestMultiCore multiCore;
         MethodHandle appSpawn,appKill;
         long voidType;
         final LinkedHashMap<String,Global> globals=new LinkedHashMap<>();
@@ -152,8 +153,8 @@ public final class PromptHost {
                     List.of(str,str,new Parameter(bool,null,0)),List.of(word,word,word),Map.of(2,0L));
                 registerPlatform(this,"RegExe",exe,new Parameter(i64,null,0),word,
                     List.of(str),List.of(word),Map.of());
-                registerPlatform(this,"mp_cnt",lookup.findStatic(GuestScheduler.class,"cpuCount",
-                    MethodType.methodType(long.class)),new Parameter(i64,null,0),word,
+                registerPlatform(this,"mp_cnt",lookup.findStatic(PromptHost.class,"mpCount",
+                    MethodType.methodType(long.class,Session.class)).bindTo(this),new Parameter(i64,null,0),word,
                     List.of(),List.of(),Map.of());
 
             } catch(ReflectiveOperationException e) {throw e;}
@@ -246,6 +247,17 @@ public final class PromptHost {
             var prototype=new AirWordClass.Function("$GuestCast"+imports.size(),1,0,List.of(),List.of(),
                                                      result,List.of(input),List.of());
             return bind(result,new Definition(prototype,handle,null,List.of(),Map.of(),0));
+        }
+
+        @Override public int atomicRmwSlot() throws Throwable {
+            var prior=slots.get("$AtomicRmw");
+            if(prior!=null) return prior;
+            var handle=MethodHandles.publicLookup().findStatic(LiveDataMemory.class,"atomicRmw",
+                MethodType.methodType(long.class,long.class,long.class,long.class,long.class));
+            var params=List.of(AirWordClass.Type.I64,AirWordClass.Type.I64,AirWordClass.Type.I64,AirWordClass.Type.I64);
+            var prototype=new AirWordClass.Function("$AtomicRmw",4,0,List.of(),List.of(),
+                                                     AirWordClass.Type.I64,params,List.of());
+            return bind("$AtomicRmw",new Definition(prototype,handle,null,List.of(),Map.of(),0));
         }
 
         @Override public int indirectSlot(List<AirWordClass.Type> arguments, AirWordClass.Type result) throws Throwable {
@@ -958,6 +970,70 @@ public final class PromptHost {
         return (long)unix2CDate.invokeExact(GuestHostIO.unixNow());
     }
     private static void vfsTruncate(long ptr,long size) { GuestHostIO.truncate(ptr,size); }
+    private static synchronized GuestMultiCore ensureMultiCore(Session s) {
+        if(s.multiCore!=null) return s.multiCore;
+        int requested=Integer.getInteger("aiwnios.mpCnt",0);
+        int ncores=requested>0 ? requested : Math.min(Math.max(Runtime.getRuntime().availableProcessors(),2),4);
+        long taskSigOff=KernelTypes.memberOffset("CTask","task_signature");
+        long taskSigVal=s.heap.load(s.task+taskSigOff,4);
+        s.multiCore=new GuestMultiCore(
+            s.heap,s.durableHeap,ncores,
+            KernelTypes.recordBytes("CCPU"),
+            KernelTypes.memberOffset("CCPU","num"),
+            KernelTypes.memberOffset("CCPU","addr"),
+            KernelTypes.recordBytes("CTask"),
+            KernelTypes.memberOffset("CTask","addr"),
+            taskSigOff,
+            taskSigVal);
+        return s.multiCore;
+    }
+
+    private static long mpCount(Session s) {
+        if(s.queue!=null && Integer.getInteger("aiwnios.mpCnt",0)<=1) return GuestScheduler.cpuCount();
+        return ensureMultiCore(s).cpuCount();
+    }
+
+    private static long invokeOnMultiCore(Session s,long token,long arg) throws Throwable {
+        ACTIVE.set(s);
+        try {
+            return air.runtime.NativeCalls.invokeManaged(token,new long[]{arg},"J:J");
+        } finally {
+            ACTIVE.remove();
+        }
+    }
+
+    private static long mpJobQue(Session s,long addr,long arg,long targetCpu,long flags,
+                                 long a4,long a5,long a6,long a7) {
+        boolean autoFree=(flags&1L)!=0;
+        return ensureMultiCore(s).submitJob((int)targetCpu,()->invokeOnMultiCore(s,addr,arg),autoFree);
+    }
+
+    private static long mpJobResGet(Session s,long job) throws Throwable {
+        return ensureMultiCore(s).awaitJob(job);
+    }
+
+    private static long mpJobResScan(Session s,long job,long resOut) throws Throwable {
+        return ensureMultiCore(s).pollJob(job,resOut);
+    }
+
+    private static void mpSpawnCore(Session s,long fp,long arg,long cpu) {
+        long taskSigOff=KernelTypes.memberOffset("CTask","task_signature");
+        ensureMultiCore(s).spawnTask((int)cpu,()->invokeOnMultiCore(s,fp,arg),
+            KernelTypes.memberOffset("CTask","addr"),
+            taskSigOff,
+            s.heap.load(s.task+taskSigOff,4));
+    }
+
+    private static void mpYield() {
+        if(GuestScheduler.scheduled()) GuestScheduler.yieldTask();
+        else Thread.yield();
+    }
+
+    private static void mpSleep(long ms) {
+        if(GuestScheduler.scheduled()) GuestScheduler.sleepMillis(ms);
+        else sleepMillis(ms);
+    }
+
     private static void hostNoop0() {}
     private static void hostNoop1(long a) {}
     private static void hostNoop2(long a,long b) {}
@@ -1175,9 +1251,11 @@ public final class PromptHost {
         for(var name:List.of("OutU8","OutU16","OutU32"))
             registerExport(s,KernelExports.target(name,lookup.findStatic(PromptHost.class,"hostNoop2",
                 MethodType.methodType(void.class,long.class,long.class))));
-        for(var name:List.of("RepInU8","RepInU16","RepInU32","RepOutU8","RepOutU16","RepOutU32","SpawnCore"))
+        for(var name:List.of("RepInU8","RepInU16","RepInU32","RepOutU8","RepOutU16","RepOutU32"))
             registerExport(s,KernelExports.target(name,lookup.findStatic(PromptHost.class,"hostNoop3",
                 MethodType.methodType(void.class,long.class,long.class,long.class))),true);
+        registerExport(s,KernelExports.target("SpawnCore",lookup.findStatic(PromptHost.class,"mpSpawnCore",
+            MethodType.methodType(void.class,Session.class,long.class,long.class,long.class)).bindTo(s)),true);
         for(var name:List.of("SetFs","SetGs","PolyFillSetFs"))
             registerExport(s,KernelExports.target(name,lookup.findStatic(PromptHost.class,"hostNoop1",
                 MethodType.methodType(void.class,long.class))),true);
@@ -1250,7 +1328,7 @@ public final class PromptHost {
         var lookup=MethodHandles.publicLookup();
         var graphics=Class.forName("aiwnios.runtime.HcrtGraphics",false,s.guest.getClassLoader());
         boolean graphicsActive=(boolean)lookup.findStatic(graphics,"isActive",MethodType.methodType(boolean.class)).invokeExact();
-        var headlessWinMgrSkip=Set.of("WinBorder","WinHorz","WinVert","WinToTop","WinMax","WinTileHorz","WinTileVert");
+        var headlessWinMgrSkip=Set.of("WinBorder","WinHorz","WinVert","WinToTop","WinMax","WinTileHorz","WinTileVert","Yield","Sleep");
         for(var target:KernelExports.desktop(s.guest.getClassLoader(),raster)) {
             String n=target.signature().name();
             if(!graphicsActive && headlessWinMgrSkip.contains(n)) continue;
@@ -1301,12 +1379,15 @@ public final class PromptHost {
             (1L<<KernelTypes.integerLiteral("TASKf_BREAK_LOCKED")) |
             (1L<<KernelTypes.integerLiteral("TASKf_BREAK_TO_SHIFT_ESC")),
             KernelTypes.taskFlagsOffset("win_inhibit"),1L<<KernelTypes.integerLiteral("WIf_SELF_FOCUS"));
-        var sleep=lookup.findStatic(raster,"Sleep",MethodType.methodType(void.class,long.class));
-        sleep=MethodHandles.filterReturnValue(sleep,checkpoint);
+        var sleep=graphicsActive
+            ? MethodHandles.filterReturnValue(lookup.findStatic(raster,"Sleep",MethodType.methodType(void.class,long.class)),checkpoint)
+            : MethodHandles.lookup().findStatic(PromptHost.class,"mpSleep",MethodType.methodType(void.class,long.class));
         registerPlatform(s,"Sleep",MethodHandles.filterReturnValue(sleep,MethodHandles.constant(long.class,0L)),
             new Parameter(voidType,null,0),word,List.of(integer),List.of(word),Map.of());
-        var yield=lookup.findStatic(GuestScheduler.class,"yieldTask",KernelExports.signature("Yield").descriptor());
-        registerExport(s,KernelExports.target("Yield",MethodHandles.filterReturnValue(yield,checkpoint)));
+        var yield=graphicsActive
+            ? MethodHandles.filterReturnValue(lookup.findStatic(GuestScheduler.class,"yieldTask",KernelExports.signature("Yield").descriptor()),checkpoint)
+            : MethodHandles.lookup().findStatic(PromptHost.class,"mpYield",MethodType.methodType(void.class));
+        registerExport(s,KernelExports.target("Yield",yield));
         var random=MethodType.methodType(long.class);
         long u16=(long)s.typeInfo.invokeExact(0L,22L), i32=(long)s.typeInfo.invokeExact(0L,23L);
         registerPlatform(s,"RandU16",lookup.findStatic(raster,"RandU16",random),
@@ -1382,6 +1463,15 @@ public final class PromptHost {
         }
         var globals=(Map<?,?>)lookup.findStatic(graphics,"promptGlobals",MethodType.methodType(Map.class)).invokeExact();
         if(!globals.isEmpty()) s.queue=new JobQueue(s,graphics);
+        else {
+            var local2=MethodHandles.lookup();
+            registerExport(s,KernelExports.target("JobQue",local2.findStatic(PromptHost.class,"mpJobQue",
+                KernelExports.signature("JobQue").descriptor().insertParameterTypes(0,Session.class)).bindTo(s)),true);
+            registerExport(s,KernelExports.target("JobResGet",local2.findStatic(PromptHost.class,"mpJobResGet",
+                MethodType.methodType(long.class,Session.class,long.class)).bindTo(s)),true);
+            registerExport(s,KernelExports.target("JobResScan",local2.findStatic(PromptHost.class,"mpJobResScan",
+                MethodType.methodType(long.class,Session.class,long.class,long.class)).bindTo(s)),true);
+        }
         for(var item:globals.entrySet())
             if(s.hostStorage.putIfAbsent((String)item.getKey(),(Long)item.getValue())!=null)
                 throw new IllegalStateException("Duplicate host global: "+item.getKey());
@@ -1636,6 +1726,13 @@ public final class PromptHost {
            !callback.handle().type().equals(MethodType.methodType(long.class,long.class)))
             throw new SourceFailure("Spawn requires a live HolyC U0 single-word task entry");
         if(s.applicationTasks.size()>=256) throw new SourceFailure("Too many application tasks in this JVM session");
+        if(!GuestScheduler.scheduled()) {
+            long taskSigOff=KernelTypes.memberOffset("CTask","task_signature");
+            return ensureMultiCore(s).spawnTask((int)cpu,()->invokeOnMultiCore(s,target,argument),
+                KernelTypes.memberOffset("CTask","addr"),
+                taskSigOff,
+                s.heap.load(s.task+taskSigOff,4));
+        }
         var payload=taskPayload(s,callback.parameters().getFirst(),argument);
         var job=s.jobs.reserve(target,argument,payload,null);
         long task=0;
@@ -2283,8 +2380,7 @@ public final class PromptHost {
         if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
         Forward prior=s.forwards.get(name);
         if(prior!=null) return prior.slot()+1L;
-        if(s.platformFunctions.containsKey(name) || s.platformGlobals.containsKey(name) ||
-           s.definitions.containsKey(name) || s.globals.containsKey(name))
+        if(s.definitions.containsKey(name) || s.globals.containsKey(name))
             throw new SourceFailure("Prompt symbol already defined");
         if(s.functions.size()>=CirLoopLowering.MODULE_SLOTS)
             throw new SourceFailure("Too many functions in the terminal scope");
@@ -2456,7 +2552,8 @@ public final class PromptHost {
                 if(f.length!=3) continue;
                 String name=f[0], owner=f[1], desc=f[2];
                 s.platformClassNames.putIfAbsent(name,owner);
-                if(s.platformFunctions.containsKey(name) || s.variadicTargets.containsKey(name) ||
+                if(name.equals("throw") || name.equals("PutExcept") ||
+                   s.platformFunctions.containsKey(name) || s.variadicTargets.containsKey(name) ||
                    s.platformGlobals.containsKey(name)) continue;
                 if(s.functions.size()>=CirLoopLowering.MODULE_SLOTS-4) break;
                 KernelExports.Prototype fn;
@@ -2563,8 +2660,7 @@ public final class PromptHost {
         if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
         if(s.pendingGlobal!=null) throw new IllegalStateException("Another prompt global is being initialized");
         String name=identifier(s,nameAddress);
-        if(s.platformFunctions.containsKey(name) || s.platformGlobals.containsKey(name) ||
-           s.definitions.containsKey(name) || s.globals.containsKey(name))
+        if(s.definitions.containsKey(name) || s.globals.containsKey(name))
             throw new SourceFailure("Prompt symbol already defined");
         if(s.globals.size()>=256) throw new SourceFailure("Too many globals in the terminal scope");
         if(rank<0 || rank>8) throw new SourceFailure("HolyC array rank exceeds eight dimensions");
@@ -3010,6 +3106,7 @@ public final class PromptHost {
                     if(session.compilerScope!=null) retireCompiler(session);
                     retireApplications(session);
                     if(session.queue!=null) session.queue.close();
+                    if(session.multiCore!=null) session.multiCore.close();
                     session.jobs.close();
                     for(var publication:session.code.reversed()) publication.close();
                     ACTIVE.remove();

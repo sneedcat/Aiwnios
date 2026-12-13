@@ -165,6 +165,9 @@ final class CirLoopLowering {
         default int reinterpretSlot(Type to) throws Throwable {
             throw new UnsupportedOperationException("No bit reinterpretation in this compiler session");
         }
+        default int atomicRmwSlot() throws Throwable {
+            throw new UnsupportedOperationException("Atomic lock RMW is unavailable in this compiler session");
+        }
         default long codeToken(int slot) { return 0; }
         default int directSlot(int slot) { return slot; }
         default int indirectSlot(List<Type> arguments, Type result) throws Throwable {
@@ -603,6 +606,28 @@ final class CirLoopLowering {
                 var target=expr.pop();
                 int variable=target.var();
                 if(variable<0 && target.memory()==0) throw new UnsupportedOperationException("CIR assignment needs a virtual variable");
+                boolean locked=(long)detail.invokeExact(cc,i,23L)!=0;
+                if(locked && target.memory()!=0 && target.type()==I64 && source.type()==I64) {
+                    int rmwOp=5;
+                    if(op!=set) {
+                        var mathOp=compound.get(op);
+                        rmwOp=switch(mathOp) {
+                        case ADD -> 0; case SUB -> 1; case AND -> 2; case OR -> 3; case XOR -> 4;
+                        default -> -1;
+                        };
+                    }
+                    if(rmwOp>=0) {
+                        int loadMode=target.memory() | (target.memory()<8 && !unsigned(target.raw()) ? 16 : 0);
+                        int addrVal=bits(values,target);
+                        int modeVal=add(values,IMM,0,0,loadMode);
+                        int opVal=add(values,IMM,0,0,rmwOp);
+                        int res=add(values,CALL,0,0,calls.size());
+                        calls.add(new AirWordClass.Call(operands.atomicRmwSlot(),List.of(addrVal,modeVal,opVal,value)));
+                        if(used.contains((long)detail.invokeExact(cc,i,0L)))
+                            expr.push(new Operand(res,target.type(),target.raw()));
+                        continue;
+                    }
+                }
                 Type valueType=source.type();
                 if(op!=set) {
                     var mathOp=compound.get(op);
@@ -631,8 +656,22 @@ final class CirLoopLowering {
                     throw new UnsupportedOperationException("CIR update needs an lvalue");
                 if(target.type()==F64 && bits!=1)
                     throw new UnsupportedOperationException("Invalid floating-point update stride");
-                int old=load(values,target);
+                boolean locked=(long)detail.invokeExact(cc,i,23L)!=0;
                 var mathOp=update.get(op);
+                if(locked && target.memory()!=0 && target.type()==I64) {
+                    int loadMode=target.memory() | (target.memory()<8 && !unsigned(target.raw()) ? 16 : 0);
+                    if(op==postInc || op==postDec) loadMode|=32;
+                    int addrVal=bits(values,target);
+                    int modeVal=add(values,IMM,0,0,loadMode);
+                    int opVal=add(values,IMM,0,0,mathOp==ADD?0:1);
+                    int stepVal=add(values,IMM,0,0,bits);
+                    int res=add(values,CALL,0,0,calls.size());
+                    calls.add(new AirWordClass.Call(operands.atomicRmwSlot(),List.of(addrVal,modeVal,opVal,stepVal)));
+                    if(used.contains((long)detail.invokeExact(cc,i,0L)))
+                        expr.push(new Operand(res,target.type(),target.raw()));
+                    continue;
+                }
+                int old=load(values,target);
                 int step=target.type()==F64 ? add(values,FIMM,0,0,Double.doubleToRawLongBits(1.0))
                                             : add(values,IMM,0,0,bits);
                 int updated=add(values,target.type()==F64?floatOp(mathOp):mathOp,old,step,0);

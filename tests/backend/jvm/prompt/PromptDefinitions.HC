@@ -149,13 +149,13 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
     is_float=!ptr && type==cmp.internal_types[RT_F64-RT_I0];
     is_void=type==cmp.internal_types[RT_U0-RT_I0];
     is_record=!ptr && raw==RT_PTR && type->type&HTT_CLASS;
-    if(!name || decl->fun_ptr || (decl->symbol && cc->token!='(') ||
+    if(!name || decl->fun_ptr ||
        ((saved_mode&255)!=PRS0_NULL && ((saved_mode&255)!=PRS0_EXTERN || cc->token!='(')) || fsp_flags&~FSF_PUBLIC ||
        (!ptr && !is_record && !is_float && !is_void && !(RT_I8<=raw<=RT_U64)))
       LexExcept(cc,"Expected a scalar, pointer, record or fixed array declaration");
-    if(HashFind(name,cc->htc.glbl_hash_table,HTG_TYPE_MASK) &&
-       (cc->token!='(' || !HashFind(name,cc->htc.glbl_hash_table,HTT_FUN)))
-      LexExcept(cc,"Prompt symbol already defined");
+    // A prompt declaration may shadow a kernel/platform symbol, just as the
+    // native compiler's hash replacement does. PromptHost rejects redeclaring
+    // a symbol this terminal already defined.
     if(cc->token=='(') {
       Free(decl);
       if(extent) LexExcept(cc,"A function cannot have an array return type");

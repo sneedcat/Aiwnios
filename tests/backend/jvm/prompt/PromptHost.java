@@ -2237,6 +2237,36 @@ public final class PromptHost {
         return addr;
     }
 
+    /** Kernel globals the projected modules reach through KernelHost are not
+     * entries in the HCRT data image. HolyC source (games in particular) names
+     * them directly, so expose the same host-backed storage in the hash table. */
+    private record HostGlobal(String name,String type,int depth) {}
+
+    private static void registerHostGlobals(Session s) throws Throwable {
+        long pointer=(long)s.typeInfo.invokeExact(0L,20L);
+        for(var def:List.of(
+                new HostGlobal("winmgr","CWinMgrGlbls",0),
+                new HostGlobal("text","CTextGlbls",0),
+                new HostGlobal("gr","CGrGlbls",0),
+                new HostGlobal("ms","CMsStateGlbls",0),
+                new HostGlobal("old_ms","CMsStateGlbls",0),
+                new HostGlobal("ms_last","CMsStateGlbls",0),
+                new HostGlobal("kbd","CKbdStateGlbls",0),
+                new HostGlobal("cnts","CCntsGlbls",0),
+                new HostGlobal("music","CMusicGlbls",0),
+                new HostGlobal("sys_focus_task","CTask",1),
+                new HostGlobal("sys_winmgr_task","CTask",1),
+                new HostGlobal("sys_task_being_scrn_updated","CTask",1),
+                new HostGlobal("adam_task","CTask",1))) {
+            if(s.platformGlobals.containsKey(def.name())) continue;
+            long address=kernelGlobal(def.name());
+            long width=def.depth()==0?KernelTypes.recordBytes(def.type()):Long.BYTES;
+            var parameter=new Parameter(pointer,def.type(),def.depth());
+            s.platformGlobals.put(def.name(),new Global(def.name(),address,parameter,List.of(),1,width,
+                AirWordClass.Type.I64,Map.of()));
+        }
+    }
+
     static long kernelFunctionToken(String name) {
         var s=current();
         var def=s.platformFunctions.get(name);
@@ -2592,6 +2622,7 @@ public final class PromptHost {
             registerKernelContext(s);
             registerDesktop(s,i64,f64);
             linkImage(s);
+            registerHostGlobals(s);
         }
         bindRecords(s);
         for(long entry:s.defines.values()) attachDefine(s,entry);

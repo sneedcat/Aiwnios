@@ -422,7 +422,7 @@ def relocations(path,out,symbols,emitted,callbacks=None,memory=None):
             fields=callbacks.setdefault(name,{})
             if (not emitted[name][0] or not index.isdecimal() or not 0<=int(index)<16 or
                     int(index) in fields or
-                    not re.fullmatch(r"callback_(?:v|[1-8]|10)(?:_p?(?:[1-8]|10)){0,16}",key)):
+                    not re.fullmatch(r"callback_(?:v|[1-8]|10)(?:(?:_p?(?:[1-8]|10)){0,16}|(?:_(?:[1-8]|10)){0,14}_va)",key)):
                 raise ValueError("Invalid AOT callback: "+name)
             fields[int(index)]=key
         elif tag=="data" and len(args)==6 and name not in data:
@@ -540,7 +540,9 @@ def write_relocations(out,data,uses,report,callbacks,memory,records):
         for name in entries:
             print(f'    public static long global_{name}() {{return LiveDataMemory.Checked.global("{name}");}}',file=java)
         for key in sorted({key for fields in callbacks.values() for key in fields.values()}):
-            args=[f"a{i}" for i in range(key.count("_")-1)]
+            # "_va" contributes two hidden words (argc, argv).
+            arity=key.count("_")-1+int(key.endswith("_va"))
+            args=[f"a{i}" for i in range(arity)]
             params="".join(",long "+arg for arg in args)
             print(f'    public static long {key}(long token{params}) {{'
                   f'return LiveDataMemory.Checked.invokeCallback(token,"{key}",new long[]{{{",".join(args)}}});}}',file=java)

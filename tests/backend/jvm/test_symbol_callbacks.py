@@ -26,6 +26,21 @@ public I64 CBVarBridge(I64 (*cb)(I64 x),I64 y,...) {
  if (argc) delta=argv[0];
  return (*cb)(y)+argc+delta;
 }
+public I64 CBPack(I64 (*fn)(I64 x,...),I64 n) {return (*fn)(n,-4,40,1);}
+public I64 CBEmpty(I64 (*fn)(I64 x,...),I64 n) {return (*fn)(n);}
+public I64 CBPass(I64 (*f)(I64 x,...),I64 x) {return CBPack(f,x);}
+public I64 CBNone(I64 (*fn)(...)) {return (*fn)(2,-13,15.25);}
+public I64 CBAgain(I64 (*fn)(I64 x,...),I64 y,...) {
+ return (*fn)(y,argc,argv[0])+argv[1];
+}
+public I64 CBVAWrite(I64 (*fn)(I64 x,...),I64 *p) {*p=fn;return 0;}
+public I64 CBWrongShape(I64 (*fn)(I64 x,...),I64 y) {return CBAsk(fn,y);}
+public I64 CBVABits(I64 (*fn)(I64 x,...),I64 y) {return (*fn)(y,15.25);}
+public I64 CBVAChoice(I64 (*a)(I64 x,...),I64 (*b)(I64 x,...),I64 y) {
+ I64 (*fn)(I64 x,...);
+ if(y>0) fn=a;else fn=b;
+ return (*fn)(y,10,-1);
+}
 public I64 CBField(I64 (*cb)(I64 x),I64 y) {return (*cb)(y.i32[1]);}
 public I64 CBPartial(I64 (*cb)(I64 x),I64 y) {return (*cb)(y)+(&cb)(U8 *)[1];}
 public I64 CBAlias(I64 (*left)(I64 x),I64 (*right)(I64 x),I64 y) {
@@ -55,6 +70,13 @@ public I64 CBWrong(I64 (*left)(I64 x),I64 (*right)(U64 x),I64 y) {
 #endif
 """
 DECLARATIONS = b"""
+extern I64 CBPack(I64 (*fn)(I64 x,...),I64 n);
+extern I64 CBEmpty(I64 (*fn)(I64 x,...),I64 n);
+extern I64 CBPass(I64 (*f)(I64 x,...),I64 x);
+extern I64 CBNone(I64 (*fn)(...));
+extern I64 CBAgain(I64 (*fn)(I64 x,...),I64 y,...);
+extern I64 CBVABits(I64 (*fn)(I64 x,...),I64 y);
+extern I64 CBVAChoice(I64 (*a)(I64 x,...),I64 (*b)(I64 x,...),I64 y);
 extern I64 CBField(I64 (*cb)(I64 x),I64 y);
 extern I64 CBAlias(I64 (*left)(I64 x),I64 (*right)(I64 x),I64 y);
 extern I64 CBLocal(I64 (*left)(I64 x),I64 y);
@@ -90,6 +112,17 @@ CASES = [
     ("CBNow(&NowCB);", 88), ("px[0];", 15),
     ("CBBoth(&NextCB,&NextCB);", 17),
     ("CBVarBridge(&NextCB,10);", 11), ("CBVarBridge(&NextCB,10,20,30);", 33),
+    ("I64 LiveSum(I64 x,...){I64 i;for(i=0;i<argc;++i)x+=argv[i];return x;}", None),
+    ("I64 LiveCount(I64 x,...){return x+argc;}", None),
+    ("I64 LiveZero(...){return argc;}", None),
+    ("I64 LiveBits(I64 x,...){return argv[0];}", None),
+    ("CBPack(&LiveSum,14);", 51), ("CBEmpty(&LiveSum,51);", 51),
+    ("CBPass(&LiveSum,14);", 51), ("CBAgain(&LiveSum,3,44,2);", 51),
+    ("CBNone(&LiveZero);", 3), ("CBVABits(&LiveBits,1);", 0x402e800000000000),
+    ("I64 LiveNested(I64 x,...){return CBPack(&LiveCount,x)+argv[0]+argc;}", None),
+    ("CBPack(&LiveNested,49);", 51),
+    ("CBVAChoice(&LiveSum,&LiveCount,42);", 51),
+    ("CBVAChoice(&LiveSum,&LiveCount,-7);", -5),
 ]
 
 
@@ -119,10 +152,11 @@ def verify(binary, jdk, work):
         probe.ROOT = ROOT
     with zipfile.ZipFile(jar) as image:
         for name in ("CBAsk","CBMix","CBNow","CBBoth","CBVarBridge","QSortI64","Circle","Ellipse","Bezier2","Bezier3",
-                     "Line","RegPoly","CBField","CBAlias","CBLocal"):
+                     "Line","RegPoly","CBField","CBAlias","CBLocal",
+                     "CBPack","CBEmpty","CBNone","CBPass","CBAgain","CBVABits","CBVAChoice"):
             if "aiwnios/runtime/HcrtSymbols".encode() not in image.read(f"HcrtAuto_{name}.class"):
                 raise AssertionError(f"Missing typed adapter: {name}")
-        for name in ("CBEscape","CBStore","CBPartial","CBHalf","CBBad","CBWrong"):
+        for name in ("CBEscape","CBStore","CBPartial","CBHalf","CBBad","CBWrong","CBVAWrite","CBWrongShape"):
             if f"HcrtAuto_{name}.class" in image.namelist():
                 raise AssertionError(f"Unproven callback escape: {name}")
     subprocess.run([jdk / "bin/javac","--release","24","-cp",jar,"-d",work,
@@ -136,7 +170,7 @@ def verify(binary, jdk, work):
         subprocess.run([*java, "aiwnios.runtime." + oracle], **options, check=True, timeout=60)
     options.update(stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
     persistent_cases(binary,source,env,[*java,"aiwnios.runtime.PromptOracle"],options,
-                     "callback-image",CASES,b"session 25 0 33\ndefinitions 10")
+                     "callback-image",CASES,b"session 34 0 -5\ndefinitions 15")
 
 
 if __name__=="__main__":

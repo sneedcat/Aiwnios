@@ -22,6 +22,7 @@ typedef struct {
 typedef struct {
   char name[80], descriptor[24];
   unsigned arity;
+  int variadic;
 } AirJvmCallback;
 typedef struct {
   uint64_t bits;
@@ -694,8 +695,9 @@ static int air_jvm_image_callback(const HcCMemberLst *arg) {
   if (!arg || (arg->flags & 31) != HC_MLF_FUN || !arg->fun_ptr ||
       arg->fun_ptr->base.ptr_stars_cnt != 1) return 0;
   const HcCHashFun *fun = arg->fun_ptr-1;
-  if ((fun->base.flags & 0x7f00) || fun->arg_cnt > 16) return 0;
-  AirJvmCallback cb = {.arity=fun->arg_cnt};
+  int variadic = !!(fun->base.flags & HC_F_DOT_DOT_DOT);
+  if ((fun->base.flags & 0x3f00) || fun->arg_cnt > (variadic ? 14 : 16)) return 0;
+  AirJvmCallback cb = {.arity=fun->arg_cnt+2*variadic,.variadic=variadic};
   int64_t result = air_jvm_holyc_raw(fun->return_class);
   if (result != RT_U0 && !(result >= RT_I8i && result <= RT_U64i) && result != RT_F64)
     return 0;
@@ -706,11 +708,19 @@ static int air_jvm_image_callback(const HcCMemberLst *arg) {
     if (!param || (param->flags & 31) || !param->member_class) return 0;
     const HcCHashClass *type = param->member_class;
     unsigned depth = type->ptr_stars_cnt;
-    if (depth > 1) return 0;
+    if (depth > 1 || (variadic && depth)) return 0;
     int64_t raw = air_jvm_holyc_raw(type-depth);
     if (!(raw >= RT_I8i && raw <= RT_U64i) && raw != RT_F64) return 0;
     size_t off = strlen(cb.name);
     snprintf(cb.name+off,sizeof cb.name-off,"_%s%d",depth ? "p" : "",(int)raw);
+  }
+  if (variadic) {
+    // A real hidden vector and two ordinary words must never share a key.
+    for (unsigned k = 0; k < 2; ++k, param = param->next)
+      if (!param || !(param->flags & HC_MLF_DOT_DOT_DOT) || !param->member_class ||
+          param->member_class->ptr_stars_cnt != k ||
+          air_jvm_holyc_raw(param->member_class-k) != RT_I64i) return 0;
+    strcat(cb.name,"_va");
   }
   /* Cmp's indirect call convention passes and returns raw words, even
    * for F64. ProgramLinker converts the bits to the exact Java carriers. */
@@ -857,8 +867,11 @@ static const char *air_jvm_lower_callbacks(AirJvmImageNode *node,const int *ids)
       unsigned start = pos;
       if (indirect) {
         unsigned id = state[v->a];
-        if (!id || call->is_short || call->is_vararg || call->has_vargc_val ||
-            call->ret_f64 || call->nargs != img->callbacks[id].arity) { free(args); goto done; }
+        if (!id || call->is_short || !!call->is_vararg != img->callbacks[id].variadic ||
+            call->has_vargc_val || call->ret_f64 || call->nargs != img->callbacks[id].arity) {
+          free(args); goto done;
+        }
+        call->is_vararg = 0;
         for (unsigned j = 0; j < call->nargs; ++j)
           if (f->call_args[call->arg_start+j].is_f64) { free(args); goto done; }
         args[pos++] = (AirCallArg){.val=v->a};
@@ -891,7 +904,7 @@ static int air_jvm_argv_op(const AirFunction *f, unsigned i) {
   return op == JVM_BEGIN_ARGV || op == JVM_END_ARGV || op == JVM_REQUIRE_ARGV ? op : 0;
 }
 
-/* A direct call either owns an explicit __IC_VARGS pack, or forwards the
+/* A call either owns an explicit __IC_VARGS pack, or directly forwards the
  * calling function's live vector. The receiver checks the exact pair before
  * its first expression. A normal HolyC call f(argc,argv) still packs TWO
  * words: this is not a source-level "spread" operator. */
@@ -899,16 +912,26 @@ static const char *air_jvm_image_varargs(AirJvmImageNode *node, const int *ids) 
   AirJvmCapture *c = &node->body;
   AirFunction *f = &c->f;
   unsigned packed = 0;
-  for (size_t i = 0; i < c->ncalls; ++i) {
-    unsigned id = c->calls[i].value, dest = c->calls[i].index;
+  for (size_t i = 0; i < c->ncalls+c->nmanaged_calls; ++i) {
+    int indirect = i >= c->ncalls;
+    unsigned id = indirect ? c->managed_calls[i-c->ncalls] : c->calls[i].value;
     AirCall *call = &f->calls[f->v[id].aux];
-    const HcCHashFun *fun = dest < air_jvm_module.nmethods ? air_jvm_image.nodes[ids[dest]].fun : NULL;
-    int variadic = fun && (fun->base.flags & HC_F_DOT_DOT_DOT);
-    if (!call->is_vararg && !variadic) continue;
-    if (!call->is_vararg || !variadic || fun->arg_cnt > 14 ||
-        call->nargs != fun->arg_cnt+2 || call->vargc_imm < 0 || call->vargc_imm > 256)
-      return "invalid direct variadic signature";
-    const AirCallArg *tail = &f->call_args[call->arg_start + fun->arg_cnt];
+    if (indirect) {
+      // The callback proof will still check the exact typed token, arity
+      // and variadic marker. Only accept an explicit pack on this path.
+      if (!call->is_vararg) continue;
+      if (call->has_vargc_val || call->nargs < 2 || call->nargs > 16)
+        return "invalid indirect variadic signature";
+    } else {
+      unsigned dest = c->calls[i].index;
+      const HcCHashFun *fun = dest < air_jvm_module.nmethods ? air_jvm_image.nodes[ids[dest]].fun : NULL;
+      int variadic = fun && (fun->base.flags & HC_F_DOT_DOT_DOT);
+      if (!call->is_vararg && !variadic) continue;
+      if (!call->is_vararg || !variadic || fun->arg_cnt > 14 || call->nargs != fun->arg_cnt+2)
+        return "invalid direct variadic signature";
+    }
+    if (call->vargc_imm < 0 || call->vargc_imm > 256) return "invalid variadic count";
+    const AirCallArg *tail = &f->call_args[call->arg_start + call->nargs-2];
     const AirValue *count = &f->v[tail[0].val];
     unsigned ptr = tail[1].val, end = id+1;
     if (call->has_vargc_val) {
@@ -931,7 +954,7 @@ static const char *air_jvm_image_varargs(AirJvmImageNode *node, const int *ids) 
     if (size->op != AIR_IMM || size->imm != count->imm ||
         f->call_args[f->calls[f->v[end].aux].arg_start].val != ptr)
       return "unmatched outgoing variadic vector";
-    call->is_vararg = 0;
+    if (!indirect) call->is_vararg = 0;
     call->vargc_imm = 0;
     ++packed;
   }

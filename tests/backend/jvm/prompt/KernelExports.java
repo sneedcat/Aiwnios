@@ -315,7 +315,7 @@ final class KernelExports {
                 int end=closure.indexOf(entry.getKey().equals(callbacks.lastEntry().getKey())?';':',',policy.length());
                 if(end<0) throw new IllegalStateException("Missing callback ABI: "+fn.name());
                 String key=closure.substring(policy.length(),end);
-                if(!key.matches("callback_(?:v|[1-8]|10)(?:_p?(?:[1-8]|10)){0,16}"))
+                if(!key.matches("callback_(?:v|[1-8]|10)(?:(?:_p?(?:[1-8]|10)){0,16}|(?:_(?:[1-8]|10)){0,14}_va)"))
                     throw new IllegalStateException("Invalid callback ABI: "+fn.name());
                 entry.setValue(key);
                 policy+=key+closure.charAt(end);

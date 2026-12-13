@@ -375,17 +375,24 @@ public final class LiveDataMemory {
             return p;
         }
 
-        /** Checked argument storage for a generated direct call. The payload
-         * has precisely argc slots, including a non-null empty vector. */
+        /** Checked argument storage for direct calls and synchronous callbacks.
+         * A live callback reads through DataHeap rather than the checked view:
+         * never expose the alignment slack of an ordinary AIR private frame. */
         public static long beginArgv(long count) {
             if(count<0 || count>MAX_ARGV) throw new IllegalArgumentException("Invalid guest varargs count");
             var scope=scope();
-            long size=count*Long.BYTES;
-            allocateFrame(Math.max(1,size),0);
-            var f=scope.top;
-            Span data=size==0?new Span(f.data.address,f.data.bytes.asSlice(0,0)):f.data;
-            scope.top=new Frame(f.raw,data,f.next,true);
-            return data.address;
+            // The allocator provides a distinct base even for a zero-byte
+            // payload. An empty argv must not grant even a byte via U8*.
+            long address=DataHeap.enterFrame((int)count*Long.BYTES);
+            if(address==0) throw new OutOfMemoryError("HolyC argument vector");
+            try {
+                var data=new Span(address,DataHeap.currentOwner().viewBase(address));
+                scope.top=new Frame(address,data,scope.top,true);
+                return address;
+            } catch(Throwable failure) {
+                DataHeap.leaveFrame(address);
+                throw failure;
+            }
         }
         /** Entry guard for every variadic body, including a direct call inside
          * a checked closure. Skip private prologue spills, not an intervening

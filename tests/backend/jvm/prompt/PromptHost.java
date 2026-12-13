@@ -334,9 +334,10 @@ public final class PromptHost {
         Session s=current();
         long task=currentTask();
         var fn=token==0 ? null : s.functions.stream().filter(f->f.token()==token).findFirst().orElse(null);
+        boolean variadic=key.endsWith("_va");
         if(fn==null || s.heap!=DataHeap.currentOwner() || s.forwards.containsKey(fn.prototype().name()) ||
-           s.variadicTargets.containsKey(fn.prototype().name()) ||
-           s.platformFunctions.containsKey(fn.prototype().name()) && KernelExports.takesCallback(fn.prototype().name()))
+           s.variadicTargets.containsKey(fn.prototype().name())!=variadic ||
+           s.platformFunctions.containsKey(fn.prototype().name()) && (variadic || KernelExports.takesCallback(fn.prototype().name())))
             throw new SourceFailure("Invalid or stale guest callback");
         var result=fn.returnType();
         if(result.depth()!=0) throw new SourceFailure("Guest callback cannot return a pointer");
@@ -357,13 +358,20 @@ public final class PromptHost {
                 default -> throw new SourceFailure("Unsupported callback pointer");
             };
         }
+        if(variadic) {
+            // Live function tokens publish the lowered pair, not the
+            // long[] adapter used at an ordinary prompt call site.
+            abi.append("_va");
+            carriers.append("JJ");
+        }
         if(!key.contentEquals(abi)) throw new SourceFailure("Wrong HolyC callback signature");
         carriers.append(':').append(fn.prototype().result()==AirWordClass.Type.F64 ? 'D' : 'J');
         var type=new ProgramLinker.CallType(carriers.toString());
         return args -> {
-            if(args.length!=widths.length || current()!=s || currentTask()!=task || DataHeap.currentOwner()!=s.heap)
+            if(args.length!=widths.length+(variadic?2:0) || current()!=s || currentTask()!=task || DataHeap.currentOwner()!=s.heap)
                 throw new SourceFailure("Foreign guest callback");
-            for(int i=0;i<args.length;i++)
+            if(variadic) LiveDataMemory.Checked.requireArgv(args[widths.length],args[widths.length+1]);
+            for(int i=0;i<widths.length;i++)
                 if(widths[i]!=0) LiveDataMemory.Checked.borrowResult(args[i],args[i],widths[i]);
             return invokeGuestToken(s.program,type,token,args);
         };

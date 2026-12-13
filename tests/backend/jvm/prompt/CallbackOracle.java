@@ -40,6 +40,22 @@ public final class CallbackOracle {
         // not against that native bug (the integer cases compare both).
         long mixed=run("F64 MixedCB(F64 x,I64 z){return x*z;}\nCBMix(&MixedCB,1.25);\n",0);
         if(mixed!=Double.doubleToRawLongBits(1.25*2+2.5)) throw new AssertionError("F64 callback: "+mixed);
+        String tail="I64 CountTail(I64 x,...){return x+argc;}\n";
+        long expired=run(tail+"&CountTail;\n",0);
+        if(expired==0) throw new AssertionError("Missing expired variadic token");
+        // A fixed JJJ:J and a lowered J,argc,argv:J share JVM carriers.
+        // Old tokens, borrowed pointers and either wrong ABI must not be callable.
+        long variadic=run(tail+"I64 FixedTriple(I64 x,I64 n,I64 *v){return x+n;}\n"+
+            "I64 BadTail(U64 x,...){return x-argc;}\n"+
+            "I64 ReadPast(I64 x,...){return argv[argc];}\n"+
+            "I64 TailByte(I64 x,...){return argv(U8 *)[argc*8];}\n"+
+            "CBPack("+expired+",1);\nCBPack(0,1);\nCBPack(21,1);\n"+
+            "CBPack(&FixedTriple,1);\nCBPack(&BadTail,1);\n"+
+            "CBAsk(&CountTail,1);\nCBVAChoice(&CountTail,&BadTail,2);\n"+
+            "CBPack(&ReadPast,5);\nCBEmpty(&ReadPast,3);\nCBAgain(&ReadPast,3,44,2);\n"+
+            "CBEmpty(&TailByte,3);\nCBPack(&TailByte,3);\n"+
+            "CBPack(&CountTail,48);\n",12);
+        if(variadic!=51) throw new AssertionError("Variadic callback recovery: "+variadic);
         String definition="I64 PlusOne(I64 i){return i+1;}\n";
         long stale=run(definition+"&PlusOne;\n",0);
         if(stale==0) throw new AssertionError("Missing expired token");

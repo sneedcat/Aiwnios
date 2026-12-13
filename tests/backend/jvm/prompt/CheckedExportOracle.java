@@ -81,7 +81,56 @@ public final class CheckedExportOracle {
         }
         System.out.println("Graph: typed links, write barrier, scalar, foreign, truncated, null, retired and cyclic links passed.");
     }
+
+    private static void globals() throws Throwable {
+        try(var heap=DataHeap.shared(4L<<20); var task=heap.enter(heap.registerHeap())) {
+            long p=DataHeap.calloc(16,0);
+            var cells=java.util.Map.of("counter",new Checked.Global(p,8));
+            reject(()->Checked.global("counter"));
+            try(var call=new Checked.Scope(new long[0],new Object[0],null,cells)) {
+                if(Checked.global("counter")!=p) throw new AssertionError("Global address changed");
+                Checked.store64(p,17);
+                if(LiveDataMemory.load(p,8)!=17) throw new AssertionError("AOT write missing");
+                LiveDataMemory.store(p,29,8);
+                if(Checked.load64(p)!=29) throw new AssertionError("JIT write missing");
+                reject(()->Checked.global("other"));
+                reject(()->Checked.load64(p+1)); // allocation is bigger than the declared symbol
+                try(var nested=new Checked.Scope(new long[0],new Object[0])) {
+                    reject(()->Checked.global("counter"));
+                    reject(()->Checked.load64(p));
+                }
+                try(var other=new DataHeap(4L<<20); var foreign=other.enter(other.registerHeap())) {
+                    reject(()->new Checked.Scope(new long[0],new Object[0],null,cells));
+                    reject(()->Checked.load64(p));
+                }
+                if(Checked.load64(p)!=29) throw new AssertionError("Outer relocation scope lost");
+                DataHeap.free(p);
+                reject(()->Checked.load64(p));
+            }
+            long slot=0x04000000L;
+            Checked.Global ref;
+            try(var publication=heap.publishGlobal("boot",slot,8,(address,mode)->53)) {
+                reject(()->heap.publishGlobal("boot",slot+8,8,(address,mode)->61));
+                reject(()->heap.bootSymbol("boot",4));
+                if(heap.bootSymbol("boot",8)!=slot || heap.bootSymbol("boot",8)!=slot)
+                    throw new AssertionError("Boot alias missing");
+                ref=new Checked.Global(slot,8);
+                try(var call=new Checked.Scope(new long[0],new Object[0],null,java.util.Map.of("boot",ref))) {
+                    if(Checked.load64(slot)!=53) throw new AssertionError("Boot projection not read");
+                    reject(()->Checked.store64(slot,1));
+                }
+            }
+            if(heap.bootSymbol("boot",8)!=0) throw new AssertionError("Stale boot symbol");
+            try(var replacement=heap.publishGlobal("boot",slot,8,(address,mode)->67);
+                var call=new Checked.Scope(new long[0],new Object[0],null,java.util.Map.of("boot",ref))) {
+                if(heap.bootSymbol("boot",8)!=slot) throw new AssertionError("Boot rebind failed");
+                reject(()->Checked.load64(slot)); // same address, different lifetime
+            }
+        }
+    }
+
     public static void main(String[] args) throws Throwable {
+        globals();
         var loader=CheckedExportOracle.class.getClassLoader();
         var methods=new HashMap<String, MethodHandle>();
         for(var target:KernelExports.automatic(loader,Set.of()))

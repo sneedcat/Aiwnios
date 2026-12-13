@@ -29,8 +29,20 @@ CORE_GLOBALS=[
 ]
 
 
+def owner_queries(names):
+    """Describe the very same --data-import slots used by KMain.
+    The compiler resolves sizeof and &; no process pointer survives packaging.
+    """
+    for method,expr in (("KernelSize","sizeof({})"),("KernelCell","(&{})(I64)"),
+                        ("KernelName",'"{}"(I64)')):
+        cases="".join(f"case {i}: return {expr.format(n)};\n" for i,n in enumerate(names))
+        yield f"I64 {method}(I64 i) {{ switch(i) {{ {cases}default: return 0; }} }}\n".encode("ascii")
+
+
 def prepare(binary,root,out,env):
     code=out/"KernelMain.HC"
+    data={name:f"{HOST}.{method}:()J" for name,method in CORE_GLOBALS}
+    data.update(text=f"{TASK}.text:()J",blkdev=f"{TASK}.blkdev:()J")
     checks=Path(__file__).with_name("KernelChecks.HC").read_bytes()
     code.write_bytes(b"\n".join([
         DECLS,body("KMain.HC",b"U0 SysGlblsInit(",b"\nKMain;"),
@@ -52,12 +64,12 @@ def prepare(binary,root,out,env):
         body("KDefine.HC",b"U0 SysDefinesLoad(",b"U8 *Color2Str("),
         body("KHashA.HC", b"I64 HashStr(", b"CHash *HashFind("),
         body("KHashA.HC", b"CHash *HashSingleTableFind(", b"CHash **HashBucketFind("),
-        checks]).replace(b'HashFind("ST_COLORS",Fs->hash_table,HTT_DEFINE_STR)',
+        *owner_queries(data),checks]).replace(b'HashFind("ST_COLORS",Fs->hash_table,HTT_DEFINE_STR)',
                         b'HashSingleTableFind("ST_COLORS",Fs->hash_table,HTT_DEFINE_STR)'))
     methods=["KMain","SysGlblsInit","SysGrInit","AStrNew","ACAlloc","SwapI64","QueInit","QueIns","QueRem",
              "KeyDevRem","KeyDevAdd","CtrlAltCBSet","KeyDevInit","TaskDerivedValsUpdate","WinDerivedValsUpdate",
              "BreakLock","tS","ProgressBarsRst","ProgressBarsRegTf","LBEqu","ToUpper","SysDefinesLoad",
-             "KernelSize","KernelInspect","KernelCallbackExercise","KernelCurrentFont","HashStr","HashMix","HashIdx","HashSingleTableFind",*KEY_CALLBACKS]
+             "KernelSize","KernelCell","KernelName","KernelInspect","KernelCallbackExercise","KernelCurrentFont","HashStr","HashMix","HashIdx","HashSingleTableFind",*KEY_CALLBACKS]
     imports={
         "JvmSpinHint":f"{HOST}.pause:()V", "RegWrite":f"{HOST}.registryWrite:(JJ[J)J",
         "JvmStartUserTerminal":f"{HOST}.startUserTerminal:()V", "Msg":f"{HOST}.message:(JJJJ)V",
@@ -76,9 +88,7 @@ def prepare(binary,root,out,env):
         "KbdInit":"aiwnios/runtime/HcrtKeyboard.init:()V",
         "StrCmp":f"{HOST}.strCmp:(JJ)J",
     }
-    data={name:f"{HOST}.{method}:()J" for name,method in CORE_GLOBALS}
-    data.update(text=f"{TASK}.text:()J",blkdev=f"{TASK}.blkdev:()J",
-                adam_task=f"{COMPILER}.adamField:()J",sys_font_std=f"{HOST}.font:()J",
+    data.update(adam_task=f"{COMPILER}.adamField:()J",sys_font_std=f"{HOST}.font:()J",
                 sys_font_cyrillic=f"{HOST}.auxFont:()J",SYS_CTRL_ALT_FLAGS=f"{HOST}.breakFlags:()J")
     addresses={name:f"{HOST}.{name}:()J" for name in KEY_CALLBACKS}
     opts=[word for option,mapping in (("--import",imports),("--data-import",data),("--code-address",addresses))

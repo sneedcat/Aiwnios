@@ -24,7 +24,10 @@ class HcrtHeapStartup {
     interface Tail { void run(long bootCell, long counts) throws Exception; }
     private static void runCAlloc(String name, String next, long cpu, long counts, boolean shared, Tail tail) throws Exception {
         expectedGs = cpu;
-        long heapLimit=Boolean.getBoolean("hcrt.graphics") ? 256L << 20 : 1L << 20;
+        // A live compiler now shares its budget with the real HCRT globals
+        // (asm_hash alone is 1 MiB). Keep the small initializer-only probe.
+        boolean prompt=Boolean.getBoolean("hcrt.prompt") || System.getProperty("hcrt.terminal")!=null;
+        long heapLimit=Boolean.getBoolean("hcrt.graphics") ? 256L << 20 : (prompt ? 64L : 1L) << 20;
         try (var heap = shared ? DataHeap.shared(heapLimit) : new DataHeap(heapLimit)) {
             long otherHeap = heap.registerHeap();
             long bootHeap = heap.registerHeap();

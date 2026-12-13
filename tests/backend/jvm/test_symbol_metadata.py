@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Regression tests for the sealed compiler → JVM symbol handoff."""
+from pathlib import Path
+import tempfile
+import unittest
+
+from prompt.auto_hcrt import inventory, relocations
+
+
+class SymbolMetadata(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.out=Path(temp.name)
+        (self.out/"kernel-types.tsv").write_text("AIWNIOS-KERNEL-TYPES-1\n")
+        self.table=self.out/"hcrt-functions.tsv"
+        self.header="AIWNIOS-HCRT-FUNCTIONS-2\n"
+        self.fn="Read\t64\t128\t1\t1\tI64i:0:7\tI64i:0:7:0:0:-"
+        self.original=self.header+self.fn+"\n"
+        self.table.write_text(self.original)
+        self.symbols=inventory(self.table)
+        self.emitted={"Read":(1,["Read"],[]),"Use":(1,["Read","Use"],[])}
+        self.rows=[
+            "abi\t"+self.fn,"abi\t"+self.fn.replace("Read","Use"),
+            "data\tarr\tU8i\t0\t2\t2\tzero\t0","dim\tarr\t2\t1",
+            "init\tarr\t0\t1\t7","init\tarr\t1\t1\t235",
+            "use\tRead\tarr","use\tUse\tarr","call\tUse\tRead\t(J)J","end",
+        ]
+
+    def link(self,rows):
+        path=self.out/"symbols.tsv"
+        path.write_text("AIWNIOS-AIR-SYMBOLS-1\n"+"\n".join(rows)+"\n")
+        return relocations(path,self.out,self.symbols,self.emitted)
+
+    def test_supplement(self):
+        data,uses=self.link(self.rows)
+        self.assertEqual(data["arr"],("U8i",0,2,1,"bytes","07eb",2))
+        self.assertEqual(uses,{"Use":{"arr"},"Read":{"arr"}})
+        self.assertEqual(self.symbols.keys(),{"Read","Use"})
+        self.assertEqual(self.symbols,inventory(self.table))
+
+    def test_callback_abi(self):
+        rows=self.rows.copy()
+        rows[1]=rows[1].replace(":0:7:0:",":1:7:8:")
+        code="callback\tUse\t0\tcallback_7_7"
+        for label,lines in {
+            "missing":[], "duplicate":[code,code],
+            "not a callback":[code.replace("Use","Read"),code],
+            "out of range":[code.replace("\t0\t","\t1\t")],
+            "unknown definition":[code.replace("Use","Other")],
+            "unsupported pointer":[code+"_pp7"],
+            "malformed adapter":[code+"("],
+        }.items():
+            with self.subTest(case=label), self.assertRaises(ValueError):
+                self.link([*rows[:-1],*lines,"end"])
+            self.assertEqual(self.table.read_text(),self.original)
+        self.link([*rows[:-1],code,"end"])
+        self.assertEqual(self.symbols["Use"].args,("I64i:1:7:8:0:-",))
+
+    def test_reject(self):
+        rows=self.rows
+        for label,invalid in {
+            "unsealed":rows[:-1],
+            "missing ABI":rows[1:],
+            "variadic mismatch":[rows[0].replace("\t128\t","\t16512\t"),*rows[1:]],
+            "duplicate declaration":[rows[2],*rows],
+            "duplicate call":[rows[-2],*rows],
+            "undeclared reference":rows[:6]+["use\tUse\tmissing"]+rows[7:],
+            "pointer vs scalar":[rows[0].replace(":0:7:0:",":1:7:0:"),*rows[1:]],
+            "incompatible call":rows[:-2]+["call\tUse\tRead\t(D)J","end"],
+            "unresolved call":rows[:-2]+["call\tUse\tOther\t(J)J","end"],
+            "layout":rows[:3]+["dim\tarr\t2\t2"]+rows[4:],
+            "partial initializer":rows[:5]+rows[6:],
+            "pointer literal":rows[:-1]+["data\tobj\tU8i\t1\t2\t8\tbits\t13","end"],
+            "function/data collision":rows[:-1]+["data\tUse\tU8i\t0\t2\t1\tzero\t0","end"],
+        }.items():
+            with self.subTest(case=label):
+                with self.assertRaises(ValueError):
+                    self.link(invalid)
+                self.assertEqual(self.table.read_text(),self.original)
+                self.assertEqual(self.symbols.keys(),{"Read"})
+
+
+if __name__=="__main__":
+    unittest.main()

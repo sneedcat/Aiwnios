@@ -19,7 +19,7 @@ class HcrtLiteralStartup {
     interface BlobOwner { MemorySegment blob(byte[] bytes); }
 
     interface Tail { void run() throws Exception; }
-    record LiveStorage(Map<String,Long> addresses, List<MemorySegment> blobs) {
+    record LiveStorage(Map<String,Long> addresses, Map<String,Integer> sizes, List<MemorySegment> blobs) {
         long address(String name) {
             Long addr = addresses.get(name);
             if (addr == null) throw new IllegalStateException("Boot table absent: " + name);
@@ -95,12 +95,16 @@ class HcrtLiteralStartup {
                 int mouseBoundary = mouseSplit < 0 ? writes.size() : mouseSplit;
                 boolean[] continued = {false, false, false, false};
                 Map<String,Long> addresses = new HashMap<>();
-                tables.forEach((name, table) -> addresses.put(name, storage + table.start()));
+                Map<String,Integer> sizes = new HashMap<>();
+                tables.forEach((name, table) -> {
+                    addresses.put(name, storage + table.start());
+                    sizes.put(name,table.bytes());
+                });
                 task.run(() -> {
                     if (continued[0]) throw new AssertionError("Startup continuation ran twice");
                     continued[0] = true;
                     runWrites(writes.subList(boundary, compilerBoundary), storage, cell, expected, owner, active);
-                }, () -> new LiveStorage(Map.copyOf(addresses), active.stream().map(Blob::segment).toList()), () -> {
+                }, () -> new LiveStorage(Map.copyOf(addresses), Map.copyOf(sizes), active.stream().map(Blob::segment).toList()), () -> {
                     if (!continued[0] || continued[1]) throw new AssertionError("Compiler continuation ran out of order");
                     continued[1] = true;
                     runWrites(writes.subList(compilerBoundary, keyboardBoundary), storage, cell, expected, owner, active);

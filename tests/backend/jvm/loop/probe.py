@@ -409,7 +409,7 @@ def build(work,binary,boot,jdk,prompt=False):
         spec.loader.exec_module(types)
         types.export(work,binary,boot)
         types.compile_guest(work,binary,boot,ROOT)
-        run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,p/'PromptHost.java',p/'PromptOracle.java',p/'KernelTypes.java',p/'KernelExports.java',p/'DesktopLinks.java',
+        run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,p/'PromptHost.java',p/'GuestSymbols.java',work/'HcrtSymbols.java',p/'PromptOracle.java',p/'KernelTypes.java',p/'KernelExports.java',p/'DesktopLinks.java',
             *(runtime/(n+'.java') for n in ('GuestEnvironment','GuestHostIO','GuestDisplay','GuestWindow','GuestTerminal')))
 
 

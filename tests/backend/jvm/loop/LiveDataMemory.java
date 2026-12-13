@@ -2,6 +2,7 @@ package aiwnios.runtime;
 
 import java.lang.foreign.ValueLayout;
 import java.util.HashMap;
+import java.util.Map;
 import java.util.HashSet;
 import java.util.TreeMap;
 
@@ -36,12 +37,31 @@ public final class LiveDataMemory {
                 return s;
             }
         }
-        private record Span(long address,DataHeap.View bytes,Shape shape) {
+        private record Span(long address,DataHeap.View bytes,Shape shape,
+                            DataHeap.Projection projection,long size) {
+            Span(long address,DataHeap.View bytes,Shape shape) {this(address,bytes,shape,null,bytes.byteSize());}
             Span(long address,DataHeap.View bytes) {this(address,bytes,null);}
             boolean covers(long p,int width) {
                 long offset=p-address;
-                return offset>=0 && offset<=bytes.byteSize()-width;
+                return offset>=0 && offset<=size-width;
             }
+        }
+        static final class Global {
+            final DataHeap owner=DataHeap.currentOwner();
+            final Span span;
+            Global(long address,long size) {
+                if(address==0 || size<1) throw new IllegalArgumentException("Invalid guest data range");
+                var view=owner.viewTail(address);
+                span=view!=null ? new Span(address,view.asSlice(0,size))
+                        : new Span(address,null,null,owner.projection(address,size),size);
+            }
+        }
+        // Generated HcrtSymbols methods cannot be used as process-wide
+        // address getters. Each root borrows just its own relocation set.
+        static long global(String name) {
+            var value=scope().globals.get(name);
+            if(value==null) throw new IllegalStateException("Undeclared global reference: "+name);
+            return value.span.address;
         }
         /** Only populated for graph: contracts. A link needs an aligned
          * *field offset* (the record itself can be packed), the exact I64
@@ -81,14 +101,38 @@ public final class LiveDataMemory {
         }
         private record Frame(long raw,Span data,Frame next) {}
         private static final ThreadLocal<Scope> active = new ThreadLocal<>();
+        // The JVM carrier for a callback is a word, never a data grant.
+        // Generated helpers resolve only the caller's synchronous capabilities:
+        // nested entries replace the scope and restore its predecessor on close.
+        private record Callback(String abi,java.util.function.ToLongFunction<long[]> target) {}
+        public static long invokeCallback(long token,String abi,long[] args) {
+            var cb=scope().callbacks.get(token);
+            if(cb==null || !cb.abi().equals(abi))
+                throw new IllegalArgumentException("Unbound or incompatible image callback");
+            return cb.target().applyAsLong(args);
+        }
+
         static final class Scope implements AutoCloseable {
+            Map<Long,Callback> callbacks=Map.of();
+            void bindCallback(long token,String abi,java.util.function.ToLongFunction<long[]> target) {
+                if(scope()!=this || token==0) throw new IllegalArgumentException("Invalid image callback");
+                if(callbacks.isEmpty()) callbacks=new java.util.HashMap<>();
+                var old=callbacks.putIfAbsent(token,new Callback(abi,target));
+                if(old!=null && !old.abi().equals(abi))
+                    throw new IllegalArgumentException("Ambiguous image callback");
+            }
             final DataHeap owner=DataHeap.currentOwner();
             final Scope previous=active.get();
             final Span[] allowed;
             final Graph graph;
+            final Map<String,Global> globals;
             Frame top;
             Scope(long[] widths,Object[] args) {this(widths,args,null);}
-            Scope(long[] widths,Object[] args,Shape[] types) {
+            Scope(long[] widths,Object[] args,Shape[] types) {this(widths,args,types,Map.of());}
+            Scope(long[] widths,Object[] args,Shape[] types,Map<String,Global> globals) {
+                this.globals=Map.copyOf(globals);
+                for(var value:this.globals.values())
+                    if(value.owner!=owner) throw new IllegalStateException("Foreign HCRT image");
                 graph=types==null?null:new Graph();
                 allowed=new Span[widths.length];
                 for(int i=0;i<widths.length;i++) if(widths[i]!=0) {
@@ -104,6 +148,18 @@ public final class LiveDataMemory {
                     if(graph!=null) graph.links.putIfAbsent(address,allowed[i]);
                 }
                 active.set(this);
+            }
+            // The payload is a frame, never a data operand or a pointer
+            // graph. An extra word does not authorize what it points at.
+            long pack(long[] words) {
+                if(scope()!=this || words.length>16) throw new IllegalArgumentException("Invalid guest varargs");
+                int bytes=words.length*Long.BYTES;
+                allocateFrame(Math.max(1,bytes),0);
+                long address=top.data.address;
+                if(bytes==0) top=new Frame(top.raw,new Span(address,top.data.bytes.asSlice(0,0)),top.next);
+                for(int i=0;i<words.length;i++)
+                    top.data.bytes.set(ValueLayout.JAVA_LONG_UNALIGNED,i*8L,words[i]);
+                return address;
             }
             @Override public void close() {
                 if(scope()!=this) throw new IllegalStateException("Out-of-order checked memory scope");
@@ -129,7 +185,29 @@ public final class LiveDataMemory {
                 if(linked!=null) return linked;
             }
             for(var span:scope.allowed) if(span!=null && span.covers(p,width)) return span;
+            for(var value:scope.globals.values()) if(value.span.covers(p,width)) return value.span;
             throw new IndexOutOfBoundsException("Access outside checked HCRT operands");
+        }
+
+        /** Called at every generated pointer return, including direct calls
+         * inside an AOT closure. Reuse an existing typed grant: looking up
+         * the numeric result in the heap could silently change its parent,
+         * authorize a stale/reused slot, or let a local escape its frame. */
+        public static long borrowResult(long p,long parent,long width) {
+            var active=scope();
+            if(width<=0 || width>65536) throw new IllegalArgumentException("Invalid guest result width");
+            if(p==0) return 0;
+            if(parent==0 || Long.compareUnsigned(p,parent)<0)
+                throw new IndexOutOfBoundsException("Result precedes its guest parent");
+            var span=borrow(parent,1);
+            if(span.projection!=null || !span.covers(p,(int)width))
+                throw new IndexOutOfBoundsException("Result outside its guest parent");
+            for(var frame=active.top;frame!=null;frame=frame.next)
+                if(frame.data==span) throw new IllegalStateException("Checked frame result");
+            // asSlice validates the retained allocation's identity under
+            // the heap lock, even when the slot was freed and recycled.
+            span.bytes.asSlice(p-span.address,width);
+            return p;
         }
 
         public static long allocateFrame(long size,long padding) {
@@ -157,16 +235,20 @@ public final class LiveDataMemory {
         }
 
         public static long loadI8(long p) {
-            var s=borrow(p,1); return s.bytes.get(ValueLayout.JAVA_BYTE,p-s.address);
+            var s=borrow(p,1); return s.projection==null ? s.bytes.get(ValueLayout.JAVA_BYTE,p-s.address)
+                    : s.projection.get(p,0x11);
         }
         public static long loadI16(long p) {
-            var s=borrow(p,2); return s.bytes.get(ValueLayout.JAVA_SHORT_UNALIGNED,p-s.address);
+            var s=borrow(p,2); return s.projection==null ? s.bytes.get(ValueLayout.JAVA_SHORT_UNALIGNED,p-s.address)
+                    : s.projection.get(p,0x12);
         }
         public static long loadI32(long p) {
-            var s=borrow(p,4); return s.bytes.get(ValueLayout.JAVA_INT_UNALIGNED,p-s.address);
+            var s=borrow(p,4); return s.projection==null ? s.bytes.get(ValueLayout.JAVA_INT_UNALIGNED,p-s.address)
+                    : s.projection.get(p,0x14);
         }
         public static long load64(long p) {
             var s=borrow(p,8);
+            if(s.projection!=null) return s.projection.get(p,8);
             if(s.shape==null) return s.bytes.get(ValueLayout.JAVA_LONG_UNALIGNED,p-s.address);
             var active=scope();
             synchronized(active.owner) {
@@ -181,7 +263,8 @@ public final class LiveDataMemory {
         public static float loadF32(long p) {return Float.intBitsToFloat((int)loadI32(p));}
         public static double loadF64(long p) {
             var s=borrow(p,8);
-            return Double.longBitsToDouble(s.bytes.get(ValueLayout.JAVA_LONG_UNALIGNED,p-s.address));
+            return Double.longBitsToDouble(s.projection==null ? s.bytes.get(ValueLayout.JAVA_LONG_UNALIGNED,p-s.address)
+                    : s.projection.get(p,8));
         }
         private static Span writable(long p,int width) {
             var s=borrow(p,width);
@@ -190,16 +273,24 @@ public final class LiveDataMemory {
             return s;
         }
         public static void store8(long p,long n) {
-            var s=writable(p,1); s.bytes.set(ValueLayout.JAVA_BYTE,p-s.address,(byte)n);
+            var s=writable(p,1);
+            if(s.projection!=null) s.projection.set(p,n,1);
+            else s.bytes.set(ValueLayout.JAVA_BYTE,p-s.address,(byte)n);
         }
         public static void store16(long p,long n) {
-            var s=writable(p,2); s.bytes.set(ValueLayout.JAVA_SHORT_UNALIGNED,p-s.address,(short)n);
+            var s=writable(p,2);
+            if(s.projection!=null) s.projection.set(p,n,2);
+            else s.bytes.set(ValueLayout.JAVA_SHORT_UNALIGNED,p-s.address,(short)n);
         }
         public static void store32(long p,long n) {
-            var s=writable(p,4); s.bytes.set(ValueLayout.JAVA_INT_UNALIGNED,p-s.address,(int)n);
+            var s=writable(p,4);
+            if(s.projection!=null) s.projection.set(p,n,4);
+            else s.bytes.set(ValueLayout.JAVA_INT_UNALIGNED,p-s.address,(int)n);
         }
         public static void store64(long p,long n) {
-            var s=writable(p,8); s.bytes.set(ValueLayout.JAVA_LONG_UNALIGNED,p-s.address,n);
+            var s=writable(p,8);
+            if(s.projection!=null) s.projection.set(p,n,8);
+            else s.bytes.set(ValueLayout.JAVA_LONG_UNALIGNED,p-s.address,n);
         }
         public static void storeF32(long p,float n) {store32(p,Float.floatToRawIntBits(n));}
         public static void storeF64(long p,double n) {store64(p,Double.doubleToRawLongBits(n));}

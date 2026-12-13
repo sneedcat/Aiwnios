@@ -2286,6 +2286,9 @@ class CLexHashTableContext
 #define JVM_GLOBAL_CONSTANT     2
 #define JVM_GLOBAL_BAD_TYPE     3
 #define JVM_MODULE_TOP_LEVEL    4
+#define JVM_GLOBAL_TYPED_ZERO   5
+#define JVM_GLOBAL_TYPED_INIT   6
+#define JVM_GLOBAL_ELEMENT      16 //event = base + 16 * byte offset + byte width
 #define CCF_DONT_FREE_BUF	0x008
 #define CCF_NO_DEFINES		0x010
 #define CCF_IN_IF		0x020

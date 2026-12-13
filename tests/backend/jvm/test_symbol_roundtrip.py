@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Compare global symbol access across bundled AOT and the live HolyC compiler."""
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import zipfile
+
+import probe
+
+ROOT = probe.ROOT
+HERE = Path(__file__).resolve().parent
+FIXTURE = b"""
+#ifdef STAGE1
+public I64 VACount(...){return argc;}
+public I64 VASum(I64 x=2,...){I64 n; for(n=0;n<argc;n++)x+=argv[n];return x;}
+public I64 VARepeat(I64 x,...){return argv[0]-argv[1]+argv[0]+x;}
+public F64 VAMul(F64 y=2.5,...){return y*argv[0](F64);}
+public I64 VAWord(I64 index,...){return argv[index];}
+public I64 VANonNull(...){return argv!=NULL;}
+public I64 VARead(I64 index,...){return *argv[index](I64 *);}
+public U0 VASet(I64 *dst,...){*dst=argv[0]+argv[1];}
+public I64 *VAEscape(...){return argv;}
+public I64 LinkRoundtripCounter;
+public I64 LinkRoundtripBump(I64 delta) {
+  LinkRoundtripCounter += delta;
+  return LinkRoundtripCounter;
+}
+public I64 LinkRoundtripRead() { return LinkRoundtripCounter; }
+public I64 PTCells[2];
+public I64 *PTSelect(I64 *first,I64 *second,I64 index) {
+    if (index<0) return NULL;
+    return first+index;
+}
+public I64 *PTGlobal(I64 index) {return PTCells+index;}
+public I64 *PTRaw(I64 number) {return number(I64 *);}
+public I64 *PTLocal() {I64 value=7;return &value;}
+public I64 *PTNullable(I64 *first) {return first;}
+public I64 *PTZero() {return NULL;}
+public I64 PTIndirect(I64 *first,I64 *second,I64 index) {
+    return PTSelect(first,second,index)==second;
+}
+#endif
+"""
+# Required by the native HCRT loader so the same fixture is callable there.
+# The JVM linker must use the typed definition, not an explicit Java mapping.
+DECLARATIONS = b"""
+extern I64 VACount(...);
+extern I64 VASum(I64 x=2,...);
+extern I64 VARepeat(I64 x,...);
+extern F64 VAMul(F64 y=2.5,...);
+extern I64 VAWord(I64 index,...);
+extern I64 VANonNull(...);
+extern I64 VARead(I64 index,...);
+extern U0 VASet(I64 *dst,...);
+extern I64 LinkRoundtripCounter;
+extern I64 LinkRoundtripBump(I64 delta);
+extern I64 LinkRoundtripRead();
+extern I64 PTCells[2];
+extern I64 *PTSelect(I64 *first,I64 *second,I64 index);
+extern I64 *PTGlobal(I64 index);
+extern I64 *PTNullable(I64 *first);
+extern I64 *PTZero();
+extern I64 PTIndirect(I64 *first,I64 *second,I64 index);
+"""
+CASES = (
+    ("VACount;", 0),
+    ("VACount();", 0),
+    ("VACount(3,-1,2.5);", 3),
+    ("VASum();", 2),
+    ("VASum(11);", 11),
+    ("VASum(,4,-3);", 3),
+    ("VASum(-1,17,50,-15);", 51),
+    ("VARepeat(-13,31,-2);", 51),
+    ("VAWord(0,-123,15.25,8);", -123),
+    ("VAWord(1,-123,15.25,8);", 0x402e800000000000),
+    ("VAWord(2,-123,15.25,8);", 8),
+    ("VAMul(4.,12.75)==51.;", 1),
+    ("VAMul(,4.)==10.;", 1),
+    ("VARepeat(VASum(1,2),VAWord(0,20),-8);", 51),
+    ("VANonNull();", 1),
+    ("LinkRoundtripCounter;", 0),
+    ("LinkRoundtripBump(7);", 7),
+    ("LinkRoundtripCounter;", 7),
+    ("LinkRoundtripCounter=41;", 41),
+    ("LinkRoundtripRead();", 41),
+    ("LinkRoundtripBump(1);", 42),
+    ("LinkRoundtripCounter;", 42),
+    ("PTCells[1]=37;", 37),
+    ("PTSelect(PTCells,PTCells,1)==PTCells+1;", 1),
+    ("PTSelect(PTCells,PTCells,-1)==NULL;", 1),
+    ("PTNullable(NULL)==NULL;", 1),
+    ("PTGlobal(1)==PTCells+1;", 1),
+    ("PTIndirect(PTCells,PTCells,0);", 1),
+    ("*PTGlobal(1);", 37),
+    ("PTCells[0]=0x62636261;", 0x62636261),
+    ("PTCells[1]=98;", 98),
+    ("StrFirstOcc(PTCells,PTCells+1)==PTCells(U8 *)+1;", 1),
+    ("StrLastOcc(PTCells,PTCells+1)==PTCells(U8 *)+3;", 1),
+    ("PTCells[1]=100;", 100),
+    ("StrFirstOcc(PTCells,PTCells+1)==NULL;", 1),
+)
+
+
+def verify(binary, jdk, work):
+    source = work / "fixture"
+    source.mkdir()
+    shutil.copytree(ROOT / "Src", source / "Src")
+    for name in ("Doc", "God", "runtime", "examples", "tools", "c", "vendor", "Demo", "tests"):
+        (source / name).symlink_to(ROOT / name, target_is_directory=True)
+    for name, additions in (("FULL_PACKAGE.HC", FIXTURE), ("KernelA.HH", DECLARATIONS)):
+        with (source / "Src" / name).open("ab") as stream:
+            stream.write(additions)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AIWN_")}
+    env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
+               AIWN_BLOCK_BACKEND="1", AIWN_BLOCK_STRICT="1",
+               AIWN_CIR_LEGACY_OPT="0", AIWN_CIR_TYPED_LOCALS="1", AIWN_CIR_VALUE_ARGS="1")
+    probe.bootstrap(binary, source, env)
+    expected = [answer for _, answer in CASES]
+    native = source / "LinkRoundtrip.HC"
+    native.write_text("".join(
+        f'"link %d\\n",ExePutS2("{snippet}");\n' for snippet, _ in CASES
+    ) + "ExitAiwnios(0);\n")
+    reference = subprocess.run([binary, "-F", "-dc", native.name], cwd=source, env=env,
+                               stdin=subprocess.DEVNULL, capture_output=True,
+                               check=True, timeout=30)
+    native_values = [int(x) for x in re.findall(rb"(?m)^link (-?[0-9]+)$", reference.stdout)]
+    if native_values != expected:
+        raise AssertionError(f"Native fixture: expected {expected}, got {native_values}")
+
+    jar = work / "Fixture.jar"
+    # Run the ordinary probe/bundle path against a private copy of Src.
+    # No test-only options or symbol names are added to the compiler or runner.
+    probe.ROOT = source
+    try:
+        probe.run(binary, [jdk], False, ROOT / "vendor/air",
+                  ROOT / "runtime/jvm/aiwnios/runtime/DataHeap.java", False, True, True,
+                  task_init=True, second_task=True, compiler_tables=True, compiler_init=True,
+                  bundle=jar, keyboard=True, mouse=True, kmain=True, graphics=True,
+                  doldoc=True, welcome=True, guest_shell=True)
+    finally:
+        probe.ROOT = ROOT
+    subprocess.run([jdk / "bin/javac", "--release", "24", "-cp", jar, "-d", work,
+                    HERE / "prompt/PromptOracle.java", HERE / "prompt/BorrowOracle.java",
+                    HERE / "prompt/VariadicOracle.java"],
+                   check=True, timeout=60)
+    subprocess.run([jdk / "bin/java", "-Xverify:all", "--illegal-native-access=deny",
+                    "-cp", os.pathsep.join(map(str, (work, jar))), "aiwnios.runtime.BorrowOracle"],
+                   cwd=work, env={"PATH": "", "LC_ALL": "C"}, check=True, timeout=60)
+    subprocess.run([jdk / "bin/java", "-Xverify:all", "--illegal-native-access=deny",
+                    "-cp", os.pathsep.join(map(str, (work, jar))), "aiwnios.runtime.VariadicOracle"],
+                   cwd=work, env={"PATH": "", "LC_ALL": "C"}, check=True, timeout=60)
+    prompt = subprocess.run([jdk / "bin/java", "-Xverify:all", "--illegal-native-access=deny",
+                             "-cp", os.pathsep.join(map(str, (work, jar))),
+                             "aiwnios.runtime.PromptOracle", "--session"],
+                            input="".join(s + "\n" for s, _ in CASES).encode(),
+                            cwd=work, env={"PATH": "", "LC_ALL": "C"},
+                            capture_output=True, check=True, timeout=60)
+    jvm_values = [int(x) for x in re.findall(rb"ans=0x[0-9a-fA-F]+=(-?[0-9]+)", prompt.stdout)]
+    if jvm_values != native_values or f"session {len(CASES)} 0 {expected[-1]}".encode() not in prompt.stdout:
+        raise AssertionError(f"AOT/JIT shared storage: expected {native_values}; "
+                             f"JVM output {prompt.stdout!r}; {prompt.stderr[-500:]!r}")
+    with zipfile.ZipFile(jar) as image:
+        rows = (line.split("\t") for line in
+                image.read("hcrt-auto.tsv").decode("ascii").splitlines()[1:])
+        exports = {name: (owner, state) for name, owner, state, _ in rows}
+        for name in ("LinkRoundtripBump", "LinkRoundtripRead", "PTSelect", "PTIndirect",
+                     "PTNullable", "PTGlobal", "PTZero", "VACount", "VASum", "VARepeat",
+                     "VAMul", "VAWord", "VANonNull", "VARead", "VASet"):
+            owner, state = exports.get(name, ("", "missing"))
+            if state != "emitted" or owner + ".class" not in image.namelist():
+                raise AssertionError(f"{name} must come from the AOT image, got {state}")
+        for name in ("PTRaw","PTLocal","VAEscape"):
+            if "HcrtAuto_"+name+".class" in image.namelist():
+                raise AssertionError(f"Unproven pointer result escaped: {name}")
+    print(f"AOT/JIT shared data, pointer results and varargs: {len(CASES)} values match the native prompt.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--native", type=Path, required=True)
+    parser.add_argument("--jdk", type=Path, required=True)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="aiwn-jvm-symbol-roundtrip-") as directory:
+        verify(args.native.resolve(strict=True), args.jdk.resolve(strict=True), Path(directory))
+
+
+if __name__ == "__main__":
+    main()

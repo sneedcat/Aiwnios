@@ -488,7 +488,7 @@ def verify_environment(jar):
                 or service(symbols["Free"],"host-provided") is not None):
             raise ValueError("HCRT dependency does not respect the checked service ABI")
         for name,(owner,state,detail) in status.items():
-            if state=="emitted" and detail.startswith(("checked:","graph:","cursor:")):
+            if state=="emitted" and detail.startswith(("data:","checked:","graph:","cursor:")):
                 data=image.read(owner+".class")
                 if any(c in data for c in (b"air/runtime/Native",b"air/runtime/TaskContext",b"air/runtime/ModuleBlobs")):
                     raise ValueError("Unscoped helper in checked HCRT class "+name)
@@ -518,6 +518,8 @@ def main():
     parser.add_argument("--jdk", type=Path, required=True)
     parser.add_argument("--automatic", action="store_true",
                         help="exercise automatically emitted and linked HCRT functions")
+    parser.add_argument("--boot-recovery", action="store_true",
+                        help="verify a denied write in a --mode prompt image")
     parser.add_argument("--callback", action="store_true", help="compare a live CDC callback to native")
     args = parser.parse_args()
     jdk = args.jdk.resolve() / "bin"
@@ -575,6 +577,23 @@ def main():
                 raise ValueError(f"Local escape/recovery regression: {denied.stdout!r} {denied.stderr[-800:]!r}")
             print("Escaping addresses, uninitialized locals and invalid callback tokens rejected; prompt recovered.")
             return
+        if args.boot_recovery:
+            # Boot literals have one backing store. The JVM only lends read
+            # access to them, so a denied store must leave the session usable.
+            boot = subprocess.run([*java[:3], "-jar", jar, "--prompt"],
+                input=(b"mon_start_days1[1]=42;\nmon_start_days1[1];\n"
+                       b"ScanCode2Char(16)==NORMAL_KEY_SCAN_DECODE_TABLE[16];\n"
+                       b"text.font==sys_font_std;\nsys_focus_task==Fs;\nset_bits_table[255];\n"
+                       b"rev_bits_table[1];\npow10_I64[309]==1.0;\n51;\n"),
+                timeout=60, **{k: v for k,v in options.items() if k!="stdin"})
+            states=[line.rsplit(b"=",1)[-1] for line in boot.stdout.splitlines()
+                    if line.startswith(b">") and b" ans=" in line]
+            if (boot.returncode or b"Read-only HCRT data symbol" not in boot.stdout or
+                    states!=[b"31",b"1",b"1",b"1",b"8",b"128",b"1",b"51"] or b"boot-prompt 51" not in boot.stdout):
+                raise ValueError(f"Boot symbol recovery failed: {boot.stdout[-900:]!r} {boot.stderr[-500:]!r}")
+            print("Read-only boot symbol rejected a write, preserved its value and resumed the prompt.")
+            if not args.automatic:
+                return
         if args.automatic:
             verify_environment(jar)
             verify_frame_guard(args.native.resolve(), args.boot.resolve(), work)

@@ -9,6 +9,7 @@ import filecmp
 from dataclasses import dataclass
 from pathlib import Path
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -101,7 +102,8 @@ def checked_records(path):
 
 
 def pointee(arg, records):
-    name,depth,raw,*_=arg.split(":")
+    name,depth,raw,*attrs=arg.split(":")
+    if attrs and int(attrs[0])&8: return 0 # Code tokens grant no data access.
     if depth not in ("1","2"): return 0
     size=WORDS.get(int(raw),0) or (records.get(name,0) if raw=="9" else 0)
     return 8 if size and depth=="2" else size
@@ -116,16 +118,24 @@ class Symbol:
     result: str
     args: tuple
 
+    @property
+    def variadic(self):
+        return bool(self.attrs & 0x4000)
+
     def reject(self, records):
         if not self.code or self.qualifiers&0x40800000:
             return "not-exportable-native"
-        if self.attrs&0x7f00 or len(self.args)>16:
-            return "native-intrinsic-or-variadic-abi"
+        if self.attrs&0x3f00 or len(self.args)+2*self.variadic>16:
+            return "native-intrinsic-or-oversized-abi"
         _,depth,raw=self.result.split(":")
-        if depth!="0" or int(raw) not in (*WORDS,-1,-2):
+        if depth=="1":
+            if not pointee(self.result,records):
+                return "requires-result-pointee-layout"
+        elif depth!="0" or int(raw) not in (*WORDS,-1,-2):
             return "requires-result-lifetime-or-aggregate-abi"
         for arg in self.args:
             _,depth,raw,flags,zero,default=arg.split(":")
+            if flags=="8" and depth=="1" and raw=="7": continue
             if int(flags)&30 or (int(flags)&1 and zero=="0" and default=="-"):
                 return "requires-specialized-parameter-abi"
             if depth=="0" and int(raw) in WORDS: continue
@@ -158,6 +168,157 @@ def image_env(output):
         "AIWN_AIR_JVM_MODULE_IMPORTS": ",".join(
             f"{n}={binding}" for n,binding in sorted(supplied.items())),
     }
+
+
+def _symbol(fields):
+    name, flags, attrs, arity, code, result, *args = fields
+    if (not name.isascii() or not name.isidentifier() or len(name)>240 or
+            int(arity)!=len(args) or code not in ("0","1") or
+            not re.fullmatch(r"[a-zA-Z_]\w*:\d+:-?\d+",result,re.ASCII) or
+            not all(re.fullmatch(r"[a-zA-Z_]\w*:\d+:-?\d+:\d+:[01]:(?:-?\d+|-)",a,re.ASCII) for a in args)):
+        raise ValueError("Invalid AOT function ABI: "+name)
+    return Symbol(name,int(flags),int(attrs),code=="1",result,tuple(args))
+
+
+def _descriptor(symbol):
+    def carrier(field):
+        _,depth,raw,*_ = field.split(":")
+        if depth!="0": return "J"
+        if raw=="10": return "D"
+        return "V" if raw in ("-1","-2") else "J"
+    return "("+''.join(map(carrier,symbol.args))+")"+carrier(symbol.result)
+
+
+def relocations(path,out,symbols,emitted,callbacks=None):
+    """Join the compiler's typed relocations, never HCRT process addresses.
+    A raw HTT_EXPORT_SYS_SYM can be absent from the final native type table:
+    only the matching, complete Cmp prototype may add that declaration.
+    """
+    header,*body=path.read_text("ascii").splitlines()
+    if header!="AIWNIOS-AIR-SYMBOLS-1" or not body or body.pop()!="end":
+        raise ValueError("Incomplete AOT symbol table")
+    if callbacks is None: callbacks={}
+    data,dims,uses,calls,abi,initial={},{},{},{},{},{}
+    for line in body:
+        tag,name,*args=line.split("\t")
+        if not name.isascii() or not name.isidentifier() or len(name)>240 or len(line)>4096:
+            raise ValueError("Invalid AOT symbol")
+        if tag=="abi" and name not in abi and name in emitted:
+            abi[name]=_symbol([name,*args])
+        elif tag=="callback" and len(args)==2 and name in emitted:
+            index,key=args
+            fields=callbacks.setdefault(name,{})
+            if (not emitted[name][0] or not index.isdecimal() or not 0<=int(index)<16 or
+                    int(index) in fields or
+                    not re.fullmatch(r"callback_(?:v|[1-8]|10)(?:_p?(?:[1-8]|10)){0,16}",key)):
+                raise ValueError("Invalid AOT callback: "+name)
+            fields[int(index)]=key
+        elif tag=="data" and len(args)==6 and name not in data:
+            typ,stars,raw,size,kind,bits=args
+            if (not typ.isascii() or not typ.isidentifier() or kind not in
+                    ("bits","zero","external","unsupported") or not 0<=int(bits)<2**64 or
+                    (kind!="bits" and int(bits))):
+                raise ValueError("Invalid AOT initializer: "+name)
+            data[name]=(typ,int(stars),int(raw),int(size),kind,int(bits))
+        elif tag=="init" and len(args)==3 and name in data:
+            offset,width,bits=map(int,args)
+            buf=initial.setdefault(name,bytearray())
+            if (data[name][4]!="zero" or data[name][1] or width not in (1,2,4,8) or
+                    offset!=len(buf) or offset+width>data[name][3] or not 0<=bits<1<<(width*8)):
+                raise ValueError("Invalid AOT initializer slot: "+name)
+            buf.extend(bits.to_bytes(width,"little"))
+        elif tag=="dim" and len(args)==2 and name in data:
+            dims.setdefault(name,[]).append(tuple(map(int,args)))
+        elif tag=="use" and len(args)==1 and name in emitted and args[0] not in uses.setdefault(name,set()):
+            uses[name].add(args[0])
+        elif tag=="call" and len(args)==2 and args[0] not in calls.setdefault(name,{}):
+            calls[name][args[0]]=args[1]
+        else:
+            raise ValueError("Invalid or duplicate AOT relocation: "+line)
+    if abi.keys()!=emitted.keys():
+        raise ValueError("Incomplete AOT definition ABI")
+    # JVM descriptors alone cannot distinguish T* and I64. Compare the
+    # HolyC declarations before admitting the compiled implementation.
+    extra={}
+    for name,fn in abi.items():
+        expected={i for i,a in enumerate(fn.args) if int(a.split(":")[3])&8}
+        if callbacks.get(name,{}).keys()!=expected:
+            raise ValueError("Incomplete AOT callback ABI: "+name)
+        native=symbols.get(name)
+        if native is None:
+            extra[name]=fn
+        elif fn.result!=native.result or fn.args!=native.args or fn.variadic!=native.variadic:
+            raise ValueError("AOT definition ABI mismatch: "+name)
+    joined=symbols | extra
+    for root,deps in uses.items():
+        if not deps<=data.keys() or not emitted[root][0]:
+            raise ValueError("Unresolved or unchecked AOT data: "+root)
+    for caller,edges in calls.items():
+        if caller not in emitted:
+            raise ValueError("Unknown AOT caller: "+caller)
+        for callee,desc in edges.items():
+            _,closure,imports=emitted[caller]
+            if (callee not in joined or callee not in closure and callee not in imports or
+                    desc!=_descriptor(joined[callee])):
+                raise ValueError("Unresolved or incompatible AOT call: "+caller+" -> "+callee)
+    layouts={}
+    for line in (out/"kernel-types.tsv").read_text("ascii").splitlines()[1:]:
+        row=line.split("\t")
+        if row[0]=="record":
+            layouts[row[1]]=int(row[2])
+    available={}
+    for name,(typ,stars,raw,size,kind,bits) in data.items():
+        shape=dims.get(name,[])
+        if (kind=="unsupported" or not 0<=stars<=4 or len(shape)>8 or
+                (raw==9 and typ not in layouts) or not 0<size<=64<<20):
+            continue
+        width=8 if stars else layouts.get(typ,0) if raw==9 else WORDS.get(raw,0)
+        if not 0<width<=65536: continue
+        count=1
+        for n,stride in reversed(shape):
+            if stride!=count or not 0<n<=65536:
+                raise ValueError("AOT array ABI mismatch: "+name)
+            count*=n
+        if width*count!=size or (kind=="bits" and (shape or stars or raw not in WORDS or bits>=1<<(8*width))):
+            raise ValueError("AOT data ABI mismatch: "+name)
+        if name in initial:
+            if len(initial[name])!=size:
+                raise ValueError("Incomplete AOT initializer: "+name)
+            kind,bits="bytes",initial[name].hex()
+        if name in joined:
+            raise ValueError("AOT function/data collision: "+name)
+        available[name]=(typ,stars,raw,width,kind,bits,*(n for n,_ in shape))
+    if extra:
+        with (out/"hcrt-functions.tsv").open("a",encoding="ascii") as f:
+            for name in sorted(extra):
+                fn=extra[name]
+                print(name,fn.qualifiers,fn.attrs,len(fn.args),int(fn.code),fn.result,*fn.args,sep="\t",file=f)
+        symbols.update(extra)
+    return available,uses
+
+
+def write_relocations(out,data,uses,report,callbacks):
+    # The generated provider is pure indirection. A class has no global state,
+    # including no addresses: different guests and invocations stay isolated.
+    with (out/"HcrtSymbols.java").open("w",encoding="ascii") as java:
+        print("package aiwnios.runtime;\npublic final class HcrtSymbols {",file=java)
+        print("    private HcrtSymbols() {}",file=java)
+        for name in sorted(data):
+            print(f'    public static long global_{name}() {{return LiveDataMemory.Checked.global("{name}");}}',file=java)
+        for key in sorted({key for fields in callbacks.values() for key in fields.values()}):
+            args=[f"a{i}" for i in range(key.count("_")-1)]
+            params="".join(",long "+arg for arg in args)
+            print(f'    public static long {key}(long token{params}) {{'
+                  f'return LiveDataMemory.Checked.invokeCallback(token,"{key}",new long[]{{{",".join(args)}}});}}',file=java)
+        print("}",file=java)
+    with (out/"hcrt-symbols.tsv").open("w",encoding="ascii") as f:
+        print("AIWNIOS-HCRT-SYMBOLS-1",file=f)
+        for name in sorted(data):
+            print("data",name,*data[name],sep="\t",file=f)
+        for root,_,state,_ in report:
+            if state=="emitted" and root in uses:
+                print("use",root,*sorted(uses[root]),sep="\t",file=f)
+        print("end",file=f)
 
 
 def package(image,out):
@@ -197,6 +358,9 @@ def package(image,out):
     if policy.keys() & emitted.keys():
         raise ValueError("A platform service was compiled into the guest image")
 
+    callbacks={}
+    data,uses=relocations(image/"symbols.tsv",out,symbols,emitted,callbacks)
+
     def row(name):
         if name in policy:
             return name,"-",*policy[name]
@@ -211,6 +375,9 @@ def package(image,out):
         if name not in emitted:
             return name,"-","not-emitted","no definition in compiled image"
         checked,direct,imports=emitted[name]
+        for dep in uses.get(name,()):
+            if dep not in data:
+                return name,"-","blocked-dependency","unsupported global: "+dep
         for dep in direct:
             if dep in policy or dep not in symbols:
                 return name,"-","blocked-dependency","non-guest dependency: "+dep
@@ -223,15 +390,22 @@ def package(image,out):
                     not service(symbols[dep],policy[dep][0])):
                 raise ValueError("Incompatible external ABI: "+dep)
         widths=[pointee(a,records) for a in symbols[name].args]
-        if bool(checked)!=any(widths):
+        result_width=pointee(symbols[name].result,records)
+        if bool(checked)!=(any(widths) or name in callbacks or name in uses
+                           or bool(result_width) or symbols[name].variadic):
             raise ValueError("AOT pointer ABI does not match the live HCRT: "+name)
         graph=any(depth=="2" or (depth=="1" and raw=="9" and typ in graphs)
                   for typ,depth,raw,*_ in (arg.split(":") for arg in symbols[name].args))
         cursor=any(arg.split(":")[1]=="2" for arg in symbols[name].args)
-        if cursor!=(checked==2) or (cursor and (widths!=[8] or direct!=[name] or imports)):
+        if cursor!=(checked==2) or (cursor and (widths!=[8] or direct!=[name] or imports or name in uses)):
             raise ValueError("Unverified pointer cursor: "+name)
         kind="cursor:" if cursor else "graph:" if graph else "checked:"
         shape=kind+",".join(map(str,widths))+";" if checked else ""
+        if symbols[name].variadic: shape+="argv;"
+        if result_width: shape+=f"borrow:{result_width};"
+        if name in callbacks:
+            shape+="callback:"+",".join(f"{i}={key}" for i,key in sorted(callbacks[name].items()))+";"
+        if name in uses: shape="data:"+shape
         owner="HcrtAuto_"+name
         source=image/(owner+".class")
         with source.open("rb") as src, (out/source.name).open("xb") as dst:
@@ -239,6 +413,7 @@ def package(image,out):
         return name,owner,"emitted",shape+",".join(direct)
 
     report=[row(name) for name in sorted(symbols)]
+    write_relocations(out,data,uses,report,callbacks)
     (out/"hcrt-auto.tsv").write_text("AIWNIOS-HCRT-AUTO-1\n" +
         "".join("\t".join(r)+"\n" for r in report),encoding="ascii")
     print(f"Automatic HCRT: {seen} Cmp definitions, {written} AIR classes, "

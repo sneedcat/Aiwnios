@@ -46,6 +46,8 @@ final class KernelExports {
     }
 
     record Prototype(String name, long hashFlags, int flags, boolean hasCode, Type result, List<Type> args) {
+        boolean variadic() { return (flags & 0x4000)!=0; }
+
         MethodType descriptor() {
             return MethodType.methodType(result.carrier(), args.stream().map(Type::carrier).toList());
         }
@@ -54,9 +56,7 @@ final class KernelExports {
             var defaults = new LinkedHashMap<Integer, Long>();
             for (int i = 0; i < args.size(); i++) {
                 var arg = args.get(i);
-                // Line accepts a managed call token for its plot callback.
-                boolean plot = name.equals("Line") && i==7 && arg.flags()==8 && arg.depth()==1;
-                if (!plot && (arg.flags() & (2 | 4 | 8 | 16)) != 0)
+                if (!callback(arg) && (arg.flags() & (2 | 4 | 8 | 16)) != 0)
                     throw new IllegalStateException("HCRT export needs an explicit adapter: " + name);
                 if (arg.scalarDefault()!=null) defaults.put(i,arg.scalarDefault());
                 else if (arg.zeroDefault()) defaults.put(i,0L);
@@ -124,6 +124,11 @@ final class KernelExports {
      * checked host or HCRT bindings take precedence over automatic exports. */
     static List<Target> automatic(ClassLoader loader, java.util.Set<String> existing)
             throws ReflectiveOperationException {
+        return automatic(loader,existing,null);
+    }
+
+    static List<Target> automatic(ClassLoader loader,java.util.Set<String> existing,GuestSymbols symbols)
+            throws ReflectiveOperationException {
         var list = new ArrayList<Target>();
         var seen = new java.util.HashSet<String>();
         try (var in = KernelExports.class.getResourceAsStream("/hcrt-auto.tsv")) {
@@ -147,22 +152,32 @@ final class KernelExports {
                         continue;
                     }
                     String owner = fields[1];
-                    var fn = signature(name);
+                    boolean variadic=FUNCTIONS.get(name).variadic();
+                    var fn = signature(name,variadic);
                     if (!owner.equals("HcrtAuto_" + name) || (!autoScalar(fn.result()) &&
-                            fn.result().carrier()!=void.class) || (fn.flags()&0x7f00)!=0)
+                            fn.result().depth()!=1 && fn.result().carrier()!=void.class) || (fn.flags()&0x3f00)!=0 ||
+                            variadic && (fn.args().size()>14 || fn.result().depth()!=0))
                         throw new IllegalStateException("Invalid automatic HCRT binding: " + name);
-                    var plan=checkedPlan(fn,fields[3]);
+                    var globals=symbols==null ? Map.<String,LiveDataMemory.Checked.Global>of() : symbols.imports(name);
+                    if(globals==null || symbols==null && fields[3].startsWith("data:")) continue;
+                    var plan=checkedPlan(fn,fields[3],globals);
                     if (existing.contains(name))
                         continue;
                     var klass = Class.forName(owner, false, loader);
-                    var handle = MethodHandles.publicLookup().findStatic(klass, name, fn.descriptor());
+                    var bodyType=variadic ? fn.descriptor().appendParameterTypes(long.class,long.class) : fn.descriptor();
+                    var callType=variadic ? fn.descriptor().appendParameterTypes(long[].class) : fn.descriptor();
+                    var handle = MethodHandles.publicLookup().findStatic(klass, name, bodyType);
                     if (plan!=null) {
                         var call=MethodHandles.lookup().findStatic(KernelExports.class,"checked",
                             MethodType.methodType(Object.class,MethodHandle.class,CheckedPlan.class,Object[].class));
                         handle=MethodHandles.insertArguments(call,0,handle,plan)
-                            .asCollector(Object[].class,plan.widths().length).asType(fn.descriptor());
+                            .asCollector(Object[].class,callType.parameterCount()).asType(callType);
                     }
-                    list.add(target(name, handle));
+                    if(variadic) {
+                        if(handle.type().returnType()==void.class)
+                            handle=MethodHandles.filterReturnValue(handle,MethodHandles.constant(long.class,0L));
+                        list.add(new Target(fn,handle));
+                    } else list.add(target(name, handle));
                 }
                 if (!seen.equals(FUNCTIONS.keySet()))
                     throw new IllegalStateException("Incomplete automatic HCRT manifest");
@@ -173,11 +188,42 @@ final class KernelExports {
         return List.copyOf(list);
     }
 
-    private record CheckedPlan(long[] widths,Shape[] types) {}
+    private static boolean callback(Type arg) {
+        return arg.flags()==8 && arg.depth()==1 && arg.raw()==7;
+    }
+
+    static boolean takesCallback(String name) {
+        var fn=FUNCTIONS.get(name);
+        return fn!=null && fn.args().stream().anyMatch(KernelExports::callback);
+    }
+
+    private record CheckedPlan(long[] widths,Shape[] types,Map<String,LiveDataMemory.Checked.Global> globals,
+                               long resultWidth,boolean variadic,Map<Integer,String> callbacks) {}
     private static Object checked(MethodHandle target,CheckedPlan plan,Object[] args) throws Throwable {
-        try(var scope=new LiveDataMemory.Checked.Scope(plan.widths(),args,plan.types())) {
-            return target.invokeWithArguments(args);
+        try(var scope=new LiveDataMemory.Checked.Scope(plan.widths(),args,plan.types(),plan.globals())) {
+            if(plan.variadic()) {
+                // fixed arguments are already typed and checked. Only this
+                // adapter supplies the count and scoped argv, never the caller.
+                int fixed=plan.widths().length;
+                long[] words=(long[])args[fixed];
+                if(fixed+words.length>16) throw new IllegalArgumentException("HolyC argument limit");
+                args=java.util.Arrays.copyOf(args,fixed+2);
+                args[fixed]=(long)words.length;
+                args[fixed+1]=scope.pack(words);
+            }
+            for(var entry:plan.callbacks().entrySet()) {
+                long token=(long)args[entry.getKey()];
+                String key=entry.getValue();
+                scope.bindCallback(token,key,PromptHost.imageCallback(token,key));
+            }
+            Object value=target.invokeWithArguments(args);
+            if(plan.resultWidth()==0) return value;
+            long p=(long)value;
+            return LiveDataMemory.Checked.borrowResult(p,p,plan.resultWidth());
         } catch(IndexOutOfBoundsException | IllegalStateException | IllegalArgumentException bad) {
+            if(!plan.callbacks().isEmpty()) throw new PromptHost.SourceFailure("Guest callback: "+bad.getMessage());
+            if(plan.variadic()) throw new PromptHost.SourceFailure("Guest varargs: "+bad.getMessage());
+            if(!plan.globals().isEmpty()) throw new PromptHost.SourceFailure("Guest data: "+bad.getMessage());
             if(plan.types()==null) throw bad;
             throw new PromptHost.SourceFailure("Guest graph: "+bad.getMessage());
         } catch(StackOverflowError recursion) {
@@ -188,12 +234,25 @@ final class KernelExports {
 
     // Recompute the checked operand shape from the image ABI. The generator
     // cannot widen the authorized range by changing a policy string.
-    private static CheckedPlan checkedPlan(Prototype fn,String closure) {
+    private static long pointee(Type type) {
+        return switch(type.raw()) {
+            case 1,2 -> 1;
+            case 3,4 -> 2;
+            case 5,6 -> 4;
+            case 7,8,10 -> 8;
+            case 9 -> KernelTypes.checkedLayout(type.name()).width;
+            default -> throw new IllegalStateException("Unsupported pointer layout: "+type.name());
+        };
+    }
+
+    private static CheckedPlan checkedPlan(Prototype fn,String closure,Map<String,LiveDataMemory.Checked.Global> globals) {
         long[] widths=new long[fn.args().size()];
         Shape[] types=new Shape[widths.length];
+        var callbacks=new LinkedHashMap<Integer,String>();
         boolean hasPointers=false,graph=false,cursor=false;
         for(int i=0;i<widths.length;i++) {
             Type arg=fn.args().get(i);
+            if(callback(arg)) { callbacks.put(i,""); continue; }
             if((arg.flags()&30)!=0) throw new IllegalStateException("Unsupported argument: "+fn.name());
             if(autoScalar(arg)) continue;
             if(arg.depth()==2 && widths.length==1 && arg.raw()>=1 && arg.raw()<=10) {
@@ -206,28 +265,40 @@ final class KernelExports {
                 continue;
             }
             if(arg.depth()!=1) throw new IllegalStateException("Unsupported pointer: "+fn.name());
-            widths[i]=switch(arg.raw()) {
-                case 1,2 -> 1;
-                case 3,4 -> 2;
-                case 5,6 -> 4;
-                case 7,8,10 -> 8;
-                case 9 -> {
-                    var layout=KernelTypes.checkedLayout(arg.name());
-                    if(KernelTypes.hasDataLinks(arg.name())) {types[i]=layout; graph=true;}
-                    yield layout.width;
-                }
-                default -> throw new IllegalStateException("Unsupported layout: "+fn.name());
-            };
+            widths[i]=pointee(arg);
+            if(arg.raw()==9 && KernelTypes.hasDataLinks(arg.name())) {
+                types[i]=KernelTypes.checkedLayout(arg.name());
+                graph=true;
+            }
             hasPointers=true;
         }
         fn.defaults();
         String prefix=cursor?"cursor:":graph?"graph:":"checked:";
-        String policy=hasPointers?prefix+java.util.Arrays.stream(widths)
+        long resultWidth=fn.result().depth()==1?pointee(fn.result()):0;
+        if(cursor && resultWidth!=0) throw new IllegalStateException("Cursor result cannot escape");
+        boolean checked=hasPointers || !callbacks.isEmpty() || !globals.isEmpty() || resultWidth!=0 || fn.variadic();
+        if(!globals.isEmpty()) prefix="data:"+prefix;
+        String policy=checked?prefix+java.util.Arrays.stream(widths)
             .mapToObj(Long::toString).collect(java.util.stream.Collectors.joining(","))+";":"";
+        if(fn.variadic()) policy+="argv;";
+        if(resultWidth!=0) policy+="borrow:"+resultWidth+";";
+        if(!callbacks.isEmpty()) {
+            policy+="callback:";
+            for(var entry:callbacks.entrySet()) {
+                policy+=entry.getKey()+"=";
+                int end=closure.indexOf(entry.getKey().equals(callbacks.lastEntry().getKey())?';':',',policy.length());
+                if(end<0) throw new IllegalStateException("Missing callback ABI: "+fn.name());
+                String key=closure.substring(policy.length(),end);
+                if(!key.matches("callback_(?:v|[1-8]|10)(?:_p?(?:[1-8]|10)){0,16}"))
+                    throw new IllegalStateException("Invalid callback ABI: "+fn.name());
+                entry.setValue(key);
+                policy+=key+closure.charAt(end);
+            }
+        }
         if(!closure.startsWith(policy) || !closure.substring(policy.length()).matches(
                 "(?:[A-Za-z_][A-Za-z_0-9]*,)*"+fn.name()))
             throw new IllegalStateException("Incorrect automatic policy: "+fn.name());
-        return hasPointers?new CheckedPlan(widths,graph?types:null):null;
+        return checked?new CheckedPlan(widths,graph?types:null,globals,resultWidth,fn.variadic(),Map.copyOf(callbacks)):null;
     }
 
     private static boolean autoScalar(Type type) {

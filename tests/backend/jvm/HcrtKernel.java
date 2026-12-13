@@ -23,6 +23,7 @@ public final class HcrtKernel implements AutoCloseable {
     private final Map<String,Long> boot;
     private final MemorySegment[] fields = new MemorySegment[12];
     private final Map<String,NativeCalls.Registration> callbacks = new LinkedHashMap<>();
+    private final java.util.List<AutoCloseable> cells=new java.util.ArrayList<>();
     private boolean muted;
     private Runnable terminalLauncher;
 
@@ -46,6 +47,22 @@ public final class HcrtKernel implements AutoCloseable {
         } catch (Exception | Error failure) {
             close();
             throw failure;
+        }
+    }
+
+    /** Read actual addresses only after the generated bootstrap module and
+     * its environment are live. Imported cells remain owned by their module. */
+    private void publishCells() throws Exception {
+        var size=guest.getMethod("KernelSize",long.class);
+        var name=guest.getMethod("KernelName",long.class);
+        var cell=guest.getMethod("KernelCell",long.class);
+        for(long i=0;;i++) {
+            long length=(long)size.invoke(null,i);
+            if(length==0) break;
+            byte[] str=ModuleBlobs.readCString(guest,(long)name.invoke(null,i));
+            String key=new String(str,0,str.length-1,java.nio.charset.StandardCharsets.US_ASCII);
+            long address=(long)cell.invoke(null,i);
+            cells.add(heap.publishGlobal(key,address,length,air.runtime.NativeMemory::load));
         }
     }
 
@@ -76,6 +93,7 @@ public final class HcrtKernel implements AutoCloseable {
             environment.io().registerCode(guest);
             compiler.setKernelGuest(guest);
             try {
+                kernel.publishCells();
                 guest.getMethod("KMain").invoke(null);
                 var inspect=guest.getMethod("KernelInspect",long.class);
                 for (long i=0; i<18; i++)
@@ -228,6 +246,9 @@ public final class HcrtKernel implements AutoCloseable {
     }
 
     @Override public void close() {
+        for(var lease:cells.reversed()) {
+            try {lease.close();} catch(Exception e) {throw new IllegalStateException(e);}
+        }
         for (var handle : callbacks.values()) handle.close();
         arena.close();
     }

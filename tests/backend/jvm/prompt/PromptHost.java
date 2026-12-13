@@ -74,6 +74,7 @@ public final class PromptHost {
         long voidType;
         final LinkedHashMap<String,Global> globals=new LinkedHashMap<>();
         final LinkedHashMap<String,Global> platformGlobals=new LinkedHashMap<>();
+        final LinkedHashMap<String,Long> hostStorage=new LinkedHashMap<>();
         final LinkedHashMap<String,RecordType> records=new LinkedHashMap<>();
         final Map<Long,Map<Integer,Attachment>> sourceAttachments=new LinkedHashMap<>();
         Set<String> externalRecordNames=Set.of();
@@ -321,6 +322,49 @@ public final class PromptHost {
         } catch(ProgramLinker.InvalidCall rejected) {
             throw new SourceFailure("Invalid, stale, or wrong-signature guest callback");
         }
+    }
+
+    /** A raw word is never enough to call through a HolyC function pointer.
+     * Match Cmp's full scalar/pointer ABI before handing the active scope
+     * an adapter. ProgramLinker separately verifies publication and carriers
+     * on every invocation, including recursive callbacks and teardown. */
+    static java.util.function.ToLongFunction<long[]> imageCallback(long token,String key) {
+        Session s=current();
+        long task=currentTask();
+        var fn=token==0 ? null : s.functions.stream().filter(f->f.token()==token).findFirst().orElse(null);
+        if(fn==null || s.heap!=DataHeap.currentOwner() || s.forwards.containsKey(fn.prototype().name()) ||
+           s.variadicTargets.containsKey(fn.prototype().name()) ||
+           s.platformFunctions.containsKey(fn.prototype().name()) && KernelExports.takesCallback(fn.prototype().name()))
+            throw new SourceFailure("Invalid or stale guest callback");
+        var result=fn.returnType();
+        if(result.depth()!=0) throw new SourceFailure("Guest callback cannot return a pointer");
+        var abi=new StringBuilder("callback_");
+        abi.append(result.raw()==s.voidType ? "v" : Long.toString(result.raw()));
+        var carriers=new StringBuilder();
+        var widths=new int[fn.parameters().size()];
+        for(int i=0;i<widths.length;i++) {
+            var param=fn.parameters().get(i);
+            if(param.depth()!=0 && param.depth()!=1) throw new SourceFailure("Unsupported callback pointer");
+            abi.append(param.depth()==1 ? "_p" : "_").append(param.raw());
+            carriers.append(fn.prototype().arguments().get(i)==AirWordClass.Type.F64 ? 'D' : 'J');
+            if(param.depth()!=0) widths[i]=switch((int)param.raw()) {
+                case 1,2 -> 1;
+                case 3,4 -> 2;
+                case 5,6 -> 4;
+                case 7,8,10 -> 8;
+                default -> throw new SourceFailure("Unsupported callback pointer");
+            };
+        }
+        if(!key.contentEquals(abi)) throw new SourceFailure("Wrong HolyC callback signature");
+        carriers.append(':').append(fn.prototype().result()==AirWordClass.Type.F64 ? 'D' : 'J');
+        var type=new ProgramLinker.CallType(carriers.toString());
+        return args -> {
+            if(args.length!=widths.length || current()!=s || currentTask()!=task || DataHeap.currentOwner()!=s.heap)
+                throw new SourceFailure("Foreign guest callback");
+            for(int i=0;i<args.length;i++)
+                if(widths[i]!=0) LiveDataMemory.Checked.borrowResult(args[i],args[i],widths[i]);
+            return invokeGuestToken(s.program,type,token,args);
+        };
     }
 
     private record CompiledBody(AirWordClass.Function function,MethodHandle handle) {}
@@ -886,8 +930,7 @@ public final class PromptHost {
         long table=DataHeap.calloc(count*Long.BYTES,s.durableHeap);
         var sizes=s.heap.allocation(table);
         for(long i=0;i<count;i++) sizes.setAtIndex(LONG,i,(long)base.invokeExact(i));
-        s.platformGlobals.put("sprite_elem_base_sizes",new Global("sprite_elem_base_sizes",table,
-            new Parameter(i64,null,0),List.of(count),count,Long.BYTES,AirWordClass.Type.I64,Map.of()));
+        s.hostStorage.put("sprite_elem_base_sizes",table);
         var method=lookup.findStatic(raster,"GrCircle",
                     MethodType.methodType(long.class,long.class,long.class,long.class,long.class,
                                           long.class,double.class,double.class));
@@ -991,14 +1034,9 @@ public final class PromptHost {
                 lookup.findStatic(graphics,"graphics",MethodType.methodType(long.class))))
             registerExport(s,target);
         var globals=(Map<?,?>)lookup.findStatic(graphics,"promptGlobals",MethodType.methodType(Map.class)).invokeExact();
-        for(var item:Map.of("winmgr","CWinMgrGlbls","cnts","CCntsGlbls","music","CMusicGlbls",
-                              "gr","CGrGlbls","ms","CMsStateGlbls","kbd","CKbdStateGlbls").entrySet()) {
-            Long address=(Long)globals.get(item.getKey());
-            if(address==null) continue;
-            var type=new Parameter(pointer,item.getValue(),0);
-            s.platformGlobals.put(item.getKey(),new Global(item.getKey(),address,type,List.of(),1,
-                KernelTypes.recordBytes(item.getValue()),word,Map.of()));
-        }
+        for(var item:globals.entrySet())
+            if(s.hostStorage.putIfAbsent((String)item.getKey(),(Long)item.getValue())!=null)
+                throw new IllegalStateException("Duplicate host global: "+item.getKey());
         var longs=MethodType.methodType(long.class,long.class,long.class,long.class,long.class,long.class,
                                        long.class,long.class);
         s.appSpawn=lookup.findStatic(graphics,"applicationSpawn",longs.insertParameterTypes(1,MethodHandle.class));
@@ -1009,10 +1047,7 @@ public final class PromptHost {
             MethodType.methodType(void.class,ProgramLinker.class,long.class,long.class));
         var spawn=local.findStatic(PromptHost.class,"spawn",longs.insertParameterTypes(0,Session.class)).bindTo(s);
         var task=new Parameter(pointer,"CTask",1);
-        for(String name:List.of("sys_task_being_scrn_updated","sys_winmgr_task")) {
-            Long address=(Long)globals.get(name);
-            if(address!=null) s.platformGlobals.put(name,new Global(name,address,task,List.of(),1,8,word,Map.of()));
-        }
+
         var opaque=new Parameter(pointer,null,1);
         long runnable=(long)method(Class.forName("HcrtCompiledTask"),"Layout",long.class,1).invokeExact(22L);
         registerPlatform(s,"Spawn",spawn,task,word,List.of(opaque,opaque,opaque,integer,task,integer,integer),
@@ -1539,7 +1574,8 @@ public final class PromptHost {
         if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
         Forward prior=s.forwards.get(name);
         if(prior!=null) return prior.slot()+1L;
-        if(s.platformFunctions.containsKey(name) || s.definitions.containsKey(name) || s.globals.containsKey(name))
+        if(s.platformFunctions.containsKey(name) || s.platformGlobals.containsKey(name) ||
+           s.definitions.containsKey(name) || s.globals.containsKey(name))
             throw new SourceFailure("Prompt symbol already defined");
         if(s.functions.size()>=CirLoopLowering.MODULE_SLOTS)
             throw new SourceFailure("Too many functions in the terminal scope");
@@ -1642,13 +1678,55 @@ public final class PromptHost {
         }
     }
 
+    private static void linkImage(Session s) throws ReflectiveOperationException {
+        var image=new GuestSymbols(s.heap,s.durableHeap,s.hostStorage);
+        // A platform service can have the same spelling and J carrier as a
+        // HolyC routine but a different pointee ABI. Keep the two owners distinct.
+        var exports=new LinkedHashMap<String,ProgramLinker.Export>();
+        for(var d:image.data.values()) {
+            if(d.address()==0) continue;
+            var type=new Parameter(d.raw(),d.raw()==9 || s.externalRecordNames.contains(d.type()) ? d.type():null,d.stars());
+            var carrier=d.raw()==10 && d.stars()==0 ? AirWordClass.Type.F64 : AirWordClass.Type.I64;
+            if(s.platformFunctions.containsKey(d.name()) || s.platformGlobals.putIfAbsent(d.name(),
+                    new Global(d.name(),d.address(),type,d.shape(),d.count(),d.width(),carrier,Map.of()))!=null)
+                throw new IllegalStateException("Duplicate guest symbol: "+d.name());
+            if(d.owned())
+                exports.put("hcrt."+d.name(),new ProgramLinker.Data(s.heap.allocation(d.address())));
+        }
+        var first=s.functions.size();
+        for(var target:KernelExports.automatic(s.guest.getClassLoader(),s.platformFunctions.keySet(),image)) {
+            var fn=target.signature();
+            if(s.platformGlobals.containsKey(fn.name()))
+                throw new IllegalStateException("Duplicate guest symbol: "+fn.name());
+            if(fn.variadic()) {
+                registerVariadic(s,fn,target.handle());
+                continue; // no fixed-ABI token for a call-site-dependent method
+            }
+            registerExport(s,target);
+            var handle=s.platformFunctions.get(fn.name()).handle();
+            var sig=handle.type().descriptorString().replace("(","").replace(')',':');
+            exports.put("hcrt."+fn.name(),new ProgramLinker.Code(handle,sig));
+        }
+        if(exports.isEmpty()) return;
+        var module=s.program.publish(new ProgramLinker.Definition("prompt.hcrt",exports,Map.of()));
+        s.code.add(module);
+        for(int i=first;i<s.functions.size();i++) {
+            var fn=s.functions.get(i);
+            String name=fn.prototype().name();
+            if(s.variadicTargets.containsKey(name)) continue;
+            var linked=new Definition(fn.prototype(),fn.handle(),fn.returnType(),fn.parameters(),
+                fn.defaults(),module.exportToken("hcrt."+name));
+            s.platformFunctions.put(name,linked);
+            s.functions.set(i,linked);
+        }
+    }
+
     private static void bindDefinitions(Session s) throws Throwable {
         if(s.externalRecordNames.contains("CTask") && !s.platformFunctions.containsKey("Fs")) {
             long i64=(long)s.typeInfo.invokeExact(0L,19L), f64=(long)s.typeInfo.invokeExact(0L,18L);
             registerKernelContext(s);
             registerDesktop(s,i64,f64);
-            for (var target : KernelExports.automatic(s.guest.getClassLoader(), s.platformFunctions.keySet()))
-                registerExport(s,target);
+            linkImage(s);
         }
         bindRecords(s);
         for(long entry:s.defines.values()) attachDefine(s,entry);
@@ -1715,7 +1793,8 @@ public final class PromptHost {
         if(!s.continuous) throw new SourceFailure("Definitions require a continuous terminal");
         if(s.pendingGlobal!=null) throw new IllegalStateException("Another prompt global is being initialized");
         String name=identifier(s,nameAddress);
-        if(s.platformFunctions.containsKey(name) || s.definitions.containsKey(name) || s.globals.containsKey(name))
+        if(s.platformFunctions.containsKey(name) || s.platformGlobals.containsKey(name) ||
+           s.definitions.containsKey(name) || s.globals.containsKey(name))
             throw new SourceFailure("Prompt symbol already defined");
         if(s.globals.size()>=256) throw new SourceFailure("Too many globals in the terminal scope");
         if(rank<0 || rank>8) throw new SourceFailure("HolyC array rank exceeds eight dimensions");
@@ -1995,7 +2074,7 @@ public final class PromptHost {
         long titleSource=(long)s.answer.invokeExact(13L);
         try {
             return (long)method(s.guest,"PromptTryBody",long.class,1).invokeExact(cc);
-        } catch(SourceFailure | LoopHost.TokenBudget rejected) {
+        } catch(SourceFailure | LoopHost.TokenBudget | DataHeap.ReadOnlyStore rejected) {
             method(s.guest,"PromptCompilerExcept",void.class,1).invokeExact(cc);
             s.diagnostic=rejected.getMessage();
             s.errors++;

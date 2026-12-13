@@ -432,6 +432,79 @@ public final class DataHeap implements AutoCloseable {
         return () -> { synchronized(DataHeap.this) { writableScalars.remove(address,segment); } };
     }
 
+    // Only expose published boot storage when its name AND full extent
+    // have been verified against a typed guest declaration.
+    private static final class BootSymbol {
+        final long address,size;
+        final StaticReader reader;
+        AutoCloseable lease;
+        BootSymbol(long address,long size,StaticReader reader) {
+            this.address=address;
+            this.size=size;
+            this.reader=java.util.Objects.requireNonNull(reader);
+        }
+    }
+    private final Map<String,BootSymbol> bootSymbols=new HashMap<>();
+    synchronized long bootSymbol(String name,long size) {
+        checkOpen();
+        var binding=bootSymbols.get(name);
+        if(binding==null) return 0;
+        if(size!=binding.size) throw new IllegalStateException("Boot symbol extent mismatch: "+name);
+        if(binding.lease==null) binding.lease=publishReadOnly(binding.address,size,binding.reader);
+        return binding.address;
+    }
+    synchronized AutoCloseable publishGlobal(String name,long address,long size,StaticReader reader) {
+        checkOpen();
+        if(address<=0 || size<1) throw new IllegalArgumentException("Invalid boot symbol: "+name);
+        var binding=new BootSymbol(address,size,reader);
+        if(bootSymbols.putIfAbsent(name,binding)!=null)
+            throw new IllegalStateException("Boot symbol already published: "+name);
+        return () -> {
+            synchronized(DataHeap.this) {
+                if(bootSymbols.remove(name,binding) && binding.lease!=null) binding.lease.close();
+            }
+        };
+    }
+
+    /** Capture exactly one published projection, not the address of an
+     * unrelated object that might be registered there after teardown. */
+    final class Projection {
+        private final long address;
+        private final Object identity;
+        private Projection(long address,Object identity) {
+            this.address=address;
+            this.identity=identity;
+        }
+        private void validate() {
+            if(identity!=readOnly.get(address) && identity!=writableScalars.get(address))
+                throw new IllegalStateException("Expired guest symbol projection");
+        }
+        long get(long p,int mode) {
+            synchronized(DataHeap.this) {
+                validate();
+                if(identity instanceof StaticRead) return readStatic(p,mode);
+                return load(p,mode);
+            }
+        }
+        void set(long p,long bits,int width) {
+            synchronized(DataHeap.this) {
+                validate();
+                if(identity instanceof StaticRead)
+                    throw new IndexOutOfBoundsException("Read-only HCRT data symbol");
+                store(p,bits,width);
+            }
+        }
+    }
+
+    synchronized Projection projection(long address,long size) {
+        checkOpen();
+        var read=readOnly.get(address);
+        if(read!=null && read.size()>=size) return new Projection(address,read);
+        var write=writableScalars.get(address);
+        if(write!=null && write.byteSize()>=size) return new Projection(address,write);
+        throw new IllegalArgumentException("Unpublished or truncated HCRT data symbol");
+    }
+
     /** Return the enclosing live region, not a new MemorySegment slice for
      * every scalar access. The caller must pass the original byte offset to
      * MemorySegment.get/set so its scope and full-width bounds are enforced. */
@@ -459,10 +532,17 @@ public final class DataHeap implements AutoCloseable {
         default -> throw new IllegalArgumentException("Unsupported HolyC load width");
         };
     }
+    static final class ReadOnlyStore extends IndexOutOfBoundsException {
+        ReadOnlyStore() {super("Read-only HCRT data symbol");}
+    }
     synchronized void store(long addr,long bits,int width) {
         var block=scalarStorage(addr);
-        if(block==null)
+        if(block==null) {
+            var entry=readOnly.floorEntry(addr);
+            if(entry!=null && Long.compareUnsigned(addr-entry.getKey(),entry.getValue().size())<0)
+                throw new ReadOnlyStore();
             throw new IndexOutOfBoundsException("Live HolyC store is outside writable guest storage");
+        }
         long offset=addr-block.address();
         switch(width) {
         case 1 -> block.set(ValueLayout.JAVA_BYTE,offset,(byte)bits);
@@ -817,6 +897,7 @@ public final class DataHeap implements AutoCloseable {
         if (lastFrame != null) release(lastFrame.payload.address(), true);
         java.util.Arrays.fill(recent, null);
         tasks.clear();
+        bootSymbols.clear();
         readOnly.clear();
         writableScalars.clear();
         for (Block block : blocks.values()) retire(block);

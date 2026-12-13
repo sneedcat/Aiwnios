@@ -80,8 +80,8 @@ class HcrtStaticStartup {
                     HcrtLiteralStartup.LiveStorage globals = compiler == null ? null : storage.get();
                     try (var adamHeap = compiler == null ? null : runtime.enterAdamHeap();
                          var startup = compiler == null ? null : new HcrtCompilerStartup(
-                            Class.forName("HcrtCompiledDefines"), task, adam+8, runtime.stringScope(),
-                            globals.addresses(), globals.blobs())) {
+                            Class.forName("HcrtCompiledDefines"), task, adam+8, bootField, runtime.stringScope(),
+                            globals.addresses(), globals.sizes(), globals.blobs())) {
                         if (startup != null) startup.verify(compiler.split(","));
                         afterCompiler.run();
                         String keyRecord = System.getProperty("hcrt.keyboardRecord");

@@ -1,6 +1,7 @@
 package aiwnios.runtime;
 
 import air.runtime.ModuleBlobs;
+import air.runtime.NativeMemory;
 import air.runtime.TaskContext;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -24,11 +25,12 @@ public final class HcrtCompilerStartup implements AutoCloseable {
     private final DataHeap data;
     private final long adam, adamField, cmp;
     private final Map<String,Long> liveGlobals;
+    private final List<AutoCloseable> cells=new ArrayList<>();
     private final List<GuestStrings.Source> sources = new ArrayList<>();
     private final GuestStrings.ModuleSource strings;
 
-    public HcrtCompilerStartup(Class<?> guest, long adam, long adamField, GuestStrings stringScope,
-                               Map<String,Long> addresses, List<MemorySegment> blobs) throws Exception {
+    public HcrtCompilerStartup(Class<?> guest, long adam, long adamField, long bootField, GuestStrings stringScope,
+                               Map<String,Long> addresses, Map<String,Integer> sizes, List<MemorySegment> blobs) throws Exception {
         if (ACTIVE.get() != null || TaskContext.load(0, 0xf0) != adam)
             throw new IllegalStateException("Boot compiler needs Adam's active task");
         this.guest = guest;
@@ -39,9 +41,18 @@ public final class HcrtCompilerStartup implements AutoCloseable {
         cmp = DataHeap.calloc((long)guest.getMethod("CmpBytes").invoke(null), 0);
         strings = stringScope.registerModule(guest);
         try {
+            // These cells were already initialized by IET_MAIN. Export their
+            // live identity, not task pointers copied from another thread's Fs.
+            cells.add(data.publishGlobal("adam_task",adamField,Long.BYTES,NativeMemory::load));
+            cells.add(data.publishGlobal("aiwnios_boot_task",bootField,Long.BYTES,NativeMemory::load));
+            for(var entry:addresses.entrySet())
+                cells.add(data.publishGlobal(entry.getKey(),entry.getValue(),sizes.get(entry.getKey()),NativeMemory::load));
             for (var blob : blobs) sources.add(stringScope.registerSource(blob));
             ACTIVE.set(this);
         } catch (RuntimeException | Error failure) {
+            for(var cell:cells.reversed()) {
+                try {cell.close();} catch(Exception e) {throw new IllegalStateException(e);}
+            }
             for (var source : sources) source.close();
             strings.close();
             throw failure;
@@ -191,6 +202,9 @@ public final class HcrtCompilerStartup implements AutoCloseable {
     @Override public void close() {
         if (ACTIVE.get() != this) throw new IllegalStateException("Wrong compiler boot scope");
         try {
+            for(var cell:cells.reversed()) {
+                try {cell.close();} catch(Exception e) {throw new IllegalStateException(e);}
+            }
             for (var source : sources) source.close();
             strings.close();
         } finally { ACTIVE.remove(); }

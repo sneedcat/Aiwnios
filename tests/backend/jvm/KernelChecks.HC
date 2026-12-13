@@ -1,20 +1,3 @@
-I64 KernelSize(I64 n) {
-  switch(n) {
-  case 0: return sizeof(sys_semas);
-  case 1: return sizeof(sys_macro_head);
-  case 2: return sizeof(rev_bits_table);
-  case 3: return sizeof(set_bits_table);
-  case 4: return sizeof(pow10_I64);
-  case 5: return sizeof(scrncast);
-  case 6: return sizeof(dev);
-  case 7: return sizeof(dbg);
-  case 8: return sizeof(keydev);
-  case 9: return sizeof(sys_progresses);
-  case 10: return sizeof(sys_focus_task);
-  case 11: return sizeof(fp_update_ctrls);
-  default: return 0;
-  }
-}
 I64 KernelInspect(I64 n) {
   CKeyDevEntry *first=keydev.put_key_head.next,*last=keydev.put_key_head.last;
   switch(n) {

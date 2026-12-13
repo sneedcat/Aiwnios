@@ -111,13 +111,10 @@ you want an in-memory registry.
 See [HOLYC_JVM.md](HOLYC_JVM.md) for the HCRT image, native differential, and
 desktop-link test commands.
 
-## Publishing a private checkout
+## AIR dependency
 
-Aiwnios records an exact AIR gitlink. Keep the two repositories as siblings
-on the private Git host, called `Aiwnios` and `AIR` (or change the submodule URL
-before publishing). Publish the AIR branch containing that pinned commit to
-your private AIR repository first, then the Aiwnios branch. Do not expect
-`github.com/aiwnios/AIR` to contain a local-only commit. For moving both trees
-to a new computer, import the provided Git bundles or fetch the two branches
-from a machine that has them. No generated JAR, HCRT binary, or local registry
-belongs in the commits.
+`vendor/air` is the only AIR source checkout. It pins a commit on
+[AIR's `feature/jvm-aot-guest` branch](https://github.com/aiwnios/AIR/tree/feature/jvm-aot-guest).
+See [AIR's JVM backend guide](https://github.com/aiwnios/AIR/blob/feature/jvm-aot-guest/docs/jvm-backend.md)
+for bytecode emission and the checked-memory ABI. The Aiwnios build and the
+Java host bindings described here live in Aiwnios.

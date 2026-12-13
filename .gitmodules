@@ -1,3 +1,4 @@
 [submodule "air"]
 	path = vendor/air
-	url = ../AIR.git
+	url = https://github.com/aiwnios/AIR.git
+	branch = feature/jvm-aot-guest

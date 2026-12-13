@@ -241,6 +241,30 @@ static void air_jvm_image_capture_raw(AirJvmRawNode *raw, const HcCHashFun *fun,
         raw->raw_calls[raw->nraw_calls++] = (AirJvmRawCall){
             refs[idx].call_fun, refs[idx].call_name, i};
       } else if (!call->is_short) {
+        const AirValue *p = &cf->v[v->a];
+        if (!uses[i] && call->nargs <= 1 && p->op == AIR_DATA_ADDR && !p->imm &&
+            (unsigned)p->aux < ndata && data[p->aux].kind == DK_BYTES &&
+            data[p->aux].bytes && data[p->aux].len >= 1 && data[p->aux].len <= 32) {
+          static const unsigned char x64_pro[6] = {0x55, 0x66, 0x48, 0x0f, 0x7e, 0xc5};
+          const unsigned char *b = data[p->aux].bytes;
+          size_t blen = data[p->aux].len, lo = 0, hi = blen;
+          int ok_wrap = 0;
+          if (blen >= 8 && !memcmp(b, x64_pro, 6) && b[blen - 2] == 0x5d && b[blen - 1] == 0xc3) {
+            lo = 6; hi = blen - 2; ok_wrap = 1;
+          } else if (b[blen - 1] == 0xc3) {
+            lo = 0; hi = blen - 1; ok_wrap = 1;
+          }
+          for (size_t k = lo; ok_wrap && k < hi; ) {
+            if (k + 2 <= hi && b[k] == 0xf3 && b[k + 1] == 0x90) k += 2;
+            else if (b[k] == 0x90) k += 1;
+            else ok_wrap = 0;
+          }
+          if (ok_wrap) {
+            if (uses[v->a]) --uses[v->a];
+            v->op = AIR_NOP;
+            continue;
+          }
+        }
         call->is_vararg = 0;
         call->has_vargc_val = 0;
         call->vargc_imm = 0;
@@ -257,8 +281,7 @@ static void air_jvm_image_capture_raw(AirJvmRawNode *raw, const HcCHashFun *fun,
       if (!uses[i]) {
         v->op = AIR_NOP;
       } else if (v->op == AIR_DATA_ADDR && (unsigned)v->aux < ndata &&
-                 data[v->aux].kind == DK_BYTES && data[v->aux].misc &&
-                 data[v->aux].misc->type == CMT_STRING) {
+                 data[v->aux].kind == DK_BYTES) {
         if (!c->blobs) {
           c->blobs = calloc(cf->nv, sizeof *c->blobs);
           if (!c->blobs) goto fail;
@@ -350,6 +373,8 @@ static int air_jvm_kernel_compile_batch(const char *owner, int batch_id,
         dname = dname + 1;
         if (!strcmp(dname, "beginArgv")) { strcpy(desc, "(J)J"); j_mask = 0; }
         else if (!strcmp(dname, "endArgv")) { strcpy(desc, "(J)V"); j_mask = 1; }
+        else if (!strcmp(dname, "allocateFrame")) { strcpy(desc, "(JJ)J"); j_mask = 0; }
+        else if (!strcmp(dname, "freeFrame")) { strcpy(desc, "(J)V"); j_mask = 0; }
         else { strcpy(desc, "(JJ)V"); j_mask = 2; }
         direct_ok = 1;
       } else if (tid >= 0 && img->raw[tid].batch >= 0 && dest && air_jvm_kernel_descriptor(dest, desc, sizeof desc)) {
@@ -357,7 +382,6 @@ static int air_jvm_kernel_compile_batch(const char *owner, int batch_id,
         int target_void = air_jvm_holyc_raw(dest->return_class) == RT_U0;
         int target_f64 = air_jvm_holyc_raw(dest->return_class) == RT_F64;
         if (site->nargs == target_argc && (!!site->ret_f64 == target_f64)) {
-          /* Check if the return value is used as a value when target is void. */
           int val_used = 0;
           if (target_void) {
             for (unsigned j = 0; j < c->f.nv; ++j)
@@ -365,6 +389,8 @@ static int air_jvm_kernel_compile_batch(const char *owner, int batch_id,
                 val_used = 1;
             for (unsigned j = 0; !val_used && j < c->f.ncall_args; ++j)
               if (c->f.call_args[j].val == val_id) val_used = 1;
+            for (unsigned b = 0; !val_used && b < c->f.nb; ++b)
+              if (air_exit_has_value(c->f.block[b].exit) && c->f.block[b].result == val_id) val_used = 1;
           }
           if (!val_used && img->raw[tid].batch != batch_id) {
             snprintf(cls, sizeof cls, "HcrtKernel_%d", img->raw[tid].batch);
@@ -380,6 +406,8 @@ static int air_jvm_kernel_compile_batch(const char *owner, int batch_id,
             val_used = 1;
         for (unsigned j = 0; !val_used && j < c->f.ncall_args; ++j)
           if (c->f.call_args[j].val == val_id) val_used = 1;
+        for (unsigned b = 0; !val_used && b < c->f.nb; ++b)
+          if (air_exit_has_value(c->f.block[b].exit) && c->f.block[b].result == val_id) val_used = 1;
         int is_void = !val_used && dest && air_jvm_holyc_raw(dest->return_class) == RT_U0;
         if (!air_jvm_callsite_descriptor(&c->f, val_id, is_void, desc, sizeof desc, &j_mask)) {
           free(calls); free(addrs); goto done;
@@ -484,6 +512,149 @@ done:
   return ok;
 }
 
+static int air_jvm_lower_heap_frame(AirJvmRawNode *raw) {
+  AirJvmCapture *c = &raw->body;
+  AirFunction *f = &c->f;
+  if (f->nb == 0 || f->frame_size < 0 || f->neg_span < 0 || f->extra_frame < 0) return 0;
+  unsigned lower = (unsigned)f->frame_size;
+  uint64_t upper = (((uint64_t)f->neg_span + 16 + 15) & ~15ULL) +
+                   (((uint64_t)f->extra_frame + 15) & ~15ULL);
+  unsigned pad = (unsigned)((((uint64_t)lower + 15) & ~15ULL) - lower);
+  uint64_t total = (uint64_t)lower + upper;
+  if (total == 0 || total > (1024 * 1024)) return 0;
+
+  unsigned nfa = 0, nret = 0;
+  for (unsigned i = 0; i < f->nv; ++i)
+    if (f->v[i].op == AIR_FRAME_ADDR) ++nfa;
+  if (nfa == 0) return 0;
+  for (unsigned b = 0; b < f->nb; ++b)
+    if (f->block[b].exit == AIR_RET) ++nret;
+
+  unsigned new_nv_cap = f->nv + 7 + 2 * nfa + 2 * nret + 8;
+  unsigned new_ncalls_cap = f->ncalls + 1 + nret;
+  unsigned new_ncargs_cap = f->ncall_args + 2 + nret;
+  unsigned new_nvars_cap = f->nvars + 2;
+  size_t new_nraw_cap = raw->nraw_calls + 1 + nret;
+
+  AirValue *nv = calloc(new_nv_cap, sizeof *nv);
+  AirCall *nc = calloc(new_ncalls_cap, sizeof *nc);
+  AirCallArg *nca = calloc(new_ncargs_cap, sizeof *nca);
+  AirVar *nvars_arr = calloc(new_nvars_cap, sizeof *nvars_arr);
+  AirJvmRawCall *nrc = calloc(new_nraw_cap, sizeof *nrc);
+  unsigned *map = calloc(f->nv ? f->nv : 1, sizeof *map);
+  if (!nv || !nc || !nca || !nvars_arr || !nrc || !map) {
+    free(nv); free(nc); free(nca); free(nvars_arr); free(nrc); free(map);
+    return 0;
+  }
+  if (f->ncalls) memcpy(nc, f->calls, f->ncalls * sizeof *nc);
+  if (f->ncall_args) memcpy(nca, f->call_args, f->ncall_args * sizeof *nca);
+  if (f->nvars) memcpy(nvars_arr, f->vars, f->nvars * sizeof *nvars_arr);
+  if (raw->nraw_calls) memcpy(nrc, raw->raw_calls, raw->nraw_calls * sizeof *nrc);
+
+  unsigned vslot_raw = f->nvars++;
+  unsigned vslot_low = f->nvars++;
+  nvars_arr[vslot_raw].type = AIR_I64;
+  nvars_arr[vslot_low].type = AIR_I64;
+  free(f->vars);
+  f->vars = nvars_arr;
+  f->varcap = new_nvars_cap;
+  unsigned out_nv = 0, out_nc = f->ncalls, out_nca = f->ncall_args;
+  size_t out_nrc = raw->nraw_calls;
+
+  for (unsigned b = 0; b < f->nb; ++b) {
+    unsigned old_start = f->block[b].start, old_end = f->block[b].end;
+    unsigned new_start = out_nv;
+
+    if (b == 0) {
+      unsigned v_tot = out_nv++;
+      nv[v_tot] = (AirValue){.op = AIR_IMM, .type = AIR_I64, .imm = total};
+      unsigned v_pad = out_nv++;
+      nv[v_pad] = (AirValue){.op = AIR_IMM, .type = AIR_I64, .imm = pad};
+      unsigned arg0 = out_nca;
+      nca[out_nca++] = (AirCallArg){.val = v_tot, .is_f64 = 0};
+      nca[out_nca++] = (AirCallArg){.val = v_pad, .is_f64 = 0};
+      unsigned ci = out_nc++;
+      nc[ci] = (AirCall){.arg_start = arg0, .nargs = 2, .is_short = 1};
+      unsigned v_raw = out_nv++;
+      nv[v_raw] = (AirValue){.op = AIR_CALL, .type = AIR_I64, .aux = (int)ci};
+      nrc[out_nrc++] = (AirJvmRawCall){NULL, "$allocateFrame", v_raw};
+      unsigned v_setr = out_nv++;
+      nv[v_setr] = (AirValue){.op = AIR_VSET, .type = AIR_I64, .a = v_raw, .imm = vslot_raw};
+      unsigned v_low = out_nv++;
+      nv[v_low] = (AirValue){.op = AIR_ADD, .type = AIR_I64, .a = v_raw, .b = v_pad};
+      unsigned v_setl = out_nv++;
+      nv[v_setl] = (AirValue){.op = AIR_VSET, .type = AIR_I64, .a = v_low, .imm = vslot_low};
+    }
+
+    for (unsigned oid = old_start; oid < old_end; ++oid) {
+      AirValue orig = f->v[oid];
+      if (orig.op == AIR_FRAME_ADDR) {
+        unsigned v_base = out_nv++;
+        nv[v_base] = (AirValue){.op = AIR_VGET, .type = AIR_I64, .imm = vslot_low, .line = orig.line};
+        unsigned v_off = out_nv++;
+        nv[v_off] = (AirValue){.op = AIR_IMM, .type = AIR_I64, .imm = orig.imm + (uint64_t)lower, .line = orig.line};
+        unsigned v_addr = out_nv++;
+        nv[v_addr] = (AirValue){.op = AIR_ADD, .type = AIR_I64, .a = v_base, .b = v_off, .line = orig.line};
+        map[oid] = v_addr;
+      } else {
+        unsigned nid = out_nv++;
+        nv[nid] = orig;
+        map[oid] = nid;
+      }
+    }
+
+    if (f->block[b].exit == AIR_RET) {
+      unsigned v_getr = out_nv++;
+      nv[v_getr] = (AirValue){.op = AIR_VGET, .type = AIR_I64, .imm = vslot_raw};
+      unsigned arg0 = out_nca;
+      nca[out_nca++] = (AirCallArg){.val = v_getr, .is_f64 = 0};
+      unsigned ci = out_nc++;
+      nc[ci] = (AirCall){.arg_start = arg0, .nargs = 1, .is_short = 1};
+      unsigned v_free = out_nv++;
+      nv[v_free] = (AirValue){.op = AIR_CALL, .type = AIR_I64, .aux = (int)ci};
+      nrc[out_nrc++] = (AirJvmRawCall){NULL, "$freeFrame", v_free};
+    }
+
+    f->block[b].start = new_start;
+    f->block[b].end = out_nv;
+  }
+
+  for (unsigned oid = 0; oid < f->nv; ++oid) {
+    if (f->v[oid].op == AIR_FRAME_ADDR) continue;
+    AirValue *v = &nv[map[oid]];
+    if (v->op == AIR_CALL) {
+      if (!nc[v->aux].is_short && v->a < f->nv) v->a = map[v->a];
+      continue;
+    }
+    int arity = air_arity(v->op);
+    if (arity >= 1 && v->a < f->nv) v->a = map[v->a];
+    if (arity >= 2 && v->b < f->nv) v->b = map[v->b];
+    if (arity == 3 && v->c < f->nv) v->c = map[v->c];
+  }
+  for (unsigned k = 0; k < f->ncalls; ++k)
+    if (nc[k].has_vargc_val && nc[k].vargc_val < f->nv) nc[k].vargc_val = map[nc[k].vargc_val];
+  for (unsigned k = 0; k < f->ncall_args; ++k)
+    if (nca[k].val < f->nv) nca[k].val = map[nca[k].val];
+  for (unsigned b = 0; b < f->nb; ++b) {
+    if (air_exit_has_value(f->block[b].exit) && f->block[b].result < f->nv)
+      f->block[b].result = map[f->block[b].result];
+  }
+  for (size_t k = 0; k < raw->nraw_calls; ++k) nrc[k].value = map[nrc[k].value];
+  for (size_t k = 0; k < c->naddresses; ++k) c->addresses[k].value = map[c->addresses[k].value];
+  for (size_t k = 0; k < c->nblobs; ++k) c->blobs[k].value = map[c->blobs[k].value];
+  for (size_t k = 0; k < c->nmanaged_calls; ++k) c->managed_calls[k] = map[c->managed_calls[k]];
+
+  free(f->v); f->v = nv; f->nv = out_nv; f->vcap = new_nv_cap;
+  free(f->calls); f->calls = nc; f->ncalls = out_nc; f->callcap = new_ncalls_cap;
+  free(f->call_args); f->call_args = nca; f->ncall_args = out_nca; f->call_argcap = new_ncargs_cap;
+  free(raw->raw_calls); raw->raw_calls = nrc; raw->nraw_calls = out_nrc;
+  free(map);
+  f->frame_size = 0;
+  f->neg_span = 0;
+  f->extra_frame = 0;
+  return 1;
+}
+
 static void air_jvm_image_emit_kernel(void) {
   AirJvmImage *img = &air_jvm_image;
   AirJvmModuleCapture *m = &air_jvm_module;
@@ -513,6 +684,17 @@ static void air_jvm_image_emit_kernel(void) {
     AirCompileError diag = {0};
     if (air_jvm_kernel_compile_batch("HcrtKernelProbe", -2, &id, 1, &probe, &diag)) {
       eligible[kept++] = id;
+    } else if (diag.message && !strcmp(diag.message, "unsupported JVM frame address use or escape") &&
+               air_jvm_lower_heap_frame(&img->raw[id])) {
+      free(probe.bytes);
+      probe = (AirMachineCode){0};
+      diag = (AirCompileError){0};
+      if (air_jvm_kernel_compile_batch("HcrtKernelProbe", -2, &id, 1, &probe, &diag)) {
+        eligible[kept++] = id;
+      } else {
+        img->raw[id].drop_why = diag.message ? diag.message : "air_emit_fail";
+        ++dropped;
+      }
     } else {
       img->raw[id].drop_why = diag.message ? diag.message : "air_emit_fail";
       ++dropped;

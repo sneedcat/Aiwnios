@@ -52,6 +52,7 @@ public final class PromptHost {
     private static final class Session {
         final BoundedLinks.Cache boundedCache=new BoundedLinks.Cache();
         double volume=1.0;
+        byte[] clipboard=new byte[]{0};
         final Map<String,Forward> forwards=new LinkedHashMap<>();
         final DataHeap heap;
         final GuestTerminal terminal;
@@ -89,6 +90,9 @@ public final class PromptHost {
         int reads,compiled,errors,sourceBytes,sourceTextBytes,sourceFiles,registryDepth;
         final Map<Long,FileNode> directoryNodes=new LinkedHashMap<>();
         final LinkedHashMap<String,Long> defines=new LinkedHashMap<>();
+        final LinkedHashMap<String,byte[]> compiledClassBytes=new LinkedHashMap<>();
+        final LinkedHashMap<String,String> compiledMethodNames=new LinkedHashMap<>();
+        final LinkedHashMap<String,String> platformClassNames=new LinkedHashMap<>();
         long literalBytes,defineBytes;
         final boolean continuous;
         boolean eof,guestFailure;
@@ -458,14 +462,14 @@ public final class PromptHost {
 
     private static MethodHandle emitScoped(Session s,AirWordClass.Function fn,ArrayList<Definition> imports)
             throws Throwable {
-        if(imports.stream().noneMatch(d->d.prototype().name().equals("SpriteTransform"))) return emit(fn,imports);
+        if(imports.stream().noneMatch(d->d.prototype().name().equals("SpriteTransform"))) return emit(s,fn,imports);
         var effects=imports.stream().map(d->{
             String name=d.prototype().name();
             var platform=s.platformFunctions.get(name);
             return platform!=null && platform.handle()==d.handle() ? name : "";
         }).toList();
         var pairs=localResults(fn,effects);
-        if(pairs.isEmpty() || imports.size()+4>=CirLoopLowering.MODULE_SLOTS) return emit(fn,imports);
+        if(pairs.isEmpty() || imports.size()+4>=CirLoopLowering.MODULE_SLOTS) return emit(s,fn,imports);
         var lookup=MethodHandles.lookup();
         var arm=lookup.findStatic(DataHeap.Results.class,"arm",MethodType.methodType(void.class));
         var release=lookup.findStatic(DataHeap.Results.class,"release",MethodType.methodType(long.class,long.class));
@@ -489,7 +493,7 @@ public final class PromptHost {
         var enter=lookup.findStatic(DataHeap.Results.class,"enter",MethodType.methodType(void.class));
         var exit=lookup.findStatic(DataHeap.Results.class,"exit",
             MethodType.methodType(long.class,Throwable.class,long.class));
-        return MethodHandles.foldArguments(MethodHandles.tryFinally(emit(body,imports),exit),enter);
+        return MethodHandles.foldArguments(MethodHandles.tryFinally(emit(s,body,imports),exit),enter);
     }
 
     private static CompiledBody compileBody(Session s,String name,int args,List<Long> locals,
@@ -954,6 +958,93 @@ public final class PromptHost {
         return (long)unix2CDate.invokeExact(GuestHostIO.unixNow());
     }
     private static void vfsTruncate(long ptr,long size) { GuestHostIO.truncate(ptr,size); }
+    private static void hostNoop0() {}
+    private static void hostNoop1(long a) {}
+    private static void hostNoop5(long a,long b,long c,long d,long e) {}
+    private static long zero0() { return 0L; }
+    private static void termSize(long colsPtr,long rowsPtr) {
+        var heap=DataHeap.currentOwner();
+        if(colsPtr!=0) heap.store(colsPtr,80L,8);
+        if(rowsPtr!=0) heap.store(rowsPtr,60L,8);
+    }
+    private static long getClipboard(Session s) {
+        long p=s.ownedBlocks.allocate(s.clipboard.length,0);
+        if(p!=0) {
+            var heap=DataHeap.currentOwner();
+            for(int i=0;i<s.clipboard.length;i++) heap.store(p+i,s.clipboard[i]&0xffL,1);
+        }
+        return p;
+    }
+    private static void setClipboard(Session s,long ptr) {
+        if(ptr==0) { s.clipboard=new byte[]{0}; return; }
+        s.clipboard=cString(s,ptr);
+    }
+    private static long callToken0(long token) throws Throwable {
+        return air.runtime.NativeCalls.invokeManaged(token,new long[0],":J");
+    }
+    private static long callTokenArgs(long token,long argc,long argv) throws Throwable {
+        if(argc<0 || argc>16) throw new IllegalArgumentException("Invalid CallArgs count: "+argc);
+        var heap=DataHeap.currentOwner();
+        long[] args=new long[(int)argc];
+        for(int i=0;i<args.length;i++) args[i]=heap.load(argv+8L*i,8);
+        return air.runtime.NativeCalls.invokeManaged(token,args,"J".repeat(args.length)+":J");
+    }
+    private static long callTokenVaArgs(long token,long argc1,long argv1,long[] vaArgs) throws Throwable {
+        if(argc1<0 || argc1+vaArgs.length>16)
+            throw new IllegalArgumentException("Invalid CallVaArgs count: "+(argc1+vaArgs.length));
+        int n1=(int)argc1;
+        long[] args=new long[n1+vaArgs.length];
+        if(n1>0) {
+            var heap=DataHeap.currentOwner();
+            for(int i=0;i<n1;i++) args[i]=heap.load(argv1+8L*i,8);
+        }
+        System.arraycopy(vaArgs,0,args,n1,vaArgs.length);
+        return air.runtime.NativeCalls.invokeManaged(token,args,"J".repeat(args.length)+":J");
+    }
+    private static long heapCtrlInit(long hc,long task,long isCode) {
+        return hc!=0 ? hc : DataHeap.currentOwner().registerHeap();
+    }
+    private static void heapCtrlDel(long hc) {
+        if(hc!=0) DataHeap.currentOwner().retireHeap(hc);
+    }
+    private static void exitGuest(long code) {
+        throw new GuestExceptions.Thrown(code);
+    }
+    private static void unassembleFunction(Session s,long namePtr) throws Throwable {
+        if(namePtr==0) { output(s,"; jvm: Uf(NULL)\n"); return; }
+        String name=text(s,namePtr);
+        byte[] liveBytes=s.compiledClassBytes.get(name);
+        if(liveBytes!=null) {
+            String mname=s.compiledMethodNames.getOrDefault(name,name);
+            output(s,JvmDisassembler.disassemble(liveBytes,mname));
+            return;
+        }
+        String owner=s.platformClassNames.get(name);
+        var loader=s.guest.getClassLoader();
+        if(owner!=null) {
+            output(s,JvmDisassembler.disassembleResource(loader,owner,name));
+            return;
+        }
+        for(String candidate:List.of("HcrtAuto_"+name,"HcrtCompiledGraphics","HcrtCompiledKernel",
+                "HcrtCompiledDolDoc","HcrtCompiledTask","HcrtCompiledDefines","HcrtCompiledKeyboard",
+                "HcrtCompiledMouse","HcrtGamePrimitives","HcrtGameMath","HcrtVectorMath",
+                "HcrtDrawing","HcrtRaster3D","HcrtSpriteEdit","HcrtGameSettings","HcrtBounded_DolDoc")) {
+            try(var stream=loader.getResourceAsStream(candidate+".class")) {
+                if(stream==null) continue;
+                String out=JvmDisassembler.disassemble(stream.readAllBytes(),name);
+                if(!out.startsWith("; jvm: method '")) {
+                    output(s,out);
+                    return;
+                }
+            } catch(java.io.IOException ignored) {}
+        }
+        var def=s.platformFunctions.get(name);
+        if(def!=null) {
+            output(s,"; jvm: host binding "+name+" "+def.handle().type().descriptorString()+"\n");
+            return;
+        }
+        output(s,"; jvm: no JVM bytecode found for '"+name+"'\n");
+    }
 
     private static void registerKernelContext(Session s) throws Throwable {
         try {
@@ -1031,6 +1122,41 @@ public final class PromptHost {
             KernelExports.signature("__SleepHP").descriptor())));
         registerExport(s,KernelExports.target("WriteProtectMemCpy",lookup.findStatic(PromptHost.class,"writeProtectMemCpy",
             KernelExports.signature("WriteProtectMemCpy").descriptor())),true);
+        registerExport(s,KernelExports.target("__GetTicks",lookup.findStatic(GuestHostIO.class,"ticksMillis",
+            KernelExports.signature("__GetTicks").descriptor())));
+        registerExport(s,KernelExports.target("__GetTicksHP",lookup.findStatic(GuestHostIO.class,"ticksMicros",
+            KernelExports.signature("__GetTicksHP").descriptor())));
+        registerExport(s,KernelExports.target("TermSize",lookup.findStatic(PromptHost.class,"termSize",
+            KernelExports.signature("TermSize").descriptor())),true);
+        registerExport(s,KernelExports.target("AiwniosGetClipboard",lookup.findStatic(PromptHost.class,"getClipboard",
+            MethodType.methodType(long.class,Session.class)).bindTo(s)));
+        registerExport(s,KernelExports.target("AiwniosSetClipboard",lookup.findStatic(PromptHost.class,"setClipboard",
+            MethodType.methodType(void.class,Session.class,long.class)).bindTo(s)),true);
+        registerExport(s,KernelExports.target("AiwnIsEmbeddedCompiler",lookup.findStatic(PromptHost.class,"zero0",
+            MethodType.methodType(long.class))));
+        for(var name:List.of("BlkDevsInitAll","CheckForKBData","AiwniosTUIEnable"))
+            registerExport(s,KernelExports.target(name,lookup.findStatic(PromptHost.class,"hostNoop0",
+                MethodType.methodType(void.class))));
+        for(var name:List.of("SndFreq","AIWNIOS_SetCaptureMouse","MPAwake","SetKBCallback","SetMSCallback"))
+            registerExport(s,KernelExports.target(name,lookup.findStatic(PromptHost.class,"hostNoop1",
+                MethodType.methodType(void.class,long.class))),true);
+        registerExport(s,KernelExports.target("MsUpdate",lookup.findStatic(PromptHost.class,"hostNoop5",
+            MethodType.methodType(void.class,long.class,long.class,long.class,long.class,long.class))));
+        registerExport(s,KernelExports.target("Call",lookup.findStatic(PromptHost.class,"callToken0",
+            KernelExports.signature("Call").descriptor())),true);
+        registerExport(s,KernelExports.target("CallArgs",lookup.findStatic(PromptHost.class,"callTokenArgs",
+            KernelExports.signature("CallArgs").descriptor())),true);
+        var callVa=KernelExports.signature("CallVaArgs",true);
+        registerVariadic(s,callVa,lookup.findStatic(PromptHost.class,"callTokenVaArgs",
+            callVa.descriptor().appendParameterTypes(long[].class)));
+        registerExport(s,KernelExports.target("HeapCtrlInit",lookup.findStatic(PromptHost.class,"heapCtrlInit",
+            KernelExports.signature("HeapCtrlInit").descriptor())),true);
+        registerExport(s,KernelExports.target("HeapCtrlDel",lookup.findStatic(PromptHost.class,"heapCtrlDel",
+            KernelExports.signature("HeapCtrlDel").descriptor())),true);
+        registerExport(s,KernelExports.target("ExitAiwnios",lookup.findStatic(PromptHost.class,"exitGuest",
+            KernelExports.signature("ExitAiwnios").descriptor())));
+        registerExport(s,KernelExports.target("Uf",lookup.findStatic(PromptHost.class,"unassembleFunction",
+            MethodType.methodType(void.class,Session.class,long.class)).bindTo(s)),true);
         for(var name:List.of("DefineLoad","DefineLstLoad","Define","DefineSub","DefineCnt",
                              "FileRead","FileFind","FilesFind","FileExtDot","FileExtRem","WildMatch","DirTreeDel","DirEntryDel"))
             registerExport(s,KernelExports.target(name,lookup.findStatic(PromptHost.class,name,
@@ -1067,8 +1193,14 @@ public final class PromptHost {
             return;
         }
         var lookup=MethodHandles.publicLookup();
-        for(var target:KernelExports.desktop(s.guest.getClassLoader(),raster))
-            if(!s.platformFunctions.containsKey(target.signature().name())) registerExport(s,target);
+        var graphics=Class.forName("aiwnios.runtime.HcrtGraphics",false,s.guest.getClassLoader());
+        boolean graphicsActive=(boolean)lookup.findStatic(graphics,"isActive",MethodType.methodType(boolean.class)).invokeExact();
+        var headlessWinMgrSkip=Set.of("WinBorder","WinHorz","WinVert","WinToTop","WinMax","WinTileHorz","WinTileVert");
+        for(var target:KernelExports.desktop(s.guest.getClassLoader(),raster)) {
+            String n=target.signature().name();
+            if(!graphicsActive && headlessWinMgrSkip.contains(n)) continue;
+            if(!s.platformFunctions.containsKey(n)) registerExport(s,target);
+        }
         for(var target:KernelExports.raster(s.guest.getClassLoader()))
             if(!s.platformFunctions.containsKey(target.signature().name())) registerExport(s,target);
         for(var target:KernelExports.sprites(s.guest.getClassLoader()))
@@ -1101,7 +1233,13 @@ public final class PromptHost {
             KernelExports.signature("Abs").descriptor())));
         registerExport(s,KernelExports.target("GrCircle",method));
         long voidType=(long)s.typeInfo.invokeExact(0L,17L);
-        var graphics=Class.forName("aiwnios.runtime.HcrtGraphics",false,s.guest.getClassLoader());
+        if(!s.platformFunctions.containsKey("WinQueIPMsgs")) {
+            var compiledGraphics=Class.forName("HcrtCompiledGraphics",false,s.guest.getClassLoader());
+            var queIp=graphicsActive
+                ? lookup.findStatic(compiledGraphics,"WinQueIPMsgs",MethodType.methodType(long.class,long.class))
+                : MethodHandles.dropArguments(MethodHandles.constant(long.class,0L),0,long.class);
+            registerExport(s,KernelExports.target("WinQueIPMsgs",queIp));
+        }
         var checkpoint=MethodHandles.insertArguments(lookup.findStatic(graphics,"applicationCheckpoint",
             MethodType.methodType(void.class,long.class,long.class,long.class,long.class,long.class)),0,
             KernelTypes.integerLiteral("CTRL_ALT_C"),KernelTypes.taskFlagsOffset("task_flags"),
@@ -1888,10 +2026,63 @@ public final class PromptHost {
     static long kernelGlobal(String name) {
         var s=current();
         var g=s.platformGlobals.get(name);
-        if(g!=null) return g.address();
+        if(g!=null) {
+            long addr=g.address();
+            if(name.equals("gr") && s.heap.load(addr+KernelTypes.memberOffset("CGrGlbls","zoomed_dc"),8)==0) {
+                s.heap.store(addr+KernelTypes.memberOffset("CGrGlbls","scrn_zoom"),1L,8);
+                long dc=DataHeap.calloc(KernelTypes.recordBytes("CDC"),s.durableHeap);
+                s.heap.store(dc+KernelTypes.memberOffset("CDC","width"),640L,4);
+                s.heap.store(dc+KernelTypes.memberOffset("CDC","height"),480L,4);
+                s.heap.store(addr+KernelTypes.memberOffset("CGrGlbls","zoomed_dc"),dc,8);
+            } else if((name.equals("sys_winmgr_task") || name.equals("sys_focus_task") || name.equals("adam_task")) &&
+                      s.heap.load(addr,8)==0) {
+                s.heap.store(addr,s.task,8);
+                if(name.equals("sys_winmgr_task")) {
+                    long nextOff=KernelTypes.memberOffset("CTask","next_task");
+                    long lastOff=KernelTypes.memberOffset("CTask","last_task");
+                    if(s.heap.load(s.task+nextOff,8)==0) s.heap.store(s.task+nextOff,s.task,8);
+                    if(s.heap.load(s.task+lastOff,8)==0) s.heap.store(s.task+lastOff,s.task,8);
+                }
+            }
+            return addr;
+        }
         var h=s.hostStorage.get(name);
         if(h!=null) return h;
-        throw new UnsupportedOperationException("Unbound kernel global: "+name);
+        long bytes=switch(name) {
+            case "winmgr" -> KernelTypes.recordBytes("CWinMgrGlbls");
+            case "text" -> KernelTypes.recordBytes("CTextGlbls");
+            case "gr" -> KernelTypes.recordBytes("CGrGlbls");
+            case "ms","old_ms","ms_last" -> KernelTypes.recordBytes("CMsStateGlbls");
+            case "kbd" -> KernelTypes.recordBytes("CKbdStateGlbls");
+            case "cnts" -> KernelTypes.recordBytes("CCntsGlbls");
+            case "music" -> KernelTypes.recordBytes("CMusicGlbls");
+            case "sys_focus_task","sys_winmgr_task","sys_task_being_scrn_updated","adam_task" -> Long.BYTES;
+            default -> 4096L;
+        };
+        long addr=DataHeap.calloc(Math.max(bytes,64L),s.durableHeap);
+        s.hostStorage.put(name,addr);
+        if(name.equals("winmgr")) {
+            long timing=DataHeap.calloc(KernelTypes.recordBytes("CWinMgrTimingGlbls"),s.durableHeap);
+            s.heap.store(addr+KernelTypes.memberOffset("CWinMgrGlbls","t"),timing,8);
+        } else if(name.equals("text")) {
+            s.heap.store(addr+KernelTypes.memberOffset("CTextGlbls","cols"),80L,8);
+            s.heap.store(addr+KernelTypes.memberOffset("CTextGlbls","rows"),60L,8);
+        } else if(name.equals("gr")) {
+            s.heap.store(addr+KernelTypes.memberOffset("CGrGlbls","scrn_zoom"),1L,8);
+            long dc=DataHeap.calloc(KernelTypes.recordBytes("CDC"),s.durableHeap);
+            s.heap.store(dc+KernelTypes.memberOffset("CDC","width"),640L,4);
+            s.heap.store(dc+KernelTypes.memberOffset("CDC","height"),480L,4);
+            s.heap.store(addr+KernelTypes.memberOffset("CGrGlbls","zoomed_dc"),dc,8);
+        } else if(name.equals("sys_focus_task") || name.equals("adam_task") || name.equals("sys_winmgr_task")) {
+            s.heap.store(addr,s.task,8);
+            if(name.equals("sys_winmgr_task")) {
+                long nextOff=KernelTypes.memberOffset("CTask","next_task");
+                long lastOff=KernelTypes.memberOffset("CTask","last_task");
+                if(s.heap.load(s.task+nextOff,8)==0) s.heap.store(s.task+nextOff,s.task,8);
+                if(s.heap.load(s.task+lastOff,8)==0) s.heap.store(s.task+lastOff,s.task,8);
+            }
+        }
+        return addr;
     }
 
     static long kernelFunctionToken(String name) {
@@ -1910,18 +2101,25 @@ public final class PromptHost {
         var def=s.platformFunctions.get(name);
         if(def!=null && !s.variadicTargets.containsKey(name)) {
             var handle=def.handle();
-            Object[] callArgs=args;
             int expected=handle.type().parameterCount();
-            if(args.length<expected) {
-                callArgs=new Object[expected];
-                System.arraycopy(args,0,callArgs,0,args.length);
-                for(int i=args.length;i<expected;i++) {
-                    long bits=def.defaults().getOrDefault(i,0L);
-                    callArgs[i]=handle.type().parameterType(i)==double.class ? Double.longBitsToDouble(bits) : bits;
-                }
+            Object[] callArgs=new Object[expected];
+            int copy=Math.min(args.length,expected);
+            for(int i=0;i<copy;i++) {
+                Class<?> pt=handle.type().parameterType(i);
+                Object v=args[i];
+                if(pt==double.class && v instanceof Long l) v=Double.longBitsToDouble(l);
+                else if(pt==long.class && v instanceof Double d) v=Double.doubleToRawLongBits(d);
+                callArgs[i]=v;
+            }
+            for(int i=copy;i<expected;i++) {
+                long bits=def.defaults().getOrDefault(i,0L);
+                callArgs[i]=handle.type().parameterType(i)==double.class ? Double.longBitsToDouble(bits) : bits;
             }
             Object r=handle.invokeWithArguments(callArgs);
             if(type.returnType()==void.class) return null;
+            if(type.returnType()==long.class && r instanceof Double d) return Double.doubleToRawLongBits(d);
+            if(type.returnType()==double.class && r instanceof Long l) return Double.longBitsToDouble(l);
+            if(r==null) return type.returnType()==double.class ? 0.0 : 0L;
             return r;
         }
         var varTarget=s.variadicTargets.get(name);
@@ -2202,6 +2400,7 @@ public final class PromptHost {
                 var f=lines[i].split("\t",-1);
                 if(f.length!=3) continue;
                 String name=f[0], owner=f[1], desc=f[2];
+                s.platformClassNames.putIfAbsent(name,owner);
                 if(s.platformFunctions.containsKey(name) || s.variadicTargets.containsKey(name) ||
                    s.platformGlobals.containsKey(name)) continue;
                 if(s.functions.size()>=CirLoopLowering.MODULE_SLOTS-4) break;
@@ -2382,7 +2581,8 @@ public final class PromptHost {
 
     /** Only callees used in this body become typed imports. Holding every
      * session method handle here would grow retained class data quadratically. */
-    private static MethodHandle emit(AirWordClass.Function body,List<Definition> targets) throws Throwable {
+    private static MethodHandle emit(Session s,AirWordClass.Function body,List<Definition> targets) throws Throwable {
+        String originalName=body.name();
         var input=new ArrayList<AirWordClass.Function>();
         var imports=new ArrayList<Integer>();
         var handles=new ArrayList<MethodHandle>();
@@ -2400,6 +2600,10 @@ public final class PromptHost {
         // Keep even import-free commands hidden; a new class loader per
         // scalar expression would defeat the small-body fast path.
         var generated=LoopHost.emit("LivePrompt"+NEXT.getAndIncrement(),input,imports,handles,true);
+        if(s!=null && !originalName.startsWith("$")) {
+            s.compiledClassBytes.put(originalName,generated.bytes());
+            s.compiledMethodNames.put(originalName,body.name());
+        }
         var parameters=new Class<?>[body.argc()];
         for(int i=0;i<parameters.length;i++)
             parameters[i]=body.arguments().get(i)==AirWordClass.Type.F64 ? double.class : long.class;

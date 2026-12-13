@@ -498,14 +498,24 @@ public final class HcrtGraphics implements AutoCloseable {
             for(var pointer:List.of(g.drawTask,g.manager))
                 g.reads.add(g.heap.publishReadOnly(pointer.address(),pointer.byteSize(),NativeMemory::load));
             g.reads.add(g.heap.publishReadOnly(g.gr.address(),g.gr.byteSize(),NativeMemory::load));
+            g.reads.add(g.heap.publishReadOnly(g.oldMouse.address(),g.oldMouse.byteSize(),NativeMemory::load));
             long mouse=HcrtMouse.mouse();
             g.reads.add(g.heap.publishReadOnly(mouse,HcrtMouse.stateTail(mouse).byteSize(),NativeMemory::load));
             g.reads.add(g.heap.publishReadOnly(HcrtKeyboard.keyboard(),HcrtKeyboard.keyboardBytes(),NativeMemory::load));
         }
-        return java.util.Map.of("winmgr",g.winmgr.address(),"cnts",g.countAddress,"music",g.music.address(),
-            "gr",g.gr.address(),"ms",HcrtMouse.mouse(),"kbd",HcrtKeyboard.keyboard(),
-            "sys_task_being_scrn_updated",g.drawTask.address(),"sys_winmgr_task",g.manager.address());
+        return java.util.Map.ofEntries(
+            java.util.Map.entry("winmgr",g.winmgr.address()),
+            java.util.Map.entry("cnts",g.countAddress),
+            java.util.Map.entry("music",g.music.address()),
+            java.util.Map.entry("gr",g.gr.address()),
+            java.util.Map.entry("ms",HcrtMouse.mouse()),
+            java.util.Map.entry("old_ms",g.oldMouse.address()),
+            java.util.Map.entry("kbd",HcrtKeyboard.keyboard()),
+            java.util.Map.entry("sys_task_being_scrn_updated",g.drawTask.address()),
+            java.util.Map.entry("sys_winmgr_task",g.manager.address()));
     }
+
+    public static boolean isActive() { return ACTIVE.get()!=null; }
 
     public static long graphics() { return active().gr.address(); }
     public static long winmgr() { return active().winmgr.address(); }
@@ -535,9 +545,11 @@ public final class HcrtGraphics implements AutoCloseable {
     public static long targetFps() { return counts()-Long.BYTES; }
     public static long defineList(long name,long data) throws Exception { return HcrtCompilerStartup.defineList(name,data); }
     public static long isValidPtr(long address) {
-        var g=active();
+        var g=ACTIVE.get();
         if (address==0) return 0;
-        try { return g.heap.payloadSize(address)>=g.taskBytes ? 1 : 0; }
+        var currentHeap=(g!=null && DataHeap.currentOwner()==g.heap) ? g.heap : DataHeap.currentOwner();
+        long minBytes=g!=null ? g.taskBytes : 1L;
+        try { return currentHeap.payloadSize(address)>=minBytes ? 1 : 0; }
         catch(IllegalArgumentException notLive) { return 0; }
     }
     public static void free(long address) { if(address!=0) DataHeap.currentOwner().kernelFree(address); }

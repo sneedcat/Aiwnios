@@ -410,7 +410,7 @@ def build(work,binary,boot,jdk,prompt=False):
         types.export(work,binary,boot)
         types.compile_guest(work,binary,boot,ROOT)
         run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,p/'PromptHost.java',p/'GuestSymbols.java',work/'HcrtSymbols.java',p/'PromptOracle.java',p/'KernelTypes.java',p/'KernelExports.java',p/'DesktopLinks.java',p/'BoundedLinks.java',p/'KernelHost.java',
-            *(runtime/(n+'.java') for n in ('GuestEnvironment','GuestHostIO','GuestDisplay','GuestWindow','GuestTerminal','JvmDisassembler')))
+            *(runtime/(n+'.java') for n in ('GuestEnvironment','GuestHostIO','GuestDisplay','GuestWindow','GuestTerminal','JvmDisassembler','GuestNet')))
 
 
 def compare_exceptions(work,binary,boot,jdk):

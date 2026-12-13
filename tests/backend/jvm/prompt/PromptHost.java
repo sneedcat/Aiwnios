@@ -960,8 +960,13 @@ public final class PromptHost {
     private static void vfsTruncate(long ptr,long size) { GuestHostIO.truncate(ptr,size); }
     private static void hostNoop0() {}
     private static void hostNoop1(long a) {}
+    private static void hostNoop2(long a,long b) {}
+    private static void hostNoop3(long a,long b,long c) {}
     private static void hostNoop5(long a,long b,long c,long d,long e) {}
     private static long zero0() { return 0L; }
+    private static long zero1(long a) { return 0L; }
+    private static long zero2(long a,long b) { return 0L; }
+    private static long zero3(long a,long b,long c) { return 0L; }
     private static void termSize(long colsPtr,long rowsPtr) {
         var heap=DataHeap.currentOwner();
         if(colsPtr!=0) heap.store(colsPtr,80L,8);
@@ -1157,6 +1162,56 @@ public final class PromptHost {
             KernelExports.signature("ExitAiwnios").descriptor())));
         registerExport(s,KernelExports.target("Uf",lookup.findStatic(PromptHost.class,"unassembleFunction",
             MethodType.methodType(void.class,Session.class,long.class)).bindTo(s)),true);
+        // Hardware / CPU-context host primitives (userspace-safe JVM semantics).
+        for(var name:List.of("InU8","InU16","InU32","Caller"))
+            registerExport(s,KernelExports.target(name,lookup.findStatic(PromptHost.class,"zero1",
+                MethodType.methodType(long.class,long.class))));
+        registerExport(s,KernelExports.target("GetRBP",lookup.findStatic(PromptHost.class,"zero0",
+            MethodType.methodType(long.class))));
+        registerExport(s,KernelExports.target("BoundsCheck",lookup.findStatic(PromptHost.class,"zero2",
+            MethodType.methodType(long.class,long.class,long.class))),true);
+        registerExport(s,KernelExports.target("MPSetProfilerInt",lookup.findStatic(PromptHost.class,"zero3",
+            MethodType.methodType(long.class,long.class,long.class,long.class))),true);
+        for(var name:List.of("OutU8","OutU16","OutU32"))
+            registerExport(s,KernelExports.target(name,lookup.findStatic(PromptHost.class,"hostNoop2",
+                MethodType.methodType(void.class,long.class,long.class))));
+        for(var name:List.of("RepInU8","RepInU16","RepInU32","RepOutU8","RepOutU16","RepOutU32","SpawnCore"))
+            registerExport(s,KernelExports.target(name,lookup.findStatic(PromptHost.class,"hostNoop3",
+                MethodType.methodType(void.class,long.class,long.class,long.class))),true);
+        for(var name:List.of("SetFs","SetGs","PolyFillSetFs"))
+            registerExport(s,KernelExports.target(name,lookup.findStatic(PromptHost.class,"hostNoop1",
+                MethodType.methodType(void.class,long.class))),true);
+        for(var name:List.of("InitCPUs","MPIntsInit","CoreAPSethTask"))
+            registerExport(s,KernelExports.target(name,lookup.findStatic(PromptHost.class,"hostNoop0",
+                MethodType.methodType(void.class))));
+        registerExport(s,KernelExports.target("PolyFillFs",lookup.findStatic(PromptHost.class,"currentTask",
+            MethodType.methodType(long.class))));
+        // Net* TCP/UDP/DNS/Poll sockets backed by java.net / java.nio.channels (GuestNet).
+        for(var pair:Map.ofEntries(
+                Map.entry("NetIP4ByHost","ip4ByHost"),
+                Map.entry("NetAddrNew","addrNew"),
+                Map.entry("NetAddrDel","addrDel"),
+                Map.entry("NetSocketNew","socketNew"),
+                Map.entry("NetBindIn","bindIn"),
+                Map.entry("NetListen","listen"),
+                Map.entry("NetAccept","accept"),
+                Map.entry("NetConnect","connect"),
+                Map.entry("NetRead","read"),
+                Map.entry("NetWrite","write"),
+                Map.entry("NetShutdown","shutdown"),
+                Map.entry("NetClose","close"),
+                Map.entry("NetPollForRead","pollForRead"),
+                Map.entry("NetPollForWrite","pollForWrite"),
+                Map.entry("NetPollForHangup","pollForHangup"),
+                Map.entry("NetUDPSocketNew","udpSocketNew"),
+                Map.entry("NetUDPAddrNew","udpAddrNew"),
+                Map.entry("NetUDPAddrDel","udpAddrDel"),
+                Map.entry("NetUDPSendTo","udpSendTo"),
+                Map.entry("NetUDPRecvFrom","udpRecvFrom")).entrySet()) {
+            var fn=KernelExports.signature(pair.getKey());
+            registerExport(s,KernelExports.target(pair.getKey(),
+                lookup.findStatic(GuestNet.class,pair.getValue(),fn.descriptor())),true);
+        }
         for(var name:List.of("DefineLoad","DefineLstLoad","Define","DefineSub","DefineCnt",
                              "FileRead","FileFind","FilesFind","FileExtDot","FileExtRem","WildMatch","DirTreeDel","DirEntryDel"))
             registerExport(s,KernelExports.target(name,lookup.findStatic(PromptHost.class,name,

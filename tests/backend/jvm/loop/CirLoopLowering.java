@@ -566,16 +566,18 @@ final class CirLoopLowering {
                     continue;
                 }
                 if((castFloat || castWord && width(raw)==8) && operand.type()!=(castFloat?F64:I64)
-                   && operand.value()>=0 && operand.var()<0 && operand.symbol()<0
-                   && operand.memory()==0 && operand.spill()<0 && width(operand.raw())==8) {
-                    var constant=values.get(operand.value());
-                    if(constant.op()==(castFloat?IMM:FIMM)) {
-                        int reinterpreted=add(values,castFloat?FIMM:IMM,0,0,constant.imm());
-                        expr.push(new Operand(reinterpreted,castFloat?F64:I64,raw));
-                        continue;
+                   && operand.symbol()<0 && operand.memory()==0 && width(operand.raw())==8) {
+                    if(operand.value()>=0 && operand.var()<0 && operand.spill()<0) {
+                        var constant=values.get(operand.value());
+                        if(constant.op()==(castFloat?IMM:FIMM)) {
+                            int reinterpreted=add(values,castFloat?FIMM:IMM,0,0,constant.imm());
+                            expr.push(new Operand(reinterpreted,castFloat?F64:I64,raw));
+                            continue;
+                        }
                     }
                     var to=castFloat?F64:I64;
-                    int bitsView=reinterpret(values,calls,operands,operand.value(),to);
+                    int srcVal=(operand.var()>=0 || operand.spill()>=0) ? load(values,operand) : operand.value();
+                    int bitsView=reinterpret(values,calls,operands,srcVal,to);
                     expr.push(new Operand(bitsView,to,raw));
                     continue;
                 }

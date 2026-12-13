@@ -201,12 +201,35 @@ sh_test(
     tags = ["local"],
 )
 
+sh_test(
+    name = "holyc_suite_test",
+    size = "large",
+    srcs = ["bazel_jvm.sh"],
+    args = [
+        "test",
+        "$(rootpath test_holyc_suite.py)",
+        "jar-boot",
+        "$(rootpath //:aiwnios_jvm_hcrt)",
+        "$(rootpath :AiwniosGraphics_jar)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+    ],
+    data = _COMMON_TEST_DATA + [
+        "test_holyc_suite.py",
+        ":AiwniosGraphics_jar",
+        "//:HCRT2.BIN",
+        "//:HCRT2.DBG.Z",
+    ],
+    tags = ["local"],
+)
+
 test_suite(
     name = "all_tests",
     tests = [
         ":desktop_links_test",
         ":hcrt_exports_test",
         ":hcrt_image_test",
+        ":holyc_suite_test",
         ":job_queue_test",
         ":symbol_callbacks_test",
         ":symbol_metadata_test",

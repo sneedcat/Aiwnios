@@ -189,6 +189,16 @@ final class KernelTypes {
         return checkedLayout(name).graph;
     }
 
+    /** Use the callback declaration on the actual CJob field, not the
+     * outer JobQue parameter (whose JVM descriptor erases pointee types). */
+    static String jobAbi() {
+        var fn=Image.GRAPH.callbacks().get("CJob.addr");
+        if(fn==null || fn.result().stars()!=0 || fn.result().raw()!=7 || fn.args().size()!=1 ||
+           fn.args().getFirst().stars()!=1 || fn.args().getFirst().raw()!=2)
+            throw new IllegalStateException("Expected CJob.addr to be an I64 (U8 *) callback");
+        return "callback_"+fn.result().raw()+"_p"+fn.args().getFirst().raw();
+    }
+
     static long memberOffset(String record,String name) {
         var type=Image.GRAPH.types().get(record);
         if(type!=null) for(var f:type.fields())

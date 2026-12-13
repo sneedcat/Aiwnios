@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare typed synchronous guest callbacks, not raw code addresses, to native HolyC."""
+"""Compare synchronous callbacks with native HolyC; verify deferred JVM jobs separately."""
 import argparse
 import os
 from pathlib import Path
@@ -126,12 +126,14 @@ def verify(binary, jdk, work):
             if f"HcrtAuto_{name}.class" in image.namelist():
                 raise AssertionError(f"Unproven callback escape: {name}")
     subprocess.run([jdk / "bin/javac","--release","24","-cp",jar,"-d",work,
-                    HERE / "prompt/PromptOracle.java", HERE / "prompt/CallbackOracle.java"],
+                    HERE / "prompt/PromptOracle.java", HERE / "prompt/CallbackOracle.java",
+                    HERE / "GuestJobsOracle.java", HERE / "prompt/JobCallbackOracle.java"],
                    check=True, timeout=60)
     java = [jdk / "bin/java","-Xverify:all","--illegal-native-access=deny",
             "-cp",os.pathsep.join(map(str,(work,jar)))]
     options = dict(cwd=work,env={"PATH":"","LC_ALL":"C"})
-    subprocess.run([*java,"aiwnios.runtime.CallbackOracle"],**options,check=True,timeout=60)
+    for oracle in ("CallbackOracle", "GuestJobsOracle", "JobCallbackOracle"):
+        subprocess.run([*java, "aiwnios.runtime." + oracle], **options, check=True, timeout=60)
     options.update(stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
     persistent_cases(binary,source,env,[*java,"aiwnios.runtime.PromptOracle"],options,
                      "callback-image",CASES,b"session 25 0 33\ndefinitions 10")

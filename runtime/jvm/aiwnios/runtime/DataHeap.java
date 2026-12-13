@@ -143,6 +143,7 @@ public final class DataHeap implements AutoCloseable {
         final Thread frameOwner;
         final Page page;
         boolean live = true;
+        int jobPins;
         Block(Arena arena, MemorySegment payload, Heap heap, long total, Thread frameOwner, Page page) {
             this.arena = arena;
             this.payload = payload;
@@ -229,6 +230,7 @@ public final class DataHeap implements AutoCloseable {
             var entry = it.next();
             Block block = entry.getValue();
             if (block.heap != heap) continue;
+            if(block.jobPins!=0) throw new IllegalStateException("Data heap still has queued payloads");
             // Do not reclaim another still-bound task allocated in this heap.
             if (tasks.containsKey(entry.getKey()))
                 throw new IllegalStateException("Data heap still owns a registered task allocation");
@@ -591,6 +593,33 @@ public final class DataHeap implements AutoCloseable {
 
     static DataHeap currentOwner() { return active().owner; }
 
+    /** Capture the binding itself. A caller reusing a CTask address must not
+     * inherit work assigned to the previous occupant of that address. */
+    synchronized TaskBinding jobTask(long task) {
+        checkOpen();
+        boundTaskHeap(task);
+        return tasks.get(task);
+    }
+
+    synchronized boolean chargedTo(View view,long heap) {
+        return view!=null && view.owner==this && view.token!=null && view.token.heap==heaps.get(heap);
+    }
+
+    /** Only an already granted, live payload may cross a task boundary.
+     * Hold the allocation identity, not just its address or its heap number. */
+    synchronized void pinJob(View view,long argument) {
+        checkOpen();
+        if(!shared || currentOwner()!=this || view.owner!=this || view.token==null ||
+           view.token.frameOwner!=null || view.checked().address()!=argument || view.byteSize()<1)
+            throw new IllegalArgumentException("Expected a live shared guest payload");
+        view.token.jobPins++;
+    }
+
+    synchronized void unpinJob(View view) {
+        if(view.owner!=this || view.token.jobPins==0) throw new IllegalStateException("Unbalanced job pin");
+        view.token.jobPins--;
+    }
+
     /** Establish the registered heap of this initialized, live CTask. */
     public synchronized Scope enterTask(long task) {
         checkOpen();
@@ -826,9 +855,18 @@ public final class DataHeap implements AutoCloseable {
                 return owner==currentOwner() && block!=null && block.live;
             }
         }
+        View jobPayload(long address) {
+            synchronized(owner) {
+                var block=owner.containingBlock(address);
+                if(owner!=currentOwner() || block==null || live.get(block.payload.address())!=block)
+                    throw new IllegalArgumentException("Expected a live application payload");
+                return owner.viewTail(address);
+            }
+        }
+
         boolean release(long address) {
             synchronized(owner) {
-                if(!contains(address)) return false;
+                if(!contains(address) || live.get(address).jobPins!=0) return false;
                 owner.release(address,false);
                 live.remove(address);
                 return true;
@@ -1029,6 +1067,7 @@ public final class DataHeap implements AutoCloseable {
         Block block = lookup(ptr);
         if ((block.frameOwner != null) != frame)
             throw new IllegalArgumentException("Guest allocation and frame lifetimes cannot be exchanged");
+        if(block.jobPins!=0) throw new IllegalStateException("Queued guest payload is still in use");
         retire(block);
         if (block == lastFrame) lastFrame = null;
         else {
@@ -1045,6 +1084,8 @@ public final class DataHeap implements AutoCloseable {
         if (Thread.currentThread() != owner)
             throw new IllegalStateException("Only the data-heap owner may close it");
         if (scopes != 0) throw new IllegalStateException("Close active data-heap scopes first");
+        for(var block:blocks.values())
+            if(block.jobPins!=0) throw new IllegalStateException("Drain queued guest payloads first");
         if (lastFrame != null) release(lastFrame.payload.address(), true);
         java.util.Arrays.fill(recent, null);
         tasks.clear();

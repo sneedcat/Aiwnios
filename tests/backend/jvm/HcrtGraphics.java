@@ -711,24 +711,24 @@ public final class HcrtGraphics implements AutoCloseable {
         return HcrtDynamicSpawn.stopApplication(task,wait!=0)?1:0;
     }
 
-    public static long applicationSpawn(long token,MethodHandle entry,long argument,long name,long cpu,
+    public static long applicationSpawn(long token,GuestJobs.Job job,long argument,long name,long cpu,
                                         long parent,long stack,long flags) throws Throwable {
         var g=active();
         if(g.applications==null) throw new IllegalStateException("No live desktop application scope");
         var type=MethodType.methodType(void.class,AppContext.class,GuestHostIO.Task.class,
-                                       MethodHandle.class,long.class);
+                                       GuestJobs.Job.class,long.class,long.class);
         var target=MethodHandles.lookup().findVirtual(HcrtGraphics.class,"runApplication",type).bindTo(g);
-        target=MethodHandles.insertArguments(target,0,g.applications,GuestHostIO.forkCurrent(),entry);
-        return HcrtDynamicSpawn.spawnApplication(token,target,argument,name,cpu,parent,stack,flags);
+        target=MethodHandles.insertArguments(target,0,g.applications,GuestHostIO.forkCurrent(),job,token);
+        return HcrtDynamicSpawn.spawnApplication(token,target,job,argument,name,cpu,parent,stack,flags);
     }
 
-    private void runApplication(AppContext context,GuestHostIO.Task io,MethodHandle body,long arg) throws Throwable {
+    private void runApplication(AppContext context,GuestHostIO.Task io,GuestJobs.Job job,long token,long arg) throws Throwable {
         long self=TaskContext.load(0,0xf0);
         if(ACTIVE.get()!=null || self==0) throw new IllegalStateException("Application needs a new guest task scope");
         try(var platform=context.environment.enter(io); var core=context.kernel.enterWorker();
             var keys=context.keyboard.enterWorker(self); var pointer=context.mouse.enterWorker()) {
             ACTIVE.set(this);
-            try {body.invokeExact(arg);}
+            try {job.invoke(self,token,arg);}
             finally {speaker.release(self); ACTIVE.remove();}
         }
     }

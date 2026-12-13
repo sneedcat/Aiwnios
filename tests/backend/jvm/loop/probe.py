@@ -396,7 +396,7 @@ def build(work,binary,boot,jdk,prompt=False):
     run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,stub,HERE/'LoopHost.java',HERE/'LiveDataMemory.java',
         (ROOT/'runtime/jvm/aiwnios/runtime/GuestExceptions.java'),
         HERE/'CirLoopLowering.java',HERE.parent/'expression/CirWordLowering.java',
-        HERE/'LiveCompilerTaskOracle.java',HERE/'LiveArrayOracle.java',HERE/'LiveRecordOracle.java',HERE/'LiveImportsOracle.java',HERE/'LiveFloatOracle.java',HERE/'LiveFloatMemoryOracle.java',HERE/'LiveNarrowOracle.java',HERE/'LiveExceptionOracle.java',runtime/'GuestScheduler.java',runtime/'TaskDispatch.java',
+        HERE/'LiveCompilerTaskOracle.java',HERE/'LiveArrayOracle.java',HERE/'LiveRecordOracle.java',HERE/'LiveImportsOracle.java',HERE/'LiveFloatOracle.java',HERE/'LiveFloatMemoryOracle.java',HERE/'LiveNarrowOracle.java',HERE/'LiveExceptionOracle.java',runtime/'GuestScheduler.java',runtime/'GuestJobs.java',runtime/'TaskDispatch.java',
         runtime/'ProgramLinker.java',
         AIR_ROOT/'runtime/java/air/runtime/TaskContext.java',
         AIR_ROOT/'runtime/java22/air/runtime/NativeCalls.java',

@@ -27,6 +27,23 @@ the linked slots. The ordered HCRT boot probe also resolves its real
 `SetFs` relocation through the namespace, before invoking the original
 bootstrap thunk. No additional HCRT records are claimed by this change.
 
+### Deferred guest calls
+
+The desktop `Spawn` path gives the scheduler a one-shot `GuestJobs` ticket.
+It records the defining publication and the receiving task binding, not a
+native PC. Reusing the same task address or argument cannot revive a ticket.
+Guest payloads that cross tasks must name live, separately owned allocations.
+A queued record and its payload stay pinned until completion, cancellation or
+fault. Frame storage and ephemeral compiler allocations cannot be transferred.
+Publication retirement cancels pending dispatch; an acquired call may finish.
+
+`tests/backend/jvm/test_symbol_callbacks.py` also exercises a live HolyC
+`I64(U8 *)` callback through a `JOBT_CALL` record. It queues the record,
+closes the checked call scope, retires the compiler heap, then runs the body
+in a peer task and reads the result from the done list. This checks the
+handoff boundary, not the full guest `JobQue` or `JobRunOne` implementation.
+The single-CPU scheduler does not supply per-CPU Seth tasks or `MPAwake`.
+
 Quick production-linker oracle (JDK 24+ and the initialized AIR submodule):
 
 ```sh

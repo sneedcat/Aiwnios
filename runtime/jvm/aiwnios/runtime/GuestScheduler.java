@@ -25,6 +25,7 @@ public final class GuestScheduler {
         final GuestScheduler scheduler;
         final Entry entry;
         boolean suspended,cancelled;
+        GuestJobs.Job job;
         Sleeper sleeper;
         Worker(GuestScheduler scheduler,Entry entry) {
             this.scheduler=scheduler;
@@ -107,13 +108,22 @@ public final class GuestScheduler {
     }
 
     /** Enqueue an initialized task on the current guest CPU, without yielding. */
-    public static void spawn(Entry entry) {
+    public static void spawn(Entry entry) { spawn(entry,null); }
+
+    static boolean scheduled() {return ACTIVE.get()!=null;}
+
+    static boolean owns(GuestJobs.Job job) {
+        Worker worker=ACTIVE.get();
+        return worker!=null && worker.job==job;
+    }
+
+    static void spawn(Entry entry,GuestJobs.Job job) {
         var worker = active();
         var scheduler = worker.scheduler;
         scheduler.lock.lock();
         try {
             scheduler.checkRunning(worker);
-            scheduler.launch(Objects.requireNonNull(entry));
+            scheduler.launch(Objects.requireNonNull(entry),job);
         } finally { scheduler.lock.unlock(); }
     }
 
@@ -175,11 +185,15 @@ public final class GuestScheduler {
     }
 
     // Only called under lock. A new task has no permit until selected by advance.
-    private void launch(Entry entry) {
+    private void launch(Entry entry,GuestJobs.Job job) {
         var worker = new Worker(this, entry);
         if(live.putIfAbsent(entry.task,worker)!=null)
             throw new IllegalArgumentException("Duplicate scheduled task");
         try {
+            if(job!=null) {
+                job.assign(owner,entry.task(),entry.argument());
+                worker.job=job;
+            }
             Thread thread = Thread.ofVirtual().name("HolyC-" + threads.size()).unstarted(() -> worker(worker));
             ready.addLast(worker);
             threads.add(thread);
@@ -190,6 +204,7 @@ public final class GuestScheduler {
                 throw t;
             }
         } catch (Throwable t) {
+            if(worker.job!=null) worker.job.close();
             ready.removeLastOccurrence(worker);
             live.remove(entry.task);
             throw t;
@@ -199,7 +214,7 @@ public final class GuestScheduler {
     private void start(List<Entry> roots) {
         lock.lock();
         try {
-            for (var entry : roots) launch(entry);
+            for (var entry : roots) launch(entry,null);
         } catch (Throwable t) {
             failure = t;
         } finally {
@@ -321,6 +336,9 @@ public final class GuestScheduler {
         } catch (Throwable t) {
             error = t;
         } finally {
+            // A task cancelled before its first turn never entered the body.
+            // Reclaim its work here, before waking a joiner or retiring heaps.
+            if(worker.job!=null) worker.job.close();
             lock.lock();
             try {
                 if (failure == null && error != null) failure = error;

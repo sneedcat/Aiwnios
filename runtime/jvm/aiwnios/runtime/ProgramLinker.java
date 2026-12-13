@@ -263,6 +263,23 @@ public final class ProgramLinker implements AutoCloseable {
         return dispatch(call,rawArgs);
     }
 
+    /** Capture a managed one-word entry for a later task. Do not acquire
+     * it until dispatch: unload invalidates pending work, whereas a call
+     * already running can finish through the existing active-count path. */
+    synchronized java.util.function.LongUnaryOperator deferWord(long token) {
+        requireOpen();
+        Entry expected=tokens.get(token);
+        if(expected==null || !((Code)expected.export).type().signature().equals("J:J"))
+            throw new InvalidCall();
+        return argument -> {
+            synchronized(this) {
+                if(closed || tokens.get(token)!=expected) throw new InvalidCall();
+                acquire(expected);
+            }
+            return dispatch(expected,new long[]{argument});
+        };
+    }
+
     private static Entry acquire(Entry entry) {
         if(entry.retired) throw new IllegalStateException("Function is retired");
         entry.active++;

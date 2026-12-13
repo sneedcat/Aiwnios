@@ -27,7 +27,6 @@ public final class PromptHost {
     private static final AtomicLong NEXT=new AtomicLong();
     private static final ThreadLocal<Session> ACTIVE=new ThreadLocal<>();
     private static final ValueLayout.OfLong LONG=ValueLayout.JAVA_LONG_UNALIGNED;
-    private static final ProgramLinker.CallType TASK_ENTRY=new ProgramLinker.CallType("J:J");
 
     public record Result(long returned,long answer,long type,boolean newAnswer,double seconds) {}
 
@@ -71,7 +70,8 @@ public final class PromptHost {
         final DataHeap.GuestBlocks ownedBlocks=new DataHeap.GuestBlocks();
         final long task=currentTask();
         boolean reportedExports;
-        MethodHandle appSpawn,appKill,appRun;
+        final GuestJobs jobs;
+        MethodHandle appSpawn,appKill;
         long voidType;
         final LinkedHashMap<String,Global> globals=new LinkedHashMap<>();
         final LinkedHashMap<String,Global> platformGlobals=new LinkedHashMap<>();
@@ -98,6 +98,7 @@ public final class PromptHost {
                 ProgramLinker.Publication platform,long bitmap,long durableHeap,boolean continuous,
                 GuestTerminal terminal,GuestEnvironment.Registry registry) throws ReflectiveOperationException {
             this.heap=heap; this.guest=guest; this.lexer=lexer; this.program=program; this.platform=platform; this.bitmap=bitmap;
+            jobs=new GuestJobs(program);
             this.continuous=continuous;
             this.terminal=terminal;
             this.registry=registry;
@@ -1050,12 +1051,10 @@ public final class PromptHost {
                 throw new IllegalStateException("Duplicate host global: "+item.getKey());
         var longs=MethodType.methodType(long.class,long.class,long.class,long.class,long.class,long.class,
                                        long.class,long.class);
-        s.appSpawn=lookup.findStatic(graphics,"applicationSpawn",longs.insertParameterTypes(1,MethodHandle.class));
+        s.appSpawn=lookup.findStatic(graphics,"applicationSpawn",longs.insertParameterTypes(1,GuestJobs.Job.class));
         s.appKill=lookup.findStatic(graphics,"settingsKill",
             MethodType.methodType(long.class,long.class,long.class,long.class));
         var local=MethodHandles.lookup();
-        s.appRun=local.findStatic(PromptHost.class,"runApplication",
-            MethodType.methodType(void.class,ProgramLinker.class,long.class,long.class));
         var spawn=local.findStatic(PromptHost.class,"spawn",longs.insertParameterTypes(0,Session.class)).bindTo(s);
         var task=new Parameter(pointer,"CTask",1);
 
@@ -1079,22 +1078,71 @@ public final class PromptHost {
                          List.of(word,word,word),Map.of(0,0L,1,1L,2,0L));
     }
 
-    private static void runApplication(ProgramLinker linker,long token,long argument) {
-        linker.invoke(token,TASK_ENTRY,argument);
+    /** Transfer one checked JOBT_CALL to a scheduler-owned, single-use
+     * capability. This is the runtime boundary, not a replacement for the
+     * guest's JobQue/JobRunOne queueing or wake-up policy. */
+    static GuestJobs.Job queueJob(DataHeap.View record) {
+        var s=current();
+        if(s.task!=currentTask() || s.heap!=DataHeap.currentOwner() ||
+           record.byteSize()<KernelTypes.recordBytes("CJob"))
+            throw new SourceFailure("Invalid guest job owner or record");
+        var cell=new GuestJobs.Cell(record,KernelTypes.memberOffset("CJob","job_code"),
+                                   KernelTypes.integerLiteral("JOBT_CALL"),KernelTypes.memberOffset("CJob","addr"),
+                                   KernelTypes.memberOffset("CJob","fun_arg"));
+        long token=cell.token(),arg=cell.argument();
+        var key=KernelTypes.jobAbi();
+        var payload=LiveDataMemory.Checked.queuedPayload(token,key,arg);
+        if(s.heap.chargedTo(record,s.compilerHeap) || s.heap.chargedTo(payload,s.compilerHeap))
+            throw new SourceFailure("Compiler storage cannot escape into a queued task");
+        // Recheck the live definition; a scoped adapter is task-local and
+        // cannot itself be captured for dispatch by another task.
+        imageCallback(token,key);
+        return s.jobs.reserve(token,arg,payload,cell);
+    }
+
+    private static DataHeap.View taskPayload(Session s,Parameter parameter,long argument) {
+        if(parameter.depth()==0 || argument==0) return null;
+        if(parameter.depth()!=1) throw new SourceFailure("Nested task payload needs explicit ownership");
+        // Fs is an explicitly bound task. Otherwise only an allocation that
+        // belongs to this application may be pinned, never a compiler local.
+        if(argument==s.task && "CTask".equals(parameter.name())) {
+            s.heap.jobTask(argument);
+            return s.heap.viewBase(argument);
+        }
+        try {
+            var view=s.ownedBlocks.jobPayload(argument);
+            long width=parameter.name()==null ? switch((int)parameter.raw()) {
+                case 1,2 -> 1;
+                case 3,4 -> 2;
+                case 5,6 -> 4;
+                case 7,8,10 -> 8;
+                default -> throw new SourceFailure("Unsupported guest task payload");
+            } : s.records.containsKey(parameter.name()) ? s.records.get(parameter.name()).size()
+                    : KernelTypes.recordBytes(parameter.name());
+            if(view.byteSize()<width) throw new SourceFailure("Truncated task payload");
+            return view;
+        } catch(IllegalArgumentException bad) {throw new SourceFailure(bad.getMessage());}
     }
 
     private static long spawn(Session s,long target,long argument,long name,long cpu,long parent,long stack,long flags)
             throws Throwable {
-        if(current()!=s) throw new IllegalStateException("Spawn requires the defining HolyC session");
+        if(current()!=s || currentTask()!=s.task) throw new SourceFailure("Foreign application task");
         var callback=s.definitions.values().stream().filter(fn->fn.token()==target).findFirst().orElse(null);
-        if(callback==null || callback.returnType().raw()!=s.voidType ||
+        if(callback==null || callback.returnType().raw()!=s.voidType || callback.returnType().depth()!=0 ||
+           s.forwards.containsKey(callback.prototype().name()) || s.variadicTargets.containsKey(callback.prototype().name()) ||
            !callback.handle().type().equals(MethodType.methodType(long.class,long.class)))
             throw new SourceFailure("Spawn requires a live HolyC U0 single-word task entry");
         if(s.applicationTasks.size()>=256) throw new SourceFailure("Too many application tasks in this JVM session");
-        var run=MethodHandles.insertArguments(s.appRun,0,s.program,target);
-        long task=(long)s.appSpawn.invokeExact(target,run,argument,name,cpu,parent,stack,flags);
-        if(task!=0) s.applicationTasks.add(task);
-        return task;
+        var payload=taskPayload(s,callback.parameters().getFirst(),argument);
+        var job=s.jobs.reserve(target,argument,payload,null);
+        long task=0;
+        try {
+            task=(long)s.appSpawn.invokeExact(target,job,argument,name,cpu,parent,stack,flags);
+            if(task!=0) s.applicationTasks.add(task);
+            return task;
+        } finally {
+            if(task==0) job.close();
+        }
     }
 
     private static void retireApplications(Session s) throws Throwable {
@@ -2244,6 +2292,7 @@ public final class PromptHost {
                     session.release();
                     if(session.compilerScope!=null) retireCompiler(session);
                     retireApplications(session);
+                    session.jobs.close();
                     for(var publication:session.code.reversed()) publication.close();
                     ACTIVE.remove();
                     LoopHost.clearCompiler();

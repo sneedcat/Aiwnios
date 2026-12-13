@@ -211,6 +211,24 @@ public final class LiveDataMemory {
             return cb.target().applyAsLong(args);
         }
 
+        /** A queue may retain the defining session's typed token and an
+         * explicit data grant, never this synchronous callback adapter.
+         * A frame, graph edge, opaque code slot or static projection does
+         * not transfer ownership to another task. */
+        static DataHeap.View queuedPayload(long token,String abi,long address) {
+            var s=scope();
+            var cb=s.callbacks.get(token);
+            if(cb==null || !cb.abi().equals(abi))
+                throw new IllegalArgumentException("Unbound or incompatible queued callback");
+            if(address==0) return null;
+            for(var span:s.allowed) {
+                if(span==null || span.shape!=null || !span.covers(address,1)) continue;
+                if(s.graph!=null) s.graph.data(address,span.size-(address-span.address));
+                return span.bytes.asSlice(address-span.address,span.size-(address-span.address));
+            }
+            throw new IllegalArgumentException("A queued job needs an explicit guest payload");
+        }
+
         static final class Scope implements AutoCloseable {
             Map<Long,Callback> callbacks=Map.of();
             void bindCallback(long token,String abi,java.util.function.ToLongFunction<long[]> target) {

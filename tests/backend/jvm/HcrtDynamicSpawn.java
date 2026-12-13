@@ -112,16 +112,16 @@ public final class HcrtDynamicSpawn {
                            long parent,long stackSize,long flags) throws Throwable {
         MethodHandle entry=entries.get(target);
         if(entry==null) throw new IllegalArgumentException("Unregistered JVM Spawn target");
-        return spawnTask(target,entry,argument,name,requestedCpu,parent,stackSize,flags,false);
+        return spawnTask(target,entry,argument,name,requestedCpu,parent,stackSize,flags,null);
     }
 
     /** A private desktop session passed a linker-checked callback and hosted entry. */
-    static long spawnApplication(long target,MethodHandle entry,long argument,long name,long requestedCpu,
+    static long spawnApplication(long target,MethodHandle entry,GuestJobs.Job job,long argument,long name,long requestedCpu,
                                  long parent,long stackSize,long flags) throws Throwable {
         var host=ACTIVE.get();
         if(host==null || host.shellTarget==0 || target==0 || !BODY.equals(entry.type()))
             throw new IllegalArgumentException("Application Spawn needs a live JVM desktop and typed entry");
-        return host.spawnTask(target,entry,argument,name,requestedCpu,parent,stackSize,flags,true);
+        return host.spawnTask(target,entry,argument,name,requestedCpu,parent,stackSize,flags,job);
     }
 
     /** Stop and reap only this application's linked child, after JVM unwinding. */
@@ -148,7 +148,7 @@ public final class HcrtDynamicSpawn {
     }
 
     private long spawnTask(long target,MethodHandle entry,long argument,long name,long requestedCpu,
-                           long parent,long stackSize,long flags,boolean application) throws Throwable {
+                           long parent,long stackSize,long flags,GuestJobs.Job job) throws Throwable {
         if (requestedCpu < -1 || requestedCpu >= GuestScheduler.cpuCount() || flags != addToQueue || stackSize < 0 ||
             stackSize > 1L << 18)
             throw new IllegalArgumentException("JVM Spawn needs a current-CPU, runnable task and a bounded stack");
@@ -160,7 +160,7 @@ public final class HcrtDynamicSpawn {
             throw new IllegalArgumentException("JVM Spawn parent must be current task or Adam");
         long task = DataHeap.calloc(taskBytes, adam);
         if (task == 0) return 0;
-        var child = new Child(task,parent,caller,application);
+        var child = new Child(task,parent,caller,job!=null);
         boolean tracked = false;
         try {
             guest.getMethod("SchedulePrepare", long.class, long.class, long.class, long.class)
@@ -181,7 +181,7 @@ public final class HcrtDynamicSpawn {
             } finally { if (lock != 0) HcrtTaskRuntime.breakUnlock(caller); }
             children.add(child);
             tracked = true;
-            GuestScheduler.spawn(new GuestScheduler.Entry(task, wrap(entry), argument));
+            GuestScheduler.spawn(new GuestScheduler.Entry(task, wrap(entry), argument),job);
             return task;
         } catch (Throwable t) {
             if (tracked) children.removeLast();

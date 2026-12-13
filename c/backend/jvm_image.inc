@@ -206,8 +206,8 @@ static int air_jvm_image_type(FILE *out, const HcCHashClass *type, const HcCMemb
   return 1;
 }
 
-static int air_jvm_image_abi(FILE *out, const HcCHashFun *fun) {
-  if (out) fprintf(out, "abi\t%s\t%u\t%u\t%u\t1", air_jvm_image_name(fun),
+static int air_jvm_image_prototype(FILE *out, const char *tag, const HcCHashFun *fun) {
+  if (out) fprintf(out, "%s\t%s\t%u\t%u\t%u\t1", tag, air_jvm_image_name(fun),
                    fun->base.base.base.type, (unsigned)fun->base.flags, fun->arg_cnt);
   if (!air_jvm_image_type(out, fun->return_class, NULL)) return 0;
   const HcCMemberLst *arg = fun->base.member_lst_and_root;
@@ -217,6 +217,12 @@ static int air_jvm_image_abi(FILE *out, const HcCHashFun *fun) {
   if (out) fputc('\n', out);
   return 1;
 }
+
+static int air_jvm_image_abi(FILE *out, const HcCHashFun *fun) {
+  return air_jvm_image_prototype(out,"abi",fun);
+}
+
+#include "jvm_memory_imports.inc"
 
 static void air_jvm_image_calls(const AirJvmImageNode *node) {
   AirJvmImage *img = &air_jvm_image;
@@ -1114,7 +1120,9 @@ static int air_jvm_image_emit(unsigned root) {
         const HcCHash *h = m->import_symbols[idx];
         const HcCHashFun *fun = air_jvm_import_decl(h);
         if (!fun || air_jvm_lookup_local(m->table, m->import_names[idx], HC_HTT_FUN) != h ||
-            !air_jvm_import_signature(fun, m->imports[idx].descriptor, 0))
+            !(m->imports[idx].class_name == air_jvm_memory_owner
+              ? air_jvm_image_memory_import(fun,m->imports+idx)
+              : air_jvm_import_signature(fun, m->imports[idx].descriptor, 0)))
           why = "incompatible host import";
         else {
           size_t p = 0;
@@ -1135,7 +1143,11 @@ static int air_jvm_image_emit(unsigned root) {
   if (ng || argv) checked = 1;
   if (!why && pointer_dependency && !checked) why = "pointer dependency without storage";
   for (size_t i = 0; !why && checked && i < ni; ++i)
-    if (strcmp(linked[i].class_name, "java/lang/Math")) why = "checked body requires pure imports";
+    if (strcmp(linked[i].class_name, "java/lang/Math") &&
+        !(checked == 1 && linked[i].class_name == air_jvm_memory_owner))
+      why = "checked body requires pure imports";
+  for (size_t i = 0; !why && !checked && i < ni; ++i)
+    if (linked[i].class_name == air_jvm_memory_owner) why = "memory import without checked operands";
   for (size_t i = 0; !why && i < ng; ++i) {
     if (globals[i] >= JVM_LITERAL_BASE)
       snprintf(names[i],sizeof names[i],"global_$%u",globals[i]-JVM_LITERAL_BASE);
@@ -1263,7 +1275,7 @@ static int64_t air_jvm_image_scope(void *table, int64_t op) {
         air_jvm_read_imports(m,air_jvm_config()->module_imports,0)) img->failed = 1;
     if (!img->failed) {
       img->nexcluded = air_jvm_split(img->excludes,img->excluded,1,&ok);
-      if (!ok) img->failed = 1;
+      if (!ok || !air_jvm_image_memory_open(img,m)) img->failed = 1;
       fprintf(img->symbols,"AIWNIOS-AIR-SYMBOLS-1\n");
       fprintf(img->report,"AIWNIOS-AIR-IMAGE-1\n");
     }
@@ -1273,6 +1285,7 @@ static int64_t air_jvm_image_scope(void *table, int64_t op) {
   size_t emitted = 0, seen = 0;
   if (op==1 && !img->failed && m->nblobs && !(img->literals=calloc(m->nblobs,1)))
     img->failed = 1;
+  if (op==1 && !img->failed && !air_jvm_image_memory_seal(img,m)) img->failed = 1;
   if (op==1 && !img->failed) air_jvm_image_seal_data();
   for (size_t i = 0; op==1 && !img->failed && i < img->count; ++i)
     if (img->nodes[i].seen) { ++seen; emitted += air_jvm_image_emit((unsigned)i); }

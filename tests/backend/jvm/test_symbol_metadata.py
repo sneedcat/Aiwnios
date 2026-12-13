@@ -108,6 +108,22 @@ class SymbolMetadata(unittest.TestCase):
         self.assertEqual(uses["Use"],{"arr","$15"})
         self.assertNotIn("$15",self.symbols)
 
+    def test_memory_import(self):
+        # Both I64 and U8 * occupy one J, only the latter is an operand.
+        leaf="StrLen\t64\t32769\t1\t1\tI64i:0:7\tU8i:1:2:32:0:-"
+        self.table.write_text(self.original+leaf+"\n")
+        self.symbols=inventory(self.table)
+        line="memory\t"+leaf
+        for label,lines in {
+            "missing service":[line.replace("StrLen","Other")],
+            "erased pointer":[line.replace("U8i:1:2","I64i:0:7")],
+            "different result":[line.replace("I64i:0:7","U64i:0:8")],
+            "duplicate":[line,line],
+        }.items():
+            with self.subTest(case=label), self.assertRaises(ValueError):
+                self.link([*lines,*self.rows])
+        self.link([line,*self.rows])
+
     def test_callback_abi(self):
         rows=self.rows.copy()
         rows[1]=rows[1].replace(":0:7:0:",":1:7:8:")

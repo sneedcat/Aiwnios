@@ -107,6 +107,41 @@ MEMORY_CASES = [
     ("x[11]+40;", 51),
 ]
 
+# Cross both root imports and emitted source bodies that call them.
+CHECKED_MEMORY_CASES = [
+    ('StrLen("Hello");', 5),
+    ('StrCmp("A","z");', -57),
+    ('StrICmp("AbCd","abcD");', 0),
+    ('StrNCmp("AbCd","AbXX",2);', 0),
+    ('StrNICmp("AbCd","aBcX",3);', 0),
+    ('StrNCmp("A","B",0);', 0),
+    ('U8 *txt=StrNew("one/two");', None),
+    ('U8 *dst=CAlloc(16);', None),
+    ('StrMatch("two",txt)==txt+4;', 1),
+    ('StrIMatch("TwO",txt)==txt+4;', 1),
+    ('StrIMatch("TwOx",txt)==NULL;', 1),
+    ('StrIMatch("",txt)==txt;', 1),
+    ('StrLastRem(txt,"/",dst)==dst;', 1),
+    ('StrCmp("one",txt);', 0),
+    ('StrCmp("two",dst);', 0),
+    ('StrCpy(dst,txt)==dst;', 1),
+    ('StrCpy(dst+1,dst)==dst+1;', 1),
+    ('StrCmp(dst,"oone");', 0),
+    ('IsDotC("Test.HC.C");', 1),
+    ('IsDotZ("Test.HC.Z");', 1),
+    ('IsDotZ("Test.Z");', 0),
+    ('FileAttr("Test.HC.Z");', 1024),
+    ('HelpIndexCnt("AC;BB;BE;A;","B");', 2),
+    ('dst[0]=255;', 255),
+    ('dst[1]=0;', 0),
+    ('StrCmp(dst,"A");', 190),
+    ('StrCmp("A",dst);', -190),
+    ('StrNICmp(dst,"A",1);', 158),
+    ('StrICmp("A",dst);', -158),
+    ('StrNCmp("ABCD","ABC",-1);', 68),
+    ('51;', 51),
+]
+
 QUEUE_CASES = [
     ("CQue q,a,b,c;", None),
     ("I64 Start(){QueInit(&q);return q.next==&q && q.last==&q;}", None),
@@ -707,6 +742,8 @@ def main():
             persistent_cases(args.native.resolve(), native, env, java, options,
                              "forward-exports", FORWARD_CASES, b"session 5 1 51\ndefinitions 5")
             verify_private_fields(java,options)
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "checked-memory-imports", CHECKED_MEMORY_CASES, b"session 29 0 51\ndefinitions 2")
             persistent_cases(args.native.resolve(), native, env, java, options,
                              "graph-exports", GRAPH_CASES, b"session 5 2 51\ndefinitions 3")
             persistent_cases(args.native.resolve(), native, env, java, options,

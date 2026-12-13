@@ -144,26 +144,32 @@ final class KernelExports {
                         !FUNCTIONS.containsKey(fields[0]) || !seen.add(fields[0]))
                         throw new IllegalStateException("Malformed automatic HCRT manifest");
                     String name = fields[0];
+                    var memory=HcrtSymbols.MEMORY.get(name);
                     if (!fields[2].equals("emitted")) {
                         if (!fields[1].equals("-") ||
                             !List.of("not-emitted", "blocked-dependency", "compiler-rejected",
                                      "host-provided", "host-required", "virtual-or-out-of-scope").contains(fields[2]))
                             throw new IllegalStateException("Invalid automatic HCRT state: " + name);
-                        continue;
-                    }
+                        if(memory==null) continue;
+                        if(!fields[2].equals("host-provided"))
+                            throw new IllegalStateException("Missing native memory import: "+name);
+                    } else if(memory!=null) throw new IllegalStateException("Rebound memory import: "+name);
                     String owner = fields[1];
                     boolean variadic=FUNCTIONS.get(name).variadic();
                     var fn = signature(name,variadic);
-                    if (!owner.equals("HcrtAuto_" + name) || (!autoScalar(fn.result()) &&
+                    if ((memory==null && !owner.equals("HcrtAuto_" + name)) || (!autoScalar(fn.result()) &&
                             fn.result().depth()!=1 && fn.result().carrier()!=void.class) || (fn.flags()&0x3f00)!=0 ||
                             variadic && (fn.args().size()>14 || fn.result().depth()!=0))
                         throw new IllegalStateException("Invalid automatic HCRT binding: " + name);
                     var globals=symbols==null ? Map.<String,LiveDataMemory.Checked.Global>of() : symbols.imports(name);
                     if(globals==null || symbols==null && fields[3].startsWith("data:")) continue;
-                    var plan=checkedPlan(fn,fields[3],globals);
+                    var plan=checkedPlan(fn,memory==null?fields[3]:memory,globals);
                     if (existing.contains(name))
                         continue;
-                    var klass = Class.forName(owner, false, loader);
+                    // A host primitive is admitted only by the sealed Cmp
+                    // prototype. No method/owner comes from the environment TSV.
+                    var klass = memory==null ? Class.forName(owner, false, loader)
+                                             : LiveDataMemory.Checked.Memory.class;
                     var bodyType=variadic ? fn.descriptor().appendParameterTypes(long.class,long.class) : fn.descriptor();
                     var callType=variadic ? fn.descriptor().appendParameterTypes(long[].class) : fn.descriptor();
                     var handle = MethodHandles.publicLookup().findStatic(klass, name, bodyType);

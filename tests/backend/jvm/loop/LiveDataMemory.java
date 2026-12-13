@@ -2,8 +2,8 @@ package aiwnios.runtime;
 
 import java.lang.foreign.ValueLayout;
 import java.util.HashMap;
-import java.util.Map;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.TreeMap;
 
 /** Checked bindings for memory operations issued by live-compiled code.
@@ -71,7 +71,10 @@ public final class LiveDataMemory {
          * target. Keep the first view for the call, never renew on reuse. */
         private static final class Graph {
             final TreeMap<Long,Span> links=new TreeMap<>(Long::compareUnsigned);
-            final HashSet<Long> changed=new HashSet<>();
+            // Closed intervals of modified words. A bulk write must also
+            // invalidate its *middle* pointer slots, but a framebuffer-sized
+            // fill must not consume one graph entry per eight bytes.
+            final TreeMap<Long,Long> changed=new TreeMap<>();
             // Code remains opaque even through an overlapping typed argument,
             // a partial load/store or a borrowed result crossing the slot.
             final java.util.TreeSet<Long> code=new java.util.TreeSet<>(Long::compareUnsigned);
@@ -98,11 +101,20 @@ public final class LiveDataMemory {
             }
             int budget=1<<20;
             void write(long p,int width) {
-                // A conservative word-granular barrier also catches partial
-                // writes and packed pointer slots crossing a word boundary.
-                changed.add(p>>>3);
-                changed.add((p+width-1)>>>3);
-                if(changed.size()>65536) throw new IllegalStateException("Guest graph write limit");
+                long first=p>>>3,last=(p+width-1)>>>3;
+                var prev=changed.floorEntry(first);
+                if(prev!=null && prev.getValue()+1>=first) {
+                    if(prev.getValue()>=last) return;
+                    first=prev.getKey();
+                    changed.remove(first);
+                }
+                for(var next=changed.ceilingEntry(first);next!=null && next.getKey()<=last+1;
+                    next=changed.ceilingEntry(first)) {
+                    last=Math.max(last,next.getValue());
+                    changed.remove(next.getKey());
+                }
+                if(changed.size()>=65536) throw new IllegalStateException("Guest graph write limit");
+                changed.put(first,last);
             }
             void follow(DataHeap owner,Span s,long p,long value) {
                 if(value==0 || s.shape==null) return;
@@ -110,7 +122,9 @@ public final class LiveDataMemory {
                 var target=shape.fields.get(shape.slots?(p-s.address)%8:p-s.address);
                 if(target==null) return;
                 if(--budget<0) throw new IllegalStateException("Guest graph traversal limit");
-                if(changed.contains(p>>>3) || changed.contains((p+7)>>>3)) return;
+                // A packed pointer field can straddle two words.
+                var write=changed.floorEntry((p+7)>>>3);
+                if(write!=null && write.getValue()>=(p>>>3)) return;
                 if(links.containsKey(value)) {
                     // Preserve the first lease even if a scalar alias came
                     // first; the typed read can only restrict that grant.
@@ -321,6 +335,109 @@ public final class LiveDataMemory {
             DataHeap.leaveFrame(raw);
         }
 
+        /** Native STK_ memory/string imports. All operations retain the
+         * invoking scope's original views, including calls on stack locals.
+         * Do not use range(): that would re-authorize arbitrary live data
+         * by its numeric address and forget graph and global boundaries. */
+        public static final class Memory {
+            private Memory() {}
+
+            private static int extent(long count,int stride) {
+                if(count<0 || count>Integer.MAX_VALUE/stride)
+                    throw new IndexOutOfBoundsException("Invalid guest byte count");
+                return (int)count*stride;
+            }
+            public static long MemCpy(long dst,long src,long count) {
+                if(count==0) return dst;
+                int n=extent(count,1);
+                var from=borrow(src,n);
+                var to=writable(dst,n);
+                if(from.projection==null && to.projection==null) {
+                    DataHeap.View.copy(from.bytes,src-from.address,to.bytes,dst-to.address,n);
+                } else synchronized(scope().owner) {
+                    // A boot projection is not a guest heap segment. Keep
+                    // memmove overlap semantics and its access checks.
+                    boolean backward=dst>src && dst-src<n;
+                    for(int i=0;i<n;i++) {
+                        long off=backward?n-1-i:i;
+                        long b=octet(from,src+off);
+                        if(to.projection==null) to.bytes.set(ValueLayout.JAVA_BYTE,dst+off-to.address,(byte)b);
+                        else to.projection.set(dst+off,b,1);
+                    }
+                }
+                return dst;
+            }
+            private static long fill(long dst,long value,long count,int stride) {
+                if(count==0 || (stride>1 && count<0)) return dst;
+                int n=extent(count,stride);
+                var to=writable(dst,n);
+                if(to.projection==null)
+                    fillBlock(to.bytes.asSlice(dst-to.address,n),value,stride);
+                else synchronized(scope().owner) {
+                    for(int i=0;i<n;i+=stride) to.projection.set(dst+i,value,stride);
+                }
+                return dst;
+            }
+            public static long MemSet(long d,long v,long n) {return fill(d,v,n,1);}
+            public static long MemSetU16(long d,long v,long n) {return fill(d,v,n,2);}
+            public static long MemSetU32(long d,long v,long n) {return fill(d,v,n,4);}
+            public static long MemSetU64(long d,long v,long n) {return fill(d,v,n,8);}
+            public static long MemSetI64(long d,long v,long n) {return fill(d,v,n,8);}
+
+            private static int octet(Span span,long p) {
+                if(!span.covers(p,1)) throw new IndexOutOfBoundsException("Unterminated guest string");
+                var graph=scope().graph;
+                if(graph!=null) graph.data(p,1);
+                return span.projection==null ? span.bytes.get(ValueLayout.JAVA_BYTE,p-span.address)&255
+                        : (int)span.projection.get(p,1)&255;
+            }
+            public static long StrLen(long p) {
+                var s=borrow(p,1);
+                long n=0;
+                while(octet(s,p+n)!=0) n++;
+                return n;
+            }
+            public static long StrCpy(long dst,long src) {return MemCpy(dst,src,StrLen(src)+1);}
+            private static int fold(int b,boolean insensitive) {
+                // HolyC strings are bytes. Use native C locale folding,
+                // not Java Unicode case conversion or the default locale.
+                return insensitive && b>='A' && b<='Z' ? b+32 : b;
+            }
+            private static long compare(long a,long b,long count,boolean insensitive) {
+                if(count==0) return 0;
+                var left=borrow(a,1);
+                var right=borrow(b,1);
+                for(long i=0;i!=count;i++) {
+                    int x=fold(octet(left,a+i),insensitive),y=fold(octet(right,b+i),insensitive);
+                    if(x!=y || x==0) return x-y;
+                }
+                return 0;
+            }
+            public static long StrCmp(long a,long b) {return compare(a,b,-1,false);}
+            public static long StrNCmp(long a,long b,long n) {return compare(a,b,n,false);}
+            public static long StrICmp(long a,long b) {return compare(a,b,-1,true);}
+            public static long StrNICmp(long a,long b,long n) {return compare(a,b,n,true);}
+
+            private static long match(long needle,long text,boolean insensitive) {
+                var pat=borrow(needle,1);
+                var hay=borrow(text,1);
+                int first=fold(octet(pat,needle),insensitive);
+                if(first==0) return text;
+                for(long p=text;;p++) {
+                    int b=fold(octet(hay,p),insensitive);
+                    if(b==0) return 0;
+                    if(b!=first) continue;
+                    for(long j=1;;j++) {
+                        int c=fold(octet(pat,needle+j),insensitive);
+                        if(c==0) return p;
+                        if(c!=fold(octet(hay,p+j),insensitive)) break;
+                    }
+                }
+            }
+            public static long StrMatch(long needle,long text) {return match(needle,text,false);}
+            public static long StrIMatch(long needle,long text) {return match(needle,text,true);}
+        }
+
         public static long loadI8(long p) {
             var s=borrow(p,1); return s.projection==null ? s.bytes.get(ValueLayout.JAVA_BYTE,p-s.address)
                     : s.projection.get(p,0x11);
@@ -407,9 +524,12 @@ public final class LiveDataMemory {
         // Unlike MemSet, the HCRT word-fill loops take a signed element count.
         if(count<=0) return dst;
         long bytes=Math.multiplyExact(count,stride);
-        var block=range(dst,bytes).asSlice(0,bytes);
-        if(value==0) block.fill((byte)0);
-        else for(long i=0;i<bytes;i+=stride) {
+        fillBlock(range(dst,bytes).asSlice(0,bytes),value,stride);
+        return dst;
+    }
+    private static void fillBlock(DataHeap.View block,long value,int stride) {
+        if(value==0 || stride==1) block.fill((byte)value);
+        else for(long i=0;i<block.byteSize();i+=stride) {
             switch(stride) {
             case 2 -> block.set(ValueLayout.JAVA_SHORT_UNALIGNED,i,(short)value);
             case 4 -> block.set(ValueLayout.JAVA_INT_UNALIGNED,i,(int)value);
@@ -417,7 +537,6 @@ public final class LiveDataMemory {
             default -> throw new AssertionError("Invalid HolyC fill width");
             }
         }
-        return dst;
     }
     public static long MemSetU16(long dst,long value,long count) {return fillWords(dst,value,count,2);}
     public static long MemSetU32(long dst,long value,long count) {return fillWords(dst,value,count,4);}

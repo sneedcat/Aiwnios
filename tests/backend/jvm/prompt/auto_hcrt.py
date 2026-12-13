@@ -1,7 +1,7 @@
 """Generate checked HCRT entry points from the pinned native symbol table.
 
 No name allowlist of HolyC functions, raw code/address bridge, or generated
-fallback. Routines may call other accepted source bodies or pure Java math.
+fallback. Bodies may call accepted source bodies or verified host primitives.
 Record compiler/dependency failures per symbol and leave those names unbound.
 """
 import argparse
@@ -64,6 +64,16 @@ def service(symbol,status):
             and not symbol.args and symbol.result=="I64i:0:7"):
         return CLOCK_SERVICES[symbol.name]
     return None
+
+
+def memory_service(symbol,status,imports):
+    # Cmp emits the exact prototype of each known native STK_ import. A
+    # matching JVM descriptor alone would let an I64 impersonate a U8*.
+    declared=imports.get(symbol.name)
+    return (status=="host-provided" and declared is not None and symbol.code
+            and not symbol.qualifiers&0x40800000 and not symbol.attrs&0x7f00
+            and declared.code and not declared.attrs&0x7f00
+            and symbol.result==declared.result and symbol.args==declared.args)
 
 
 def allocation_service(symbol,status):
@@ -314,7 +324,7 @@ def complete_forwards(path,rows,abi):
     return [header,*source]
 
 
-def relocations(path,out,symbols,emitted,callbacks=None):
+def relocations(path,out,symbols,emitted,callbacks=None,memory=None):
     """Join the compiler's typed relocations, never HCRT process addresses.
     A raw HTT_EXPORT_SYS_SYM can be absent from the final native type table:
     only the matching, complete Cmp prototype may add that declaration.
@@ -323,6 +333,7 @@ def relocations(path,out,symbols,emitted,callbacks=None):
     if header!="AIWNIOS-AIR-SYMBOLS-1" or not body or body.pop()!="end":
         raise ValueError("Incomplete AOT symbol table")
     if callbacks is None: callbacks={}
+    if memory is None: memory={}
     data,dims,uses,calls,abi,initial={},{},{},{},{},{}
     literals={}
     class_rows=[]
@@ -343,6 +354,10 @@ def relocations(path,out,symbols,emitted,callbacks=None):
             class_rows.append((tag,name,*args))
         elif tag=="abi" and name not in abi and name in emitted:
             abi[name]=_symbol([name,*args])
+        elif tag=="memory" and name not in memory and name in symbols and name not in emitted:
+            memory[name]=_symbol([name,*args])
+            if not memory_service(symbols[name],"host-provided",memory):
+                raise ValueError("AOT memory import ABI mismatch: "+name)
         elif tag=="callback" and len(args)==2 and name in emitted:
             index,key=args
             fields=callbacks.setdefault(name,{})
@@ -441,7 +456,7 @@ def relocations(path,out,symbols,emitted,callbacks=None):
     return available,uses
 
 
-def write_relocations(out,data,uses,report,callbacks):
+def write_relocations(out,data,uses,report,callbacks,memory,records):
     # The generated provider is pure indirection. A class has no global state,
     # including no addresses: different guests and invocations stay isolated.
     used=set().union(*(uses[root] for root,_,state,_ in report if state=="emitted" and root in uses))
@@ -449,6 +464,20 @@ def write_relocations(out,data,uses,report,callbacks):
     with (out/"HcrtSymbols.java").open("w",encoding="ascii") as java:
         print("package aiwnios.runtime;\npublic final class HcrtSymbols {",file=java)
         print("    private HcrtSymbols() {}",file=java)
+        # Only the native compiler's sealed STK imports may become public
+        # service roots. Keep their owner fixed in KernelExports, just as
+        # direct calls in the AIR module have a fixed checked-memory owner.
+        memory_entries=[]
+        for name,fn in sorted(memory.items()):
+            widths=[pointee(a,records) for a in fn.args]
+            size=pointee(fn.result,records)
+            if fn.reject(records) or not any(widths):
+                raise ValueError("Unsupported memory service layout: "+name)
+            shape="checked:"+",".join(map(str,widths))+";"
+            if size: shape+=f"borrow:{size};"
+            memory_entries.append(f'java.util.Map.entry("{name}","{shape}{name}")')
+        print("    static final java.util.Map<String,String> MEMORY=java.util.Map.ofEntries("+
+              ",".join(memory_entries)+");",file=java)
         for name in entries:
             print(f'    public static long global_{name}() {{return LiveDataMemory.Checked.global("{name}");}}',file=java)
         for key in sorted({key for fields in callbacks.values() for key in fields.values()}):
@@ -503,8 +532,10 @@ def package(image,out):
     if policy.keys() & emitted.keys():
         raise ValueError("A platform service was compiled into the guest image")
 
-    callbacks={}
-    data,uses=relocations(image/"symbols.tsv",out,symbols,emitted,callbacks)
+    callbacks,memory={},{}
+    data,uses=relocations(image/"symbols.tsv",out,symbols,emitted,callbacks,memory)
+    if any(policy.get(n,(None,))[0]!="host-provided" for n in memory):
+        raise ValueError("Undeclared AOT memory service")
 
     records,graphs=checked_records(out/"kernel-types.tsv")
 
@@ -535,6 +566,8 @@ def package(image,out):
         for dep in imports:
             if (dep in policy and allocation_service(symbols[dep],policy[dep][0])):
                 owned=True
+                continue
+            if (checked==1 and dep in policy and memory_service(symbols[dep],policy[dep][0],memory)):
                 continue
             if dep in HOST_MATH and dep not in policy: continue
             if (checked or dep not in policy or
@@ -567,7 +600,7 @@ def package(image,out):
         return name,owner,"emitted",shape+",".join(direct)
 
     report=[row(name) for name in sorted(symbols)]
-    write_relocations(out,data,uses,report,callbacks)
+    write_relocations(out,data,uses,report,callbacks,memory,records)
     (out/"hcrt-auto.tsv").write_text("AIWNIOS-HCRT-AUTO-1\n" +
         "".join("\t".join(r)+"\n" for r in report),encoding="ascii")
     print(f"Automatic HCRT: {seen} Cmp definitions, {written} AIR classes, "

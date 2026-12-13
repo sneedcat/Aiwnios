@@ -172,6 +172,91 @@ public final class CheckedExportOracle {
         System.out.println("Cmp inline queue: truncated, foreign and stale nested nodes rejected; recovery passed.");
     }
 
+    private static void memory(HashMap<String,MethodHandle> methods) throws Throwable {
+        try(var heap=DataHeap.shared(4L<<20); var task=heap.enter(heap.registerHeap())) {
+            long src=DataHeap.calloc(32,0),dst=DataHeap.calloc(32,0),other=DataHeap.calloc(32,0);
+            long matrix=DataHeap.calloc(128,0),copy=DataHeap.calloc(128,0);
+            LiveDataMemory.MemSet(matrix,255,128);
+            if((long)methods.get("Mat4x4IdentEqu").invokeExact(matrix)!=matrix ||
+               (long)methods.get("Mat4x4Equ").invokeExact(copy,matrix)!=copy ||
+               LiveDataMemory.MemCmp(matrix,copy,128)!=0)
+                throw new AssertionError("Generated matrix operations did not call the checked imports");
+            for(int i=0;i<16;i++)
+                if(LiveDataMemory.load(copy+8*i,8)!=(i%5==0?1L<<32:0))
+                    throw new AssertionError("Incorrect matrix element "+i);
+
+            try(var call=new Checked.Scope(new long[]{1,1},new Object[]{src,dst})) {
+                if(Checked.Memory.MemSet(dst,0x1ff,32)!=dst || Checked.loadI8(dst+31)!=-1 ||
+                   Checked.Memory.MemSetU16(dst+1,0x123456,2)!=dst+1 || Checked.loadU16(dst+3)!=0x3456 ||
+                   Checked.Memory.MemSetU32(dst+5,0x1fedcba98L,2)!=dst+5 ||
+                   Checked.loadU32(dst+9)!=0xfedcba98L || Checked.loadI32(dst+9)!=0xfedcba98 ||
+                   Checked.Memory.MemSetU64(dst+13,Long.MIN_VALUE,1)!=dst+13 ||
+                   Checked.load64(dst+13)!=Long.MIN_VALUE || Checked.Memory.MemSetI64(dst+21,-73,1)!=dst+21 ||
+                   Checked.load64(dst+21)!=-73 || Checked.Memory.MemSetU16(dst,0,-1)!=dst ||
+                   Checked.loadU8(dst)!=255)
+                    throw new AssertionError("Width, alignment or signed count mismatch");
+                reject(()->Checked.Memory.MemSetU64(dst,0,Long.MAX_VALUE));
+                reject(()->Checked.Memory.MemSet(dst,0,-1));
+                reject(()->Checked.Memory.MemCpy(dst,src+31,2));
+                reject(()->Checked.Memory.MemCpy(dst+31,src,2));
+                reject(()->Checked.Memory.MemCpy(dst,other,1));
+                reject(()->Checked.Memory.StrLen(other));
+                reject(()->Checked.Memory.MemSet(other,1,1));
+                if(Checked.loadU8(dst)!=255 || Checked.loadU8(dst+31)!=255)
+                    throw new AssertionError("Rejected copy modified the destination");
+                Checked.Memory.MemSet(src,65,32);
+                if(Checked.Memory.StrNCmp(src,src,32)!=0)
+                    throw new AssertionError("Bounded comparison read beyond count");
+                reject(()->Checked.Memory.StrNCmp(src,src,33));
+                reject(()->Checked.Memory.StrLen(src));
+                reject(()->Checked.Memory.StrCpy(dst,src));
+                Checked.store32(src,0x00636261);
+                if(Checked.Memory.StrCpy(src+1,src)!=src+1 || Checked.loadU32(src)!=0x63626161 ||
+                   Checked.loadU8(src+4)!=0 || Checked.Memory.MemCpy(src,src+1,4)!=src ||
+                   Checked.loadU32(src)!=0x00636261)
+                    throw new AssertionError("memmove overlap or trailing NUL mismatch");
+                DataHeap.free(src);
+                long replacement=DataHeap.calloc(32,0);
+                reject(()->Checked.Memory.StrLen(src));
+                reject(()->Checked.Memory.MemCpy(dst,src,1));
+                DataHeap.free(replacement);
+            }
+
+            LiveDataMemory.MemSet(dst,65,8);
+            LiveDataMemory.MemSet(dst+8,0,8);
+            var mixed=new Checked.Shape(32);
+            mixed.code.add(8L);
+            try(var call=new Checked.Scope(new long[]{32},new Object[]{dst},new Checked.Shape[]{mixed})) {
+                if(Checked.Memory.StrNCmp(dst,dst,8)!=0) throw new AssertionError("Wrong bounded string prefix");
+                reject(()->Checked.Memory.StrLen(dst));
+                reject(()->Checked.Memory.StrNCmp(dst,dst,9));
+                reject(()->Checked.Memory.MemSet(dst,0,9));
+                Checked.store8(dst+7,0);
+                if(Checked.Memory.StrLen(dst)!=7) throw new AssertionError("Terminated string prefix rejected");
+            }
+
+            var shape=new Checked.Shape(24);
+            shape.fields.put(8L,new Checked.Shape(1));
+            LiveDataMemory.store(copy+8,other,8);
+            try(var call=new Checked.Scope(new long[]{24,24},new Object[]{matrix,copy},
+                    new Checked.Shape[]{shape,null})) {
+                Checked.Memory.MemCpy(matrix,copy,24);
+                if(Checked.load64(matrix+8)!=other) throw new AssertionError("Bulk copy lost a word");
+                reject(()->Checked.loadU8(other)); // cannot forge a link in the middle of a copy
+            }
+            // A contiguous write is one interval, not 131072 pointer changes.
+            long bulk=DataHeap.calloc(1<<20,0);
+            try(var call=new Checked.Scope(new long[]{1},new Object[]{bulk},
+                    new Checked.Shape[]{new Checked.Shape(1)})) {
+                Checked.Memory.MemSet(bulk,37,1<<20);
+                if(Checked.loadU8(bulk+(1<<20)-1)!=37) throw new AssertionError("Short large fill");
+            }
+            DataHeap.free(bulk);
+            DataHeap.free(dst); DataHeap.free(other); DataHeap.free(copy); DataHeap.free(matrix);
+        }
+        System.out.println("Checked imports: generated matrix callers, widths, overlaps, limits, stale views and pointer slots passed.");
+    }
+
     private static void globals() throws Throwable {
         try(var heap=DataHeap.shared(4L<<20); var task=heap.enter(heap.registerHeap())) {
             long p=DataHeap.calloc(16,0);
@@ -208,6 +293,8 @@ public final class CheckedExportOracle {
                 try(var call=new Checked.Scope(new long[0],new Object[0],null,java.util.Map.of("boot",ref))) {
                     if(Checked.load64(slot)!=53) throw new AssertionError("Boot projection not read");
                     reject(()->Checked.store64(slot,1));
+                    reject(()->Checked.Memory.MemSet(slot,1,8));
+                    reject(()->Checked.Memory.StrLen(slot));
                 }
             }
             if(heap.bootSymbol("boot",8)!=0) throw new AssertionError("Stale boot symbol");
@@ -243,6 +330,7 @@ public final class CheckedExportOracle {
         graph(methods);
         recordSlots(methods);
         inlineRecords(methods);
+        memory(methods);
         var distance=methods.get("D3DistSqr");
         var swap=methods.get("SwapI64");
         var count=methods.get("StrOcc");

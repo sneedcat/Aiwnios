@@ -25,6 +25,8 @@ I64 AotFixtureRoot(I64 x) {
 }
 U0 AotFixtureEmpty(I64 x) {}
 I64 AotFixtureRead(I64 x) { return *x(I64 *); }
+I64 AotFixtureErased(I64 p) { return StrLen(p); }
+I64 AotFixtureMemory(U8 *p) { return StrLen(p); }
 I64 AotFixtureWalk(U8 **p) { I64 n=0; while (p) { n++; p=*p; } return n; }
 I64 AotFixtureSlot(U8 **p) { return *p(I64 *); }
 U0 AotFixtureWrite(U8 **p) { *p=NULL; }
@@ -75,6 +77,8 @@ def verify(binary, jdk, stage):
     lines=(image/"image.tsv").read_text("ascii").splitlines()
     if not lines[-1].startswith("end\t") or not {
         "ref\tAotFixtureRoot\tAotFixtureLeaf",
+        "emit\tAotFixtureMemory\t1\tAotFixtureMemory\tStrLen",
+        "skip\tAotFixtureErased\tAotFixtureErased\tmemory import without checked operands",
         "emit\tAotFixtureWalk\t2\tAotFixtureWalk\t",
         "skip\tAotFixtureSlot\tAotFixtureSlot\tunproven pointer cursor",
         "skip\tAotFixtureWrite\tAotFixtureWrite\tunproven pointer cursor",
@@ -111,7 +115,7 @@ def verify(binary, jdk, stage):
     if (b"air/runtime/NativeMemory" in signed or b"aiwnios/runtime/LiveDataMemory$Checked" not in signed
             or b"aiwnios/runtime/HcrtSymbols" not in signed or b"global_AotFixtureCounter" not in signed):
         raise ValueError("Global relocation did not use the checked guest ABI")
-    for rejected in ("AotFixtureEmpty","AotFixtureRead","AotFixtureWrite","AotFixtureSlot","Free"):
+    for rejected in ("AotFixtureErased","AotFixtureEmpty","AotFixtureRead","AotFixtureWrite","AotFixtureSlot","Free"):
         if (image/("HcrtAuto_"+rejected+".class")).exists():
             raise ValueError("Unexpected export: "+rejected)
     with tempfile.TemporaryDirectory(prefix="verify-aot-") as directory:

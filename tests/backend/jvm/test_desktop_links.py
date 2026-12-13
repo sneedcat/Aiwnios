@@ -36,7 +36,7 @@ def metadata(jar, jdk, work):
             raise ValueError("Unbounded memory import in projected class")
         stat = [v.split("\t") for v in bundle.read("hcrt-auto.tsv").decode("ascii").splitlines()[1:]]
         fingerprint = "linear:" + hashlib.sha256(projected).hexdigest()
-        if {v[0] for v in stat if v[1:] == ["HcrtBounded_DolDoc","emitted",fingerprint]} != {"DocNew","DocDel","ChkDollarBufSize"}:
+        if {v[0] for v in stat if v[1:] == ["HcrtBounded_DolDoc","emitted",fingerprint]} != {"DocNew","DocDel","ChkDollarBufSize","DocRst"}:
             raise ValueError("Bounded automatic links do not match projected class")
         records = bundle.read("hcrt-links.tsv").decode("ascii").splitlines()
         if records[0] != "AIWNIOS-DESKTOP-LINKS-1":
@@ -88,7 +88,7 @@ def reference(native, boot, work):
     cmd = subprocess.run([native, "-F", "-dc", "LinksNative.HC"], env=env, cwd=stage, check=True,
                          capture_output=True, timeout=60, text=True)
     records = [r for r in cmd.stdout.splitlines() if r.startswith("LINK ")]
-    if len(records) != 9:
+    if len(records) != 12:
         raise ValueError("Incomplete native reference: "+cmd.stdout[-1200:])
     return records
 
@@ -112,7 +112,7 @@ def verify(jdk, jar, work, expected):
     actual = [r for r in cmd.stdout.splitlines() if r.startswith("LINK ")]
     if cmd.returncode or expected != actual:
         raise ValueError(f"Expected {expected}, observed {actual}: {cmd.stdout[-1800:]}")
-    print("Desktop AIR links: 9/9 native traces, answer 85, five recovered rejections, answer 51")
+    print("Desktop AIR links: 12/12 native traces, answer 85, five recovered rejections, answer 51")
 
 
 def generic_record(native, boot, jdk, jar, work):

@@ -228,6 +228,15 @@ final class KernelTypes {
         throw new IllegalStateException("Missing HCRT member: "+record+"."+name);
     }
 
+    static long taskScalarOffset(String name) {
+        var task=Image.GRAPH.types().get("CTask");
+        for(var field:task.fields())
+            if(field.name().equals(name) && field.type().equals("I64") && field.stars()==0 &&
+               field.bytes()==8 && field.offset()>=0 && field.offset()<=task.size()-8)
+                return field.offset();
+        throw new IllegalStateException("Missing CTask scalar: "+name);
+    }
+
     static long taskFlagsOffset(String name) {
         var task=Image.GRAPH.types().get("CTask");
         for(var field:task.fields())

@@ -37,7 +37,9 @@ final class BoundedLinks {
         return switch(key(edge)) {
             case ALLOC, FREE, "aiwnios/runtime/HcrtDolDoc.copy:(JJJ)J",
                  "aiwnios/runtime/HcrtDolDoc.stringCopy:(JJ)J","aiwnios/runtime/HcrtDolDoc.blkdev:()J",
-                 "air/runtime/TaskContext.load:(IJ)J",
+                 "aiwnios/runtime/HcrtDolDoc.length:(J)J","aiwnios/runtime/HcrtDolDoc.checkViewerPath:(JJ)V",
+                 "air/runtime/ModuleBlobs.address:(Ljava/lang/Class;ILjava/lang/String;I)J",
+                 "HcrtCompiledGraphics.DCDel:(J)V","air/runtime/TaskContext.load:(IJ)J",
                  "air/runtime/NativeMemory.allocateFrame:(JJ)J","air/runtime/NativeMemory.freeFrame:(J)V",
                  "air/runtime/NativeMemory.load64:(J)J","air/runtime/NativeMemory.loadI32:(J)J",
                  "air/runtime/NativeMemory.loadU32:(J)J","air/runtime/NativeMemory.loadI16:(J)J",
@@ -47,7 +49,7 @@ final class BoundedLinks {
                  "air/runtime/NativeMemory.store16:(JJ)V","air/runtime/NativeMemory.store8:(JJ)V",
                  "air/runtime/NativeMemory.storeF64:(JD)V","air/runtime/NativeMemory.bitOp:(JJI)J",
                  "air/runtime/NativeMemory.bitOpFrame:(JJIJJ)J" -> Route.REGION;
-            case "aiwnios/runtime/HcrtTaskRuntime.breakUnlock:(J)J",
+            case "aiwnios/runtime/HcrtTaskRuntime.breakUnlock:(J)J", "HcrtCompiledGraphics.Blink:(D)J",
                  "aiwnios/runtime/HcrtDolDoc.leftClick:()J","aiwnios/runtime/HcrtDolDoc.seconds:()D",
                  "java/lang/Double.doubleToRawLongBits:(D)J","java/lang/Double.longBitsToDouble:(J)D",
                  "java/lang/Long.compareUnsigned:(JJ)I","java/lang/Math.abs:(J)J",
@@ -104,10 +106,11 @@ final class BoundedLinks {
         if(constructor) return record(fn.result()) && fn.args().stream().allMatch(t->scalar(t) ||
             (t.flags()&~1)==0 && t.depth()==1 &&
             (t.name().equals("U8i") && t.raw()==2 || t.name().equals("CTask") && t.raw()==9));
-        return fn.result().carrier()==void.class && fn.args().size()==1 && record(fn.args().getFirst());
+        return fn.result().carrier()==void.class && !fn.args().isEmpty() && record(fn.args().getFirst()) &&
+            fn.args().stream().skip(1).allMatch(BoundedLinks::scalar);
     }
 
-    // Initial cohort: record-producing allocators and their unary release
+    // Initial cohort: record-producing allocators and their release
     // methods. Their ABIs are derived from the native compiler's type table.
     public static void main(String[] args) throws Exception {
         var root=Path.of(args[0]);

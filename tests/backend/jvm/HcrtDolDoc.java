@@ -391,9 +391,8 @@ public final class HcrtDolDoc implements AutoCloseable {
         return copy;
     }
 
-    public static long noHighlight(long name,long mask,long flags) {
+    public static void checkViewerPath(long name,long flags) {
         requireViewerPath(name,flags);
-        return 0;
     }
 
     public static void rejectedMarkup(long source) {
@@ -495,7 +494,7 @@ public final class HcrtDolDoc implements AutoCloseable {
             if(!Boolean.getBoolean("hcrt.graphicsShellVerify")) return;
             var line=host.guest.getMethod("JvmDocShellLine",long.class,long.class);
             var contents=new StringBuilder();
-            for(long i=0;i<32;i++) {
+            for(long i=0;i<64;i++) {
                 long address=(long)line.invoke(null,document,i);
                 if(address==0) break;
                 try {contents.append(new String(host.cString(address),StandardCharsets.UTF_8)).append('\n');}

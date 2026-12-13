@@ -173,9 +173,23 @@ def export(binary, root, out, env, markup=False):
         extra=(parser+b"\n"+lex_ext+b"\n"+fileload+b"\n"+
                Path(__file__).with_name("DolDocMarkup.HC").read_bytes()+WELCOME_HASH.read_bytes())
         recalc=recalc.replace(b"  if (!(doc->flags & (DOCF_PLAIN_TEXT|DOCF_PLAIN_TEXT_TABS)) ||\n      !(doc->flags & DOCF_NO_CURSOR) ||",
-                              b"  if (!(doc->flags & DOCF_NO_CURSOR) ||")
+                              b"""  if ((!(doc->flags & DOCF_NO_CURSOR) &&
+       (recalc_flags!=RECALCt_NORMAL || doc->head.next!=doc || doc->head.last!=doc)) ||""")
+        # A regular recalculation with an empty ring never reaches the cursor
+        # or item renderer. Keep the restrictions on every nonempty layout.
+        # File masks operate on guest bytes, but checking the viewer path is
+        # still mandatory at the desktop boundary before scanning it.
+        match=body("DskStrA.HC",b"Bool FilesFindMatch(",b"U8 *DirNameAbs(")
+        start=b"  I64 tn_len=StrLen(_test_name)"
+        if match.count(start)!=1: raise ValueError("HolyC file mask changed")
+        masks=b"\n".join([
+            b"extern U0 JvmCheckViewerPath(U8*,I64);",
+            body("StrA.HC",b"I64 StrOcc(",b"I64 Spaces2Tabs("),
+            body("StrA.HC",b"U8 *StrFirstRem(",b"U8 *StrFind("),
+            body("StrA.HC",b"Bool WildMatch("),
+            match.replace(start,b"  JvmCheckViewerPath(_test_name,fuf_flags);\n"+start)])
     else:
-        extra=b""
+        extra=masks=b""
     controls=body("DocRecalcLib.HC",b"public U0 DocBottom(",b"public Bool DocHighlightCursor(")
     # This API is a document clear command even in the shell's plain-text view.
     # Insert the same real DOCT_CLEAR entry rather than interpreting a format
@@ -189,7 +203,7 @@ def export(binary, root, out, env, markup=False):
     code.write_bytes(b"\n".join([
         b"extern CBlkDevGlbls blkdev; extern I64 __GetTicks();\n",
         doc_globs,gr_globs,bmp,b"extern I64 JvmDocMin(I64,I64);",graphics_text,
-        body("StrA.HC",b"U8 *StrUtil(",b"U8 *StrFirstOcc("),
+        masks,body("StrA.HC",b"U8 *StrUtil(",b"U8 *StrFirstOcc("),
         b"extern CWinMgrGlbls winmgr;\nextern I64 LexGetChar(CCmpCtrl *);\n",
         (ROOT/"Src/CQue.HC").read_bytes(),
         body("KMisc.HC",b"Bool LBEqu(",b"U16 EndianU16("),
@@ -276,6 +290,9 @@ def export(binary, root, out, env, markup=False):
     })
     if markup:
         imports.pop("PrsDollarCmd")
+        imports.pop("StrOcc")
+        imports.pop("FilesFindMatch")
+        methods.extend(("StrOcc","StrFirstRem","StrLastOcc","StrLastRem","WildMatch","FilesFindMatch"))
         methods.extend(("JvmDocReadOnly","JvmDocViewerFlags","JvmDocViewerBounds","JvmDocMarkupTables","JvmDocFreeMarkupTables","PrsDollarCmd","PrsDocFlags","PrsDocFlagSingle",
                         "LexExtStr","DocLoad","DocRead","JvmDocLiteral","JvmDocReleaseLex","JvmDocAssertNoBins","JvmDocVerifyRead","JvmDocWelcomeHash"))
         imports.update({
@@ -287,7 +304,7 @@ def export(binary, root, out, env, markup=False):
             "DocDataScan":f"{HOST}.unsupported2V:(JJ)V","StrMatch":f"{HOST}.unsupported2J:(JJ)J",
             "HashTableNew":"HcrtCompiledGraphics.HashTableNew:(JJ)J","HashAdd":"HcrtCompiledGraphics.HashAdd:(JJ)V",
             "FileRead":f"{HOST}.readMarkup:(JJJ)J","FileNameAbs":f"{HOST}.readonlyPath:(JJ)J",
-            "DocBinsValidate":f"{HOST}.checkNoBinary:(J)V","FilesFindMatch":f"{HOST}.noHighlight:(JJJ)J",
+            "DocBinsValidate":f"{HOST}.checkNoBinary:(J)V","JvmCheckViewerPath":f"{HOST}.checkViewerPath:(JJ)V",
             "DocBorderLstDraw":f"{HOST}.unsupported1V:(J)V",
         })
     data={n:f"{HOST}.{m}:()J" for n,m in {

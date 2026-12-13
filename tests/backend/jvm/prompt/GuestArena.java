@@ -7,6 +7,9 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.TreeMap;
 
 /** One address space per live prompt task. Pointer arithmetic and all guest
@@ -18,6 +21,10 @@ public final class GuestArena implements AutoCloseable {
     private final DataHeap.Linear region;
     private final MemorySegment bytes;
     private final long task,flags,breakBit;
+    private final Set<Long> window;
+    private record Literal(Class<?> owner, int index) {}
+    private final HashMap<Literal,Long> literals=new HashMap<>();
+    private int literalTop=512;
     private final ArrayDeque<Long> frames=new ArrayDeque<>();
     private final HashMap<Long,byte[]> inputs=new HashMap<>();
     private final TreeMap<Long,Long> blocks=new TreeMap<>();
@@ -29,6 +36,9 @@ public final class GuestArena implements AutoCloseable {
     GuestArena(DataHeap owner,long task) {
         this.owner=owner;
         this.task=task;
+        window=Set.of("win_left","win_right","win_top","win_bottom","win_width","win_height",
+            "pix_left","pix_top","scroll_x","scroll_y").stream()
+            .map(name->task+KernelTypes.taskScalarOffset(name)).collect(Collectors.toUnmodifiableSet());
         flags=task+KernelTypes.taskFlagsOffset("task_flags");
         breakBit=KernelTypes.integerLiteral("TASKf_BREAK_LOCKED");
         region=owner.openLinear(8<<20);
@@ -93,6 +103,8 @@ public final class GuestArena implements AutoCloseable {
             stack=region.base+bytes.byteSize();
             frames.clear();
             inputs.clear();
+            literals.clear();
+            literalTop=512;
             creating=null;
             CURRENT.remove();
         }
@@ -148,9 +160,43 @@ public final class GuestArena implements AutoCloseable {
         store64(g.region.base+off,value==0?0:token);
         return g.region.base;
     }
+    public static long length(long p) {
+        long n=0;
+        while(loadU8(p+n)!=0) n++;
+        return n;
+    }
+    public static void checkViewerPath(long name,long flags) {
+        // This path is only a guest string for mask comparison. It is not
+        // a capability for any host file operation.
+        if(flags!=0 || length(name)>=256)
+            throw new IllegalArgumentException("Invalid guest pathname");
+    }
+    public static long address(Class<?> owner,int index,String hex,int align) {
+        var g=active();
+        var key=new Literal(owner,index);
+        var known=g.literals.get(key);
+        if(known!=null) return known;
+        if(index<0 || align<1 || align>16 || (align&(align-1))!=0 || hex.isEmpty() || hex.length()>1024)
+            throw new IllegalArgumentException("Invalid guest literal");
+        var data=HexFormat.of().parseHex(hex);
+        int start=(g.literalTop+align-1)&-align;
+        if(data.length>LOW-1-start) throw new IllegalArgumentException("Guest literal table full");
+        MemorySegment.copy(MemorySegment.ofArray(data),0,g.bytes,start,data.length);
+        g.literalTop=start+data.length;
+        long p=g.region.base+start;
+        g.literals.put(key,p);
+        return p;
+    }
+    public static void DCDel(long dc) throws Throwable {
+        if(dc!=0) throw new IllegalArgumentException("Guest does not own a graphics device");
+        var release=MethodHandles.publicLookup().findStatic(Class.forName("HcrtCompiledGraphics"),
+            "DCDel",MethodType.methodType(void.class,long.class));
+        release.invokeExact(dc);
+    }
     public static long stringCopy(long dst,long src) {
         var g=active();
         var input=g.inputs.get(src);
+        if(input==null && g.region.contains(src)) return copy(dst,src,length(src)+1);
         if(input==null) throw new IllegalArgumentException("Unregistered string input");
         var block=g.blocks.floorEntry(dst);
         if(block==null || g.creating==null || dst-block.getKey()>block.getValue()-input.length ||
@@ -164,7 +210,11 @@ public final class GuestArena implements AutoCloseable {
         MemorySegment.copy(g.bytes,g.offset(src),g.bytes,g.offset(dst),n);
         return dst;
     }
-    public static long load64(long p) {var g=active();return g.bytes.get(ValueLayout.JAVA_LONG_UNALIGNED,g.offset(p));}
+    public static long load64(long p) {
+        var g=active();
+        if(!g.region.contains(p) && g.window.contains(p)) return g.owner.load(p,8);
+        return g.bytes.get(ValueLayout.JAVA_LONG_UNALIGNED,g.offset(p));
+    }
     public static long loadI32(long p) {var g=active();return g.bytes.get(ValueLayout.JAVA_INT_UNALIGNED,g.offset(p));}
     public static long loadU32(long p) {return loadI32(p)&0xffffffffL;}
     public static long loadI8(long p) {var g=active();return g.bytes.get(ValueLayout.JAVA_BYTE,g.offset(p));}

@@ -74,6 +74,13 @@ final class KernelTypes {
             if(layout==null || done.contains(t.name())) return;
             if(active.size()>=64 || !active.add(t.name()))
                 throw new IllegalStateException("Cyclic or too deep inline HCRT record: "+t.name());
+            var parent=out.get(t.base());
+            if(parent!=null) {
+                embed(out,Image.GRAPH.types().get(t.base()),active,done);
+                layout.graph|=parent.graph;
+                layout.code.addAll(parent.code);
+                layout.fields.putAll(parent.fields);
+            }
             for(var f:t.fields()) {
                 if(f.stars()!=0 || f.raw()!=9 || f.dims().size()!=1 || f.dims().getFirst().total()!=1 ||
                    f.dims().getFirst().count()!=0) continue;
@@ -128,6 +135,17 @@ final class KernelTypes {
                 if(t.size()<1 || t.size()>65536 || t.fields().isEmpty()) continue;
                 if(t.fields().stream().allMatch(f->fixed(t.size(),f)))
                     out.put(t.name(),new Shape(t.size()));
+            }
+            // Fields declared in a base class occupy the original prefix.
+            // Filter before wiring pointer edges, including opaque ancestors.
+            var ordered=new ArrayList<>(Image.GRAPH.types().values());
+            ordered.sort(java.util.Comparator.comparingLong(Type::size));
+            for(var t:ordered) {
+                if(t.base().equals("-") || !out.containsKey(t.name())) continue;
+                var parent=out.get(t.base());
+                if(parent==null || parent.width>=t.size() ||
+                   t.fields().stream().anyMatch(f->f.bytes()>0 && f.offset()<parent.width))
+                    out.remove(t.name());
             }
             for(var t:Image.GRAPH.types().values()) {
                 var layout=out.get(t.name());

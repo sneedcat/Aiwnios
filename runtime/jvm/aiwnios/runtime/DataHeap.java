@@ -287,6 +287,9 @@ public final class DataHeap implements AutoCloseable {
             if(token!=null && !token.live) throw new IllegalStateException("Expired guest allocation");
             return bytes;
         }
+        boolean sameAllocation(View other) {
+            return token!=null && owner==other.owner && token==other.token;
+        }
         long byteSize() {return bytes.byteSize();}
         long address() {synchronized(owner){return checked().address();}}
         View asSlice(long start,long size) {

@@ -156,6 +156,22 @@ public final class LiveDataMemory {
                 if(value==0 || s.shape==null) return;
                 var shape=s.shape;
                 var target=shape.target(p-s.address);
+                // Following a back-link to an embedded queue head can leave
+                // a nearer view whose untyped tail covers a later sibling.
+                // Only an already-borrowed record on the very same block
+                // can supply the original declaration beyond that prefix.
+                if(target==null && !shape.slots && shape.segments==null && p-s.address>=shape.width) {
+                    for(var entry=links.lowerEntry(s.address);entry!=null;entry=links.lowerEntry(entry.getKey())) {
+                        var outer=entry.getValue();
+                        long offset=p-outer.address;
+                        if(offset>65536-8 || !s.bytes.sameAllocation(outer.bytes)) break;
+                        if(--budget<0) throw new IllegalStateException("Guest graph traversal limit");
+                        if(outer.shape==null || outer.shape.slots || outer.shape.segments!=null ||
+                           offset>outer.shape.width-8) continue;
+                        target=outer.shape.fields.get(offset);
+                        break;
+                    }
+                }
                 if(target==null || target.segments!=null) return;
                 if(--budget<0) throw new IllegalStateException("Guest graph traversal limit");
                 // A packed pointer field can straddle two words.

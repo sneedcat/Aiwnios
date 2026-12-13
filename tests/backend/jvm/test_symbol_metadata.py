@@ -53,6 +53,21 @@ class SymbolMetadata(unittest.TestCase):
         with self.assertRaises(ValueError):
             layout(rows[:-1]+["dim Y table 2 1"])
 
+    def test_record_prefix(self):
+        path=self.out/"kernel-types.tsv"
+        rows=["AIWNIOS-KERNEL-TYPES-1",
+              "record Leaf 24 9 1 Child", "member Leaf data I64i 0 16 8 7 1 0 0",
+              "record Child 16 9 1 Base", "member Child flags I64i 0 8 8 7 1 0 0",
+              "record Base 8 9 1 -", "member Base name U8i 1 0 8 2 1 0 0"]
+        def layout(lines):
+            path.write_text("\n".join(line.replace(" ","\t") for line in lines)+"\n")
+            return checked_records(path)
+        self.assertEqual(layout(rows),({"Base":8,"Child":16,"Leaf":24},{"Base","Child","Leaf"}))
+        for index,bad in [(3,"record Child 16 9 1 Opaque"),(3,"record Child 16 9 1 Leaf"),
+                          (4,"member Child flags I64i 0 7 8 7 1 0 0")]:
+            with self.subTest(case=bad):
+                self.assertEqual(layout(rows[:index]+[bad]+rows[index+1:]),({"Base":8},{"Base"}))
+
     def test_complete_forward(self):
         path=self.out/"kernel-types.tsv"
         empty=("AIWNIOS-KERNEL-TYPES-1\nrecord\tX\t0\t9\t0\t-\n"

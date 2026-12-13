@@ -376,6 +376,75 @@ SEGMENT_CASES = [
 ]
 
 
+# Integration cases for combined heap, record, inline and memory imports.
+# Native -F has no public CMeshFrame definition; the packed input uses
+# the same queue offsets as the independent forward-record fixture.
+HEAP_RECORD_CASES = [
+    ("I64 GControl(){CCtrl *h=CAlloc(sizeof(CCtrl)),*c=CAlloc(sizeof(CCtrl));h->next=h->last=c;"
+     "c->next=c->last=h;c->state=CAlloc(16);CtrlBttnDel(c);I64 ok=h->next==h && h->last==h;Free(h);"
+     "return ok;}",None),
+    ("GControl;",1),
+    ("I64 GKey(){CKeyDevEntry *h=CAlloc(sizeof(CKeyDevEntry)),*c=CAlloc(sizeof(CKeyDevEntry));"
+     "h->next=h->last=c;c->next=c->last=h;KeyDevRem(c);I64 ok=h->next==h && h->last==h;Free(h);return ok;}",None),
+    ("GKey;",1),
+    ("I64 GCD(){CDC *dc=CAlloc(sizeof(CDC));dc->body=CAlloc(24);dc->depth_buf=CAlloc(256);"
+     "I64 n=DCSize(dc);Free(dc->body);Free(dc->depth_buf);Free(dc);return n;}",None),
+    ("GCD;",984),
+    ("I64 GOV(){CMathODE *o=CAlloc(sizeof(CMathODE));o->state=CAlloc(8);o->array_base=CAlloc(80);"
+     "I64 n=ODESize(o);Free(o->state);Free(o->array_base);Free(o);return n;}",None),
+    ("GOV;",664),
+    ("I64 GJob(){CJob *c=CAlloc(sizeof(CJob));c->aux_str=CAlloc(8);JobDel(c);return 51;}",None),
+    ("GJob;",51),
+    ("I64 GJobQ(I64 k){CJob *h=CAlloc(sizeof(CJob)),*c=CAlloc(sizeof(CJob));h->next=h->last=c;"
+     "c->next=c->last=h;c->aux_str=CAlloc(7);c->job_code=1;c->msg_code=2;c->aux1=19;if(k)JobQueDel(h);"
+     "else SysMacroStripKey(h,19,0);I64 ok=h->next==h && h->last==h;Free(h);return ok;}",None),
+    ("GJobQ(0);",1),
+    ("GJobQ(1);",1),
+    ("I64 GDocBuf(){CDoc *d=CAlloc(sizeof(CDoc));"
+     "CDocBin *h=CAlloc(sizeof(CDocBin)),*b=CAlloc(sizeof(CDocBin));h->next=h->last=b;b->next=b->last=h;"
+     "b->use_cnt=2;b->tag=CAlloc(13);b->data=CAlloc(128);DocBinDel(d,b);I64 n=b->use_cnt;DocBinDel(d,b);"
+     "n=10*n+(h->next==h && h->last==h);Free(h);Free(d);return n;}",None),
+    ("GDocBuf;",11),
+    ("I64 GDHistory(){CDoc *d=CAlloc(sizeof(CDoc));CDocUndo *u=CAlloc(sizeof(CDocUndo));"
+     "u->body=CAlloc(16);DocUndoDel(d,u);Free(d);return 51;}",None),
+    ("GDHistory;",51),
+    ("I64 GDop(I64 k){CDoc *d=CAlloc(sizeof(CDoc));CDocEntry *x=CAlloc(sizeof(CDocEntry));"
+     "d->head.next=d->head.last=x;x->last=x->next=d;x->de_flags=1;x->tag=CAlloc(17);d->cur_entry=x;"
+     "I64 n=DocEntrySize(d,x);if(k==0)DocEntryDel(d,x);if(k==1)DocDelToNum(d,1);"
+     "if(k==2)DocDelToEntry(d,x,1);if(k==3)EdLineDel(d);"
+     "n=10*n+(d->head.next==d && d->head.last==d && d->cur_entry==d);Free(d);return n;}",None),
+    ("GDop(0);",5281),
+    ("GDop(1);",5281),
+    ("GDop(2);",5281),
+    ("GDop(3);",5281),
+    ("I64 GMesh(I64 k){U8 *e=CAlloc(368),*p=CAlloc(68),*t=CAlloc(64);I64 *a=e+172,*b=e+256;*a=a[1]=p;"
+     "*b=b[1]=t;*p(I64 *)=*(p+8)(I64 *)=a;*t(I64 *)=*(t+8)(I64 *)=b;*(p+64)(I32 *)=1;*(t+36)(I32 *)=1;"
+     "*(t+40)(I64 *)=p;*(t+48)(I64 *)=p;*(t+56)(I64 *)=p;if(k==0){MeshTriDel(e,t);MeshVertexDel(e,p);"
+     "}if(k==1)MeshClipDel(e);if(k==2)MeshCleanUp(e);if(k==3)MeshVertexDel(e,p);"
+     "I64 n=(*a==a && a[1]==a && *b==b && b[1]==b);Free(e);return n;}",None),
+    ("GMesh(0);",1),
+    ("GMesh(1);",1),
+    ("GMesh(2);",1),
+    ("GMesh(3);",1),
+    ("I64 GHashed(){CHashSrcSym *h=CAlloc(sizeof(CHashSrcSym));h->str=CAlloc(11);I64 n=HashEntrySize2(h);"
+     "Free(h->str);Free(h);return n;}",None),
+    ("GHashed;",144),
+    ("I64 GTabled(){CHashTable *t=CAlloc(sizeof(CHashTable));CHashSrcSym *h=CAlloc(sizeof(CHashSrcSym));"
+     "h->str=CAlloc(11);t->body=CAlloc(8);t->body[0]=h;I64 n=HashTableSize2(t);Free(t->body);Free(h->str);"
+     "Free(h);Free(t);return n;}",None),
+    ("GTabled;",224),
+    ("I64 GLex(){CCmpCtrl *cc=CAlloc(sizeof(CCmpCtrl));"
+     "CLexFile *a=CAlloc(sizeof(CLexFile)),*b=CAlloc(sizeof(CLexFile));cc->lex_prs_stk=a;"
+     "cc->lex_include_stk=b;a->last_U16=64;LexPopRestore(cc);"
+     "I64 ok=!cc->lex_prs_stk && cc->last_U16==64 && b->last_U16==64;Free(b);Free(cc);return ok;}",None),
+    ("GLex;",1),
+    ("I64 GMems(){CHashClass *c=CAlloc(sizeof(CHashClass));CMemberLst *m=CAlloc(sizeof(CMemberLst));"
+     "c->member_lst_and_root=m;m->str=CAlloc(17);I64 n=MemberLstSize(c);Free(m->str);Free(m);Free(c);"
+     "return n;}",None),
+    ("GMems;",272),
+]
+
+
 GRAPH_CASES = [
     ("I64 GTree(){CDirEntry *a=CAlloc(sizeof(CDirEntry)),*b=CAlloc(sizeof(CDirEntry)),"
      "*c=CAlloc(sizeof(CDirEntry));I64 n;a->next=b;a->attr=RS_ATTR_DIR;a->sub=c;"
@@ -831,6 +900,8 @@ def main():
                            env=options["env"], check=True, timeout=30)
             persistent_cases(args.native.resolve(), native, env, java, options,
                              "heap-exports", HEAP_CASES, b"session 16 5 51\ndefinitions 18")
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "heap-records", HEAP_RECORD_CASES, b"session 21 0 272\ndefinitions 14")
             subprocess.run([*java[:-1], "aiwnios.runtime.OwnedResultOracle"], cwd=isolate,
                            env=options["env"], check=True, timeout=30)
             persistent_cases(args.native.resolve(), native, env, java, options,

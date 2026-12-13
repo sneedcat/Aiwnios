@@ -20,7 +20,38 @@ public final class HeapServiceOracle {
         return p;
     }
 
+    private static void siblingLease() {
+        try(var data=DataHeap.shared(1024*1024); var app=data.enter(data.registerHeap())) {
+            var blocks=new DataHeap.GuestBlocks();
+            long record=DataHeap.guestAlloc(32,0);
+            if(!blocks.add(record)) throw new AssertionError("Missing record");
+            long child=register(blocks,0), other=register(blocks,0);
+            var pair=new Checked.Shape(32);
+            pair.fields.put(0L,new Checked.Shape(8));
+            pair.fields.put(16L,new Checked.Shape(8));
+            LiveDataMemory.store(record,record+8,8);
+            LiveDataMemory.store(record+16,child,8);
+            LiveDataMemory.store(record+24,other,8); // untyped sibling
+            try(var call=new Checked.Scope(new long[]{32},new Object[]{record},new Checked.Shape[]{pair})) {
+                call.bindHeap(blocks.new Access(null,()->true,true,true));
+                Checked.load64(record); // interior alias, not a new block
+                reject(()->Checked.freeOwned(record+8));
+                Checked.load64(record+24);
+                reject(()->Checked.sizeOwned(other));
+                Checked.load64(record+16);
+                Checked.freeOwned(child);
+                Checked.Memory.MemCpy(record+16,record+24,8);
+                Checked.load64(record+16);
+                reject(()->Checked.freeOwned(other)); // modified via bulk copy
+                Checked.freeOwned(record);
+                reject(()->Checked.load64(record+16));
+            }
+            if(!blocks.release(other)) throw new AssertionError("Scalar became an allocation grant");
+        }
+    }
+
     public static void main(String[] args) {
+        siblingLease();
         reject(()->Checked.freeOwned(0));
         reject(()->Checked.sizeOwned(0));
         try(var data=DataHeap.shared(1024*1024)) {

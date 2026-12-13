@@ -156,6 +156,18 @@ def checked_records(path):
             records[name]=size
             if any(row[0] for row in members):
                 graphs.add(name)
+    # Inherited fields are not repeated in a derived Cmp record. A valid
+    # parent occupies an unmodified prefix, never a union or overlapping
+    # child field. Visit by size so opaque bases and cycles fail closed.
+    for name in sorted(records,key=records.__getitem__):
+        base=layouts[name][2]
+        if base=="-": continue
+        if (base not in records or records[base]>=records[name] or
+                any(width and off<records[base] for _,off,width,*_ in fields[name])):
+            del records[name]
+            graphs.discard(name)
+        else:
+            embedded.setdefault(name,[]).append((base,records[base],[(0,1)]))
     while True:
         extra={name for name,children in embedded.items() if name in records and name not in graphs and
                any(t in graphs and w==records[t] and len(dims)==1 for t,w,dims in children)}

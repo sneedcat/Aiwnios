@@ -32,10 +32,10 @@ def metadata(jar, jdk, work):
     image.mkdir()
     with zipfile.ZipFile(jar) as bundle:
         projected = bundle.read("HcrtBounded_DolDoc.class")
-        if b"air/runtime/NativeMemory" in projected or b"aiwnios/runtime/GuestArena" not in projected:
-            raise ValueError("Unbounded memory import in projected class")
+        if b"air/runtime/NativeMemory" in projected or b"aiwnios/runtime/GuestArena" in projected or b"aiwnios/runtime/BoundedLinks" not in projected:
+            raise ValueError("Unbounded or GuestArena memory import in projected class")
         stat = [v.split("\t") for v in bundle.read("hcrt-auto.tsv").decode("ascii").splitlines()[1:]]
-        fingerprint = "linear:" + hashlib.sha256(projected).hexdigest()
+        fingerprint = "heap:" + hashlib.sha256(projected).hexdigest()
         if {v[0] for v in stat if v[1:] == ["HcrtBounded_DolDoc","emitted",fingerprint]} != {"DocNew","DocDel","ChkDollarBufSize","DocRst"}:
             raise ValueError("Bounded automatic links do not match projected class")
         records = bundle.read("hcrt-links.tsv").decode("ascii").splitlines()

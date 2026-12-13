@@ -50,7 +50,7 @@ public final class PromptHost {
     private record Forward(int slot, java.lang.invoke.VolatileCallSite site) {}
 
     private static final class Session {
-        GuestArena arena;
+        final BoundedLinks.Cache boundedCache=new BoundedLinks.Cache();
         final Map<String,Forward> forwards=new LinkedHashMap<>();
         final DataHeap heap;
         final GuestTerminal terminal;
@@ -526,13 +526,21 @@ public final class PromptHost {
     }
 
     private static long hostPointer(long value) {
-        if(value>>>56==0x3a) throw new SourceFailure("Guest offset cannot enter native host code");
+        if(value!=0 && DataHeap.currentOwner().hiddenApplication(value))
+            throw new SourceFailure("Foreign application pointer cannot enter host code");
         return value;
     }
-    private static final MethodHandle HOST_POINTER;
+    private static long kernelDocumentPointer(long value) {
+        if(value!=0 && DataHeap.currentOwner().isApplicationOwned(value))
+            throw new SourceFailure("Application record cannot enter native host code");
+        return hostPointer(value);
+    }
+    private static final MethodHandle HOST_POINTER, KERNEL_DOC_POINTER;
     static {
         try {
             HOST_POINTER=MethodHandles.lookup().findStatic(PromptHost.class,"hostPointer",
+                MethodType.methodType(long.class,long.class));
+            KERNEL_DOC_POINTER=MethodHandles.lookup().findStatic(PromptHost.class,"kernelDocumentPointer",
                 MethodType.methodType(long.class,long.class));
         } catch(ReflectiveOperationException ex) {throw new ExceptionInInitializerError(ex);}
     }
@@ -617,7 +625,7 @@ public final class PromptHost {
     private static void registerExport(Session s,KernelExports.Target target,boolean guestMemory) throws ReflectiveOperationException {
         var fn=target.signature();
         var handle=target.handle();
-        if(fn.name().equals("MAlloc") || fn.name().equals("CAlloc") || fn.name().equals("DirCur") || fn.name().equals("StrNew") ||
+        if(fn.name().equals("DirCur") || fn.name().equals("StrNew") ||
              fn.name().startsWith("Mat4x4") && fn.name().endsWith("New")) {
             var lookup=MethodHandles.lookup();
             var unary=MethodType.methodType(long.class,Session.class,long.class);
@@ -927,10 +935,11 @@ public final class PromptHost {
             registerExport(s,KernelExports.target(name,lookup.findStatic(LiveDataMemory.class,method,
                 KernelExports.signature(name).descriptor())),true);
         }
-        for(var name:List.of("MAlloc","CAlloc","MSize")) {
-            var method=lookup.findStatic(DataHeap.class,name.equals("MSize")?"msize":"guestAlloc",KernelExports.signature(name).descriptor());
-            registerExport(s,KernelExports.target(name,method));
-        }
+        for(var name:List.of("MAlloc","CAlloc"))
+            registerExport(s,KernelExports.target(name,lookup.findVirtual(DataHeap.GuestBlocks.class,"allocate",
+                KernelExports.signature(name).descriptor()).bindTo(s.ownedBlocks)));
+        registerExport(s,KernelExports.target("MSize",lookup.findStatic(DataHeap.class,"msize",
+            KernelExports.signature("MSize").descriptor())),true);
         registerExport(s,KernelExports.target("StrNew",lookup.findStatic(GuestStrings.class,"strNew",
             KernelExports.signature("StrNew").descriptor())));
         registerExport(s,KernelExports.target("Unix2CDate",kernelMethod(s,"Unix2CDate",long.class,1)));
@@ -947,7 +956,7 @@ public final class PromptHost {
         registerExport(s,KernelExports.target("DirCur",lookup.findStatic(GuestHostIO.class,"saveDirectory",
             KernelExports.signature("DirCur").descriptor())));
         registerExport(s,KernelExports.target("Free",lookup.findStatic(PromptHost.class,"freeAllocation",
-            MethodType.methodType(void.class,Session.class,long.class)).bindTo(s)));
+            MethodType.methodType(void.class,Session.class,long.class)).bindTo(s)),true);
         var result=MethodType.methodType(long.class);
         long pointer=(long)s.typeInfo.invokeExact(0L,20L);
         registerPlatform(s,"Fs",lookup.findStatic(PromptHost.class,"currentTask",result),
@@ -1080,8 +1089,11 @@ public final class PromptHost {
             regWrite.descriptor().appendParameterTypes(long[].class).insertParameterTypes(0,Session.class)).bindTo(s);
         registerVariadic(s,regWrite,rewrite);
         for(var target:DesktopLinks.bind(s.guest.getClassLoader(),s.platformFunctions.keySet(),checkpoint,
-                lookup.findStatic(graphics,"graphics",MethodType.methodType(long.class))))
+                lookup.findStatic(graphics,"graphics",MethodType.methodType(long.class)))) {
             registerExport(s,target);
+            if(Boolean.getBoolean("hcrt.verifyExports"))
+                System.err.println("hcrt-desktop "+target.signature().name());
+        }
         var globals=(Map<?,?>)lookup.findStatic(graphics,"promptGlobals",MethodType.methodType(Map.class)).invokeExact();
         if(!globals.isEmpty()) s.queue=new JobQueue(s,graphics);
         for(var item:globals.entrySet())
@@ -1105,10 +1117,14 @@ public final class PromptHost {
         catch(ClassNotFoundException noDolDoc) {return;}
         var document=new Parameter(pointer,"CDoc",1);
         var boolType=new Parameter(bool,null,0);
-        var cursor=lookup.findStatic(doc,"DocCursor",MethodType.methodType(long.class,long.class,long.class));
+        var cursor=MethodHandles.filterArguments(
+            lookup.findStatic(doc,"DocCursor",MethodType.methodType(long.class,long.class,long.class)),
+            1,KERNEL_DOC_POINTER);
         registerPlatform(s,"DocCursor",cursor,boolType,word,List.of(boolType,document),
             settingsCarriers,settingsDefaults);
-        var clear=lookup.findStatic(doc,"DocClear",MethodType.methodType(void.class,long.class,long.class));
+        var clear=MethodHandles.filterArguments(
+            lookup.findStatic(doc,"DocClear",MethodType.methodType(void.class,long.class,long.class)),
+            0,KERNEL_DOC_POINTER);
         registerPlatform(s,"DocClear",MethodHandles.filterReturnValue(clear,MethodHandles.constant(long.class,0L)),
             new Parameter(voidType,null,0),word,List.of(document,boolType),settingsCarriers,settingsDefaults);
         var getChar=lookup.findStatic(input,"GetChar",MethodType.methodType(long.class,long.class,long.class,long.class));
@@ -1774,11 +1790,10 @@ public final class PromptHost {
         return new String(chars,0,chars.length-1,StandardCharsets.ISO_8859_1);
     }
 
-    static GuestArena guestArena() {
+    static Object callBounded(MethodHandle body,KernelExports.Prototype fn,Object[] args) throws Throwable {
         var s=current();
         if(s.task!=currentTask() || s.heap!=DataHeap.currentOwner()) throw new SourceFailure("Foreign AOT task");
-        if(s.arena==null) s.arena=new GuestArena(s.heap,s.task);
-        return s.arena;
+        return BoundedLinks.call(s.heap,s.task,s.ownedBlocks,s.boundedCache,body,fn,args);
     }
     static byte[] desktopString(long address) {return cString(current(),address);}
 
@@ -1949,7 +1964,10 @@ public final class PromptHost {
         // A platform service can have the same spelling and J carrier as a
         // HolyC routine but a different pointee ABI. Keep the two owners distinct.
         var exports=new LinkedHashMap<String,ProgramLinker.Export>();
+        boolean audit=Boolean.getBoolean("hcrt.verifyExports");
         for(var d:image.data.values()) {
+            if(audit) System.err.printf("hcrt-storage %s %s%n",d.name(),
+                d.address()==0?"unbound":d.owned()?"session":s.hostStorage.containsKey(d.name())?"host":"boot");
             if(d.address()==0) continue;
             var type=new Parameter(d.raw(),d.raw()==9 || s.externalRecordNames.contains(d.type()) ? d.type():null,d.stars());
             var carrier=d.raw()==10 && d.stars()==0 ? AirWordClass.Type.F64 : AirWordClass.Type.I64;
@@ -1962,6 +1980,7 @@ public final class PromptHost {
         var first=s.functions.size();
         for(var target:KernelExports.automatic(s.guest.getClassLoader(),s.platformFunctions.keySet(),image)) {
             var fn=target.signature();
+            if(audit) System.err.println("hcrt-automatic "+fn.name());
             if(s.platformGlobals.containsKey(fn.name()))
                 throw new IllegalStateException("Duplicate guest symbol: "+fn.name());
             if(fn.variadic()) {
@@ -2027,6 +2046,8 @@ public final class PromptHost {
                 for(int i=0;i<f.parameters().size();i++) defaults.append(f.defaults().containsKey(i)?'1':'0');
                 System.err.printf("hcrt-bound %s %s %s%n",e.getKey(),f.handle().type().descriptorString(),defaults);
             }
+            for(var e:s.variadicTargets.entrySet())
+                System.err.printf("hcrt-variadic %s %s%n",e.getKey(),e.getValue().type().descriptorString());
             s.reportedExports=true;
         }
         var allGlobals=new ArrayList<>(s.platformGlobals.values());
@@ -2475,6 +2496,7 @@ public final class PromptHost {
                 if(terminal!=null) terminal.registerStrings(strings);
                 var session=new Session(data,guest,lexer,program,platform,bitmap,heap,continuous,terminal,environment.registry());
                 if(ACTIVE.get()!=null) throw new IllegalStateException("Prompt context is already active");
+                try(var domain=session.ownedBlocks.enter(task)) {
                 ACTIVE.set(session);
                 try {
                     if(continuous) {
@@ -2502,9 +2524,9 @@ public final class PromptHost {
                     if(session.queue!=null) session.queue.close();
                     session.jobs.close();
                     for(var publication:session.code.reversed()) publication.close();
-                    if(session.arena!=null) session.arena.close();
                     ACTIVE.remove();
                     LoopHost.clearCompiler();
+                }
                 }
             } finally { data.retireHeap(heap); }
         }

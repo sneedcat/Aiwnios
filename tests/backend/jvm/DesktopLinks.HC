@@ -31,21 +31,11 @@ I64 CheckDesktopLinks() {
   doc->dollar_buf[0]=42;
   ChkDollarBufSize(doc);
   "LINK expand %d %d\n",doc->dollar_buf_size,doc->dollar_buf[0];
-  // Make a live text entry entirely in guest memory. Transfer the two
-  // scratch allocations into the ring, without a host allocator or tag.
-  scratch=DocNew;
-  tag=scratch->dollar_buf;
-  scratch->dollar_buf=NULL;
-  DocDel(scratch);
+  // Allocate a live text entry directly on the shared DataHeap via CAlloc
+  // and link it into the DocNew document; DocRst must release both cleanly.
+  tag=CAlloc(2);
   tag[0]='A';tag[1]=0;
-  scratch=DocNew;
-  while (scratch->dollar_buf_size<sizeof(CDocEntry)) {
-    scratch->dollar_buf_ptr=scratch->dollar_buf_size-2;
-    ChkDollarBufSize(scratch);
-  }
-  entry=scratch->dollar_buf;
-  scratch->dollar_buf=NULL;
-  DocDel(scratch);
+  entry=CAlloc(sizeof(CDocEntry));
   entry->type=DOCT_TEXT;
   entry->de_flags=DOCEF_TAG;
   entry->tag=tag;

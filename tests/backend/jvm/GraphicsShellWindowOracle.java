@@ -563,7 +563,7 @@ public final class GraphicsShellWindowOracle {
             output.println("DESKTOP_TRACE\n"+transcript+"END_DESKTOP_TRACE");
             if(!transcript.contains("=85\n") || !transcript.contains("=51\n") ||
                transcript.lines().filter(line->line.startsWith("Compiler:")).count()!=5 ||
-               !transcript.contains("Compiler: Guest offset cannot enter native host code") ||
+               !transcript.contains("Compiler: Application record cannot enter native host code") ||
                !transcript.contains("Compiler: Desktop PIXEL:") ||
                !transcript.contains("Compiler: Desktop SCROLL:") ||
                !transcript.contains("Compiler: Bounded guest: Address outside guest region") ||

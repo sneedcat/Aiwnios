@@ -5,6 +5,8 @@ import java.lang.classfile.*;
 import java.lang.classfile.instruction.*;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.MethodTypeDesc;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -15,15 +17,16 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.*;
 
-/** Relink the already compiled AIR code of a trusted boot module. Only the
- * memory/service imports change. The original boot class is left untouched;
- * the prompt never calls its unchecked native memory ABI with live data. */
-final class BoundedLinks {
+/** Relink the already compiled AIR code of a trusted boot module directly onto
+ * checked DataHeap memory (no separate GuestArena). Only memory/service imports
+ * change; the original boot class is left untouched and the prompt never calls
+ * its unchecked native memory ABI with live application data. */
+public final class BoundedLinks {
     private static final String ALLOC="aiwnios/runtime/DataHeap.objectPart:(JJ)J";
     private static final String FREE="aiwnios/runtime/HcrtDolDoc.free:(J)V";
-    private static final ClassDesc REGION=GuestArena.class.describeConstable().orElseThrow();
+    private static final ClassDesc RUNTIME=BoundedLinks.class.describeConstable().orElseThrow();
 
-    private enum Route { SELF, REGION, VALUE, UNAVAILABLE }
+    private enum Route { SELF, RUNTIME, VALUE, UNAVAILABLE }
     private static String key(InvokeInstruction edge) {
         return edge.owner().asInternalName()+"."+edge.name().stringValue()+":"+edge.type().stringValue();
     }
@@ -35,7 +38,7 @@ final class BoundedLinks {
         }
         if(owner.equals(edge.owner().asInternalName())) return Route.SELF;
         return switch(key(edge)) {
-            case ALLOC, FREE, "aiwnios/runtime/HcrtDolDoc.copy:(JJJ)J",
+            case ALLOC, FREE, "aiwnios/runtime/HcrtDolDoc.copy:(JJJ)J","aiwnios/runtime/HcrtDolDoc.allocSize:(J)J",
                  "aiwnios/runtime/HcrtDolDoc.stringCopy:(JJ)J","aiwnios/runtime/HcrtDolDoc.blkdev:()J",
                  "aiwnios/runtime/HcrtDolDoc.length:(J)J","aiwnios/runtime/HcrtDolDoc.checkViewerPath:(JJ)V",
                  "air/runtime/ModuleBlobs.address:(Ljava/lang/Class;ILjava/lang/String;I)J",
@@ -48,7 +51,7 @@ final class BoundedLinks {
                  "air/runtime/NativeMemory.store64:(JJ)V","air/runtime/NativeMemory.store32:(JJ)V",
                  "air/runtime/NativeMemory.store16:(JJ)V","air/runtime/NativeMemory.store8:(JJ)V",
                  "air/runtime/NativeMemory.storeF64:(JD)V","air/runtime/NativeMemory.bitOp:(JJI)J",
-                 "air/runtime/NativeMemory.bitOpFrame:(JJIJJ)J" -> Route.REGION;
+                 "air/runtime/NativeMemory.bitOpFrame:(JJIJJ)J" -> Route.RUNTIME;
             case "aiwnios/runtime/HcrtTaskRuntime.breakUnlock:(J)J", "HcrtCompiledGraphics.Blink:(D)J",
                  "aiwnios/runtime/HcrtDolDoc.leftClick:()J","aiwnios/runtime/HcrtDolDoc.seconds:()D",
                  "java/lang/Double.doubleToRawLongBits:(D)J","java/lang/Double.longBitsToDouble:(J)D",
@@ -73,7 +76,7 @@ final class BoundedLinks {
             var type=edge.typeSymbol();
             switch(route(original,edge)) {
                 case SELF -> code.invokestatic(next,name,type);
-                case REGION -> code.invokestatic(REGION,name,type);
+                case RUNTIME -> code.invokestatic(RUNTIME,name,type);
                 case VALUE -> code.with(item);
                 case UNAVAILABLE -> {
                     // A UI, device, file or callback edge in an untaken branch
@@ -92,7 +95,7 @@ final class BoundedLinks {
     }
 
     private static String digest(byte[] bytes) {
-        try {return "linear:"+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}
+        try {return "heap:"+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}
         catch(java.security.NoSuchAlgorithmException e) {throw new AssertionError(e);}
     }
     private static boolean scalar(KernelExports.Type type) {
@@ -185,7 +188,311 @@ final class BoundedLinks {
         return KernelExports.target(fn.name(),MethodHandles.insertArguments(adapter,0,body,fn)
             .asCollector(Object[].class,fn.args().size()).asType(fn.descriptor()));
     }
+
     private static Object invoke(MethodHandle body,KernelExports.Prototype fn,Object[] args) throws Throwable {
-        return PromptHost.guestArena().call(body,fn,args);
+        return PromptHost.callBounded(body,fn,args);
+    }
+
+    // ---- Checked DataHeap runtime for projected AIR modules ----
+
+    private record LiteralKey(Class<?> owner,int index) {}
+
+    /** Per-session cache for read-only literal blobs and blkdev projection in DataHeap. */
+    static final class Cache {
+        final HashMap<LiteralKey,Long> literals=new HashMap<>();
+        long blkdevAddress;
+        long blkdevTmpValue;
+    }
+
+    private static final class Call {
+        final DataHeap owner;
+        final DataHeap.GuestBlocks application;
+        final Cache cache;
+        final long task,flags,breakBit;
+        final String creating;
+        final ArrayDeque<Long> frames=new ArrayDeque<>();
+        final ArrayList<Long> created=new ArrayList<>();
+        final HashSet<Long> createdSet=new HashSet<>();
+        final LinkedHashSet<Long> pendingFrees=new LinkedHashSet<>();
+        final HashMap<Long,byte[]> savedBlocks=new HashMap<>();
+        final HashMap<Long,byte[]> inputs=new HashMap<>();
+        int budget=1_000_000;
+
+        Call(DataHeap owner,DataHeap.GuestBlocks application,Cache cache,long task,String creating) {
+            this.owner=owner;
+            this.application=application;
+            this.cache=cache;
+            this.task=task;
+            this.creating=creating;
+            this.flags=task+KernelTypes.taskFlagsOffset("task_flags");
+            this.breakBit=KernelTypes.integerLiteral("TASKf_BREAK_LOCKED");
+        }
+    }
+
+    private static final ThreadLocal<Call> CURRENT=new ThreadLocal<>();
+
+    private static Call active() {
+        var c=CURRENT.get();
+        if(c==null || c.owner!=DataHeap.currentOwner())
+            throw new IllegalStateException("Inactive bounded DataHeap call");
+        if(--c.budget<0) throw new IllegalStateException("Guest memory operation budget exhausted");
+        return c;
+    }
+
+    static Object call(DataHeap owner,long task,DataHeap.GuestBlocks application,Cache cache,
+                       MethodHandle body,KernelExports.Prototype fn,Object[] args) throws Throwable {
+        // Projected modules have no scheduling or callback edges. Hold the
+        // DataHeap monitor once for transactional rollback on failure.
+        synchronized(owner) {
+            if(CURRENT.get()!=null || owner!=DataHeap.currentOwner() || task!=air.runtime.TaskContext.load(0,0xf0))
+                throw new PromptHost.SourceFailure("Foreign AOT entry");
+            String creating=fn.result().depth()==1 ? fn.result().name() : null;
+            var call=new Call(owner,application,cache,task,creating);
+            long beforeFlags=owner.load(call.flags,4);
+            try {
+                for(int i=0;i<args.length;i++) {
+                    var t=fn.args().get(i);
+                    long value=(long)args[i];
+                    if(t.depth()==0 || value==0) continue;
+                    if(t.name().equals("CTask")) {
+                        if(value!=task) throw new IllegalArgumentException("Expected current task");
+                    } else if(t.name().equals("U8i")) {
+                        call.inputs.put(value,PromptHost.desktopString(value));
+                    } else if(!application.contains(value) || owner.payloadSize(value)<KernelTypes.recordBytes(t.name())) {
+                        throw new IllegalArgumentException("Unknown guest record");
+                    }
+                }
+                CURRENT.set(call);
+                Object result=body.invokeWithArguments(args);
+                if(!call.frames.isEmpty()) throw new IllegalStateException("Unbalanced guest frames");
+                if(creating!=null && (long)result!=0) {
+                    long r=(long)result;
+                    if(!application.contains(r) || call.pendingFrees.contains(r) ||
+                       owner.payloadSize(r)<KernelTypes.recordBytes(creating))
+                        throw new IllegalStateException("Invalid guest record result");
+                }
+                for(long p:call.pendingFrees) {
+                    if(!application.release(p)) throw new IllegalStateException("Invalid guest free");
+                }
+                return result;
+            } catch(Throwable failure) {
+                long mask=1L<<call.breakBit;
+                owner.store(call.flags,(owner.load(call.flags,4)&~mask)|(beforeFlags&mask),4);
+                while(!call.frames.isEmpty()) DataHeap.leaveFrame(call.frames.pop());
+                for(var entry:call.savedBlocks.entrySet()) {
+                    var view=owner.viewBase(entry.getKey());
+                    var bytes=entry.getValue();
+                    DataHeap.View.copy(MemorySegment.ofArray(bytes),0,view,0,bytes.length);
+                }
+                for(int i=call.created.size()-1;i>=0;i--) application.release(call.created.get(i));
+                if(failure instanceof RuntimeException)
+                    throw new PromptHost.SourceFailure("Bounded guest: "+failure.getMessage());
+                throw failure;
+            } finally {
+                while(!call.frames.isEmpty()) DataHeap.leaveFrame(call.frames.pop());
+                CURRENT.remove();
+            }
+        }
+    }
+
+    private static void checkNotPendingFree(Call c,long p) {
+        if(c.pendingFrees.isEmpty()) return;
+        long base=c.owner.blockBase(p);
+        if(base!=0 && c.pendingFrees.contains(base))
+            throw new IndexOutOfBoundsException("Address outside guest region");
+    }
+
+    private static void prepareWrite(Call c,long p) {
+        if(c.owner.isFrame(p)) return;
+        long base=c.owner.blockBase(p);
+        if(base==0 || c.pendingFrees.contains(base))
+            throw new IndexOutOfBoundsException("Address outside guest region");
+        if(!c.createdSet.contains(base) && !c.savedBlocks.containsKey(base)) {
+            c.savedBlocks.put(base,c.owner.viewBase(base).toArray(ValueLayout.JAVA_BYTE));
+        }
+    }
+
+    public static long load(int segment,long offset) {
+        if(segment!=0 || offset!=0xf0) throw new IllegalArgumentException("Unknown task segment");
+        return active().task;
+    }
+
+    public static long objectPart(long n,long task) {
+        var c=active();
+        if(task!=0 && task!=c.task) throw new IllegalArgumentException("Expected current task");
+        if(n<1) throw new IllegalArgumentException("Invalid guest allocation size");
+        long p=c.application.allocate(n,0);
+        if(p==0) throw new IllegalArgumentException("Guest heap exhausted");
+        c.created.add(p);
+        c.createdSet.add(p);
+        return p;
+    }
+
+    public static void free(long p) {
+        if(p==0) return;
+        var c=active();
+        if(!c.application.contains(p) || !c.pendingFrees.add(p))
+            throw new IllegalArgumentException("Invalid guest free");
+    }
+
+    public static long allocSize(long p) {
+        if(p==0) return 0;
+        var c=active();
+        checkNotPendingFree(c,p);
+        return DataHeap.msize(p);
+    }
+
+    public static long allocateFrame(long n,long pad) {
+        var c=active();
+        if(n<0 || pad<0) throw new IllegalArgumentException("Invalid guest frame");
+        long total=Math.addExact(n,pad);
+        if(total<1 || total>(1<<20)) throw new IllegalArgumentException("Invalid guest frame");
+        long p=DataHeap.enterFrame(Math.toIntExact(total));
+        if(p==0) throw new IllegalArgumentException("Guest stack exhausted");
+        c.frames.push(p);
+        return p;
+    }
+
+    public static void freeFrame(long p) {
+        var c=active();
+        if(c.frames.isEmpty() || c.frames.peek()!=p)
+            throw new IllegalStateException("Invalid guest frame");
+        c.frames.pop();
+        DataHeap.leaveFrame(p);
+    }
+
+    public static long blkdev() throws Throwable {
+        var c=active();
+        var accessor=MethodHandles.publicLookup().findStatic(Class.forName("aiwnios.runtime.HcrtTaskRuntime"),
+            "blkdevSegment",MethodType.methodType(MemorySegment.class));
+        var disk=(MemorySegment)accessor.invokeExact();
+        long off=KernelTypes.memberOffset("CBlkDevGlbls","tmp_filename");
+        long value=disk.get(ValueLayout.JAVA_LONG_UNALIGNED,off);
+        if(c.cache.blkdevAddress!=0 && c.cache.blkdevTmpValue==value) return c.cache.blkdevAddress;
+        byte[] mirror=new byte[(int)off+Long.BYTES];
+        long strPtr=value==0 ? 0 : c.owner.publishLiteral(PromptHost.desktopString(value));
+        MemorySegment.ofArray(mirror).set(ValueLayout.JAVA_LONG_UNALIGNED,off,strPtr);
+        long addr=c.owner.publishBlob(mirror,8);
+        c.cache.blkdevAddress=addr;
+        c.cache.blkdevTmpValue=value;
+        return addr;
+    }
+
+    public static long length(long p) {
+        long n=0;
+        while(loadU8(p+n)!=0) n++;
+        return n;
+    }
+
+    public static void checkViewerPath(long name,long flags) {
+        if(flags!=0 || length(name)>=256)
+            throw new IllegalArgumentException("Invalid guest pathname");
+    }
+
+    public static long address(Class<?> owner,int index,String hex,int align) {
+        var c=active();
+        var key=new LiteralKey(owner,index);
+        var known=c.cache.literals.get(key);
+        if(known!=null) return known;
+        if(index<0 || align<1 || align>16 || (align&(align-1))!=0 || hex.isEmpty() || hex.length()>1024)
+            throw new IllegalArgumentException("Invalid guest literal");
+        var data=HexFormat.of().parseHex(hex);
+        long p=c.owner.publishBlob(data,align);
+        c.cache.literals.put(key,p);
+        return p;
+    }
+
+    public static void DCDel(long dc) throws Throwable {
+        if(dc!=0) throw new IllegalArgumentException("Guest does not own a graphics device");
+        var release=MethodHandles.publicLookup().findStatic(Class.forName("HcrtCompiledGraphics"),
+            "DCDel",MethodType.methodType(void.class,long.class));
+        release.invokeExact(dc);
+    }
+
+    public static long stringCopy(long dst,long src) {
+        var c=active();
+        byte[] data=c.inputs.get(src);
+        if(data==null) {
+            int len=Math.toIntExact(length(src));
+            data=new byte[len+1];
+            for(int i=0;i<=len;i++) data[i]=(byte)loadU8(src+i);
+        }
+        prepareWrite(c,dst);
+        if(c.creating!=null) {
+            long base=c.owner.blockBase(dst);
+            if(base!=0 && c.createdSet.contains(base) &&
+               KernelTypes.byteArrayCapacity(c.creating,dst-base)<data.length)
+                throw new IllegalArgumentException("Input exceeds guest record field");
+        }
+        for(int i=0;i<data.length;i++) c.owner.store(dst+i,data[i]&0xffL,1);
+        return dst;
+    }
+
+    public static long copy(long dst,long src,long n) {
+        var c=active();
+        if(n==0) return dst;
+        if(n<0 || n>(1<<24)) throw new IndexOutOfBoundsException("Invalid guest copy size");
+        checkNotPendingFree(c,src);
+        prepareWrite(c,dst);
+        byte[] tmp=new byte[(int)n];
+        for(int i=0;i<tmp.length;i++) tmp[i]=(byte)loadU8(src+i);
+        for(int i=0;i<tmp.length;i++) c.owner.store(dst+i,tmp[i]&0xffL,1);
+        return dst;
+    }
+
+    private static long checkedLoad(long p,int mode) {
+        var c=active();
+        checkNotPendingFree(c,p);
+        try { return c.owner.load(p,mode); }
+        catch(IndexOutOfBoundsException e) { throw new IndexOutOfBoundsException("Address outside guest region"); }
+    }
+
+    private static void checkedStore(long p,long v,int width) {
+        var c=active();
+        prepareWrite(c,p);
+        try { c.owner.store(p,v,width); }
+        catch(IndexOutOfBoundsException e) { throw new IndexOutOfBoundsException("Address outside guest region"); }
+    }
+
+    public static long load64(long p) {return checkedLoad(p,8);}
+    public static long loadI32(long p) {return checkedLoad(p,0x14);}
+    public static long loadU32(long p) {return checkedLoad(p,4);}
+    public static long loadI16(long p) {return checkedLoad(p,0x12);}
+    public static long loadU16(long p) {return checkedLoad(p,2);}
+    public static long loadI8(long p) {return checkedLoad(p,0x11);}
+    public static long loadU8(long p) {return checkedLoad(p,1);}
+    public static double loadF64(long p) {return Double.longBitsToDouble(load64(p));}
+    public static void store64(long p,long v) {checkedStore(p,v,8);}
+    public static void store32(long p,long v) {checkedStore(p,v,4);}
+    public static void store16(long p,long v) {checkedStore(p,v,2);}
+    public static void store8(long p,long v) {checkedStore(p,v,1);}
+    public static void storeF64(long p,double v) {store64(p,Double.doubleToRawLongBits(v));}
+
+    public static long bitOpFrame(long p,long bit,int mode,long frame,long n) {
+        long selected=p+(bit>>3);
+        boolean locked=(mode>>>1)!=0 && (mode&1)!=0;
+        int width=locked?4:1;
+        if(n<width || Long.compareUnsigned((locked?selected&~3L:selected)-frame,n-width)>0)
+            throw new IndexOutOfBoundsException("Guest bit operation exceeds private frame");
+        return bitOp(p,bit,mode);
+    }
+
+    public static long bitOp(long p,long bit,int mode) {
+        var c=active();
+        int op=mode>>>1;
+        if(p==c.flags && bit==c.breakBit && op==1) {
+            long old=c.owner.load(p,4);
+            c.owner.store(p,old|(1L<<bit),4);
+            return old>>>bit&1L;
+        }
+        long a=p+(bit>>3), old=loadU8(a), mask=1L<<(bit&7);
+        switch(op) {
+            case 0 -> { }
+            case 1 -> store8(a,old|mask);
+            case 2 -> store8(a,old&~mask);
+            case 3 -> store8(a,old^mask);
+            default -> throw new IllegalArgumentException("Invalid guest bit operation");
+        }
+        return (old&mask)==0?0:1;
     }
 }

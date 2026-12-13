@@ -87,7 +87,7 @@ final class GuestJobs implements AutoCloseable {
                 running=Thread.currentThread();
             }
             // Yield and nested guest calls must not hold any registry lock.
-            try {
+            try(var access=owner.enterJob(payload)) {
                 if(cell!=null && !cell.matches(token,argument))
                     throw new IllegalStateException("Queued guest callback or payload changed");
                 return target.applyAsLong(argument);

@@ -18,7 +18,7 @@ def verify_smoke(stdout):
 
 RESOURCES = ("expression-argc.bin", "prompt-bitmap.bin", "kernel-types.tsv", "hcrt-functions.tsv", "hcrt-symbols.tsv")
 CLASSES = {
-    "HolyCLex", "HolyCLoop", "AirWordClass", "PromptHost", "LoopHost", "KernelTypes", "KernelExports", "HcrtSymbols", "GuestSymbols", "DesktopLinks", "GuestArena", "BoundedLinks", "HolyCKernelTypes",
+    "HolyCLex", "HolyCLoop", "AirWordClass", "PromptHost", "LoopHost", "KernelTypes", "KernelExports", "HcrtSymbols", "GuestSymbols", "DesktopLinks", "BoundedLinks", "HolyCKernelTypes",
     "LiveDataMemory", "LoopUnavailable", "GuestExceptions", "LexUnavailable", "HolyCLexHost", "CirLoopLowering", "CirWordLowering",
 }
 

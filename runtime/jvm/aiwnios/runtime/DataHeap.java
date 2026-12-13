@@ -145,6 +145,8 @@ public final class DataHeap implements AutoCloseable {
         boolean live = true;
         int jobPins;
         boolean privateJob, jobDeleted;
+        Object principal;
+        boolean sharedApplication;
         Block(Arena arena, MemorySegment payload, Heap heap, long total, Thread frameOwner, Page page) {
             this.arena = arena;
             this.payload = payload;
@@ -157,7 +159,12 @@ public final class DataHeap implements AutoCloseable {
             if(page!=null) throw new IllegalArgumentException("Use a checked view for a guest allocation");
             return payload;
         }
-        boolean accessible() { return !privateJob && (frameOwner == null || frameOwner == Thread.currentThread()); }
+        boolean visible() {
+            if(principal==null) return true;
+            var domain=domains.get();
+            return domain!=null && (domain.loan==this || domain.application!=null && domain.application.authorized(this));
+        }
+        boolean accessible() { return !privateJob && visible() && (frameOwner == null || frameOwner == Thread.currentThread()); }
         boolean contains(long ptr) { return Long.compareUnsigned(ptr - payload.address(), payload.byteSize()) < 0; }
     }
 
@@ -287,7 +294,7 @@ public final class DataHeap implements AutoCloseable {
             this.owner=owner;this.token=token;this.bytes=bytes;
         }
         private MemorySegment checked() {
-            if(token!=null && !token.live) throw new IllegalStateException("Expired guest allocation");
+            if(token!=null && (!token.live || !token.visible())) throw new IllegalStateException("Expired or foreign guest allocation");
             return bytes;
         }
         boolean sameAllocation(View other) {
@@ -410,16 +417,24 @@ public final class DataHeap implements AutoCloseable {
     /** Private image constants are visible only through bounded read-only
      * projections, never the writable allocation or free tables. */
     synchronized long publishLiteral(byte[] bytes) {
-        checkOpen();
         if(bytes.length<1 || bytes.length>(1<<20) || bytes[bytes.length-1]!=0)
             throw new IllegalArgumentException("Invalid guest literal");
+        return publishBlob(bytes, 1);
+    }
+
+    synchronized long publishBlob(byte[] bytes, int align) {
+        checkOpen();
+        if(bytes.length<1 || bytes.length>(1<<20) || align<1 || align>16 || (align&(align-1))!=0)
+            throw new IllegalArgumentException("Invalid guest blob");
         if(bytes.length>limit-committed)
             throw new IllegalStateException("Data-heap budget exhausted");
         if(literalArena==null) literalArena=arena();
-        var payload=literalArena.allocateFrom(ValueLayout.JAVA_BYTE,bytes).asReadOnly();
+        var payload=literalArena.allocate(bytes.length, align);
+        MemorySegment.copy(MemorySegment.ofArray(bytes), 0, payload, 0, bytes.length);
+        var ro=payload.asReadOnly();
         committed+=bytes.length;
-        long base=payload.address();
-        publishReadOnly(base,bytes.length,(p,mode)->loadSegment(payload,p-base,mode));
+        long base=ro.address();
+        publishReadOnly(base,bytes.length,(p,mode)->loadSegment(ro,p-base,mode));
         return base;
     }
 
@@ -541,58 +556,28 @@ public final class DataHeap implements AutoCloseable {
         return entry.getValue();
     }
 
-    /** A task's bounded AOT address space. These virtual addresses are not
-     * DataHeap allocations, native addresses or arguments to host Free.
-     * Only guest scalar access and explicit byte borrows can resolve them. */
-    private final ThreadLocal<Linear> linear=new ThreadLocal<>();
-    private static final java.util.concurrent.atomic.AtomicLong nextLinear=
-        new java.util.concurrent.atomic.AtomicLong(0x3a00_0000_0000_0000L);
-    final class Linear implements AutoCloseable {
-        final long base;
-        final MemorySegment bytes;
-        private Linear(int size) {
-            base=nextLinear.getAndAdd(2L*size);
-            if(base>>>56!=0x3a) throw new IllegalStateException("Guest address space exhausted");
-            bytes=MemorySegment.ofArray(new byte[size]);
-        }
-        boolean contains(long address) {
-            return Long.compareUnsigned(address-base,bytes.byteSize())<0;
-        }
-        public void close() {
-            synchronized(DataHeap.this) {
-                if(linear.get()!=this) throw new IllegalStateException("Foreign guest region");
-                linear.remove();
-                committed-=bytes.byteSize();
-            }
-        }
-    }
-    synchronized Linear openLinear(int size) {
-        checkOpen();
-        if(currentOwner()!=this || linear.get()!=null || size<1 || size>limit-committed)
-            throw new IllegalStateException("Guest region unavailable or over budget");
-        var region=new Linear(size);
-        linear.set(region);
-        committed+=size;
-        return region;
-    }
     synchronized View guestTail(long pointer) {
-        var region=linear.get();
-        if(region!=null && region.contains(pointer))
-            return view(region.bytes.asSlice(pointer-region.base));
         return viewTail(pointer);
     }
 
+    synchronized long blockBase(long pointer) {
+        var block=containingBlock(pointer);
+        if(block==null || block.frameOwner!=null || block.principal==null) return 0;
+        return block.payload.address();
+    }
+
+    synchronized boolean isFrame(long pointer) {
+        var block=containingBlock(pointer);
+        return block!=null && block.frameOwner!=null;
+    }
+
     synchronized long load(long addr,int mode) {
-        if(addr>>>56==0x3a) {
-            var region=linear.get();
-            if(region!=null) return loadSegment(region.bytes,addr-region.base,mode);
-        }
         var block=scalarStorage(addr);
         if(block==null) return readStatic(addr,mode);
         return loadSegment(block,addr-block.address(),mode);
     }
 
-    private static long loadSegment(MemorySegment block,long offset,int mode) {
+    static long loadSegment(MemorySegment block,long offset,int mode) {
         return switch(mode) {
         case 1 -> Byte.toUnsignedLong(block.get(ValueLayout.JAVA_BYTE,offset));
         case 2 -> Short.toUnsignedLong(block.get(ValueLayout.JAVA_SHORT_UNALIGNED,offset));
@@ -608,13 +593,6 @@ public final class DataHeap implements AutoCloseable {
         ReadOnlyStore() {super("Read-only HCRT data symbol");}
     }
     synchronized void store(long addr,long bits,int width) {
-        if(addr>>>56==0x3a) {
-            var region=linear.get();
-            if(region!=null) {
-                storeSegment(region.bytes,addr-region.base,bits,width);
-                return;
-            }
-        }
         var block=scalarStorage(addr);
         if(block==null) {
             var entry=readOnly.floorEntry(addr);
@@ -625,7 +603,7 @@ public final class DataHeap implements AutoCloseable {
         storeSegment(block,addr-block.address(),bits,width);
     }
 
-    private static void storeSegment(MemorySegment block,long offset,long bits,int width) {
+    static void storeSegment(MemorySegment block,long offset,long bits,int width) {
         switch(width) {
         case 1 -> block.set(ValueLayout.JAVA_BYTE,offset,(byte)bits);
         case 2 -> block.set(ValueLayout.JAVA_SHORT_UNALIGNED,offset,(short)bits);
@@ -648,6 +626,46 @@ public final class DataHeap implements AutoCloseable {
     }
 
     static DataHeap currentOwner() { return active().owner; }
+
+    /** Hidden execution domain for ordinary guest payloads. Heap selection
+     * chooses a lifetime; it does not make the entire heap accessible.
+     * Re-entry replaces, rather than unions, the caller's permissions. */
+    private static final ThreadLocal<Domain> domains=new ThreadLocal<>();
+    static final class Domain implements AutoCloseable {
+        private final Domain previous=domains.get();
+        private final GuestBlocks application;
+        private final Block loan;
+        private final long task;
+        private Domain(GuestBlocks application,long task,Block loan) {
+            this.application=application;
+            this.task=task;
+            this.loan=loan;
+            domains.set(this);
+        }
+        @Override public void close() {
+            if(domains.get()!=this) throw new IllegalStateException("Guest domains closed out of order");
+            if(previous==null) domains.remove(); else domains.set(previous);
+        }
+    }
+
+    /** A scheduler grant covers just this pinned allocation, not every
+     * allocation owned by its producer, and cannot grant release rights. */
+    synchronized Domain enterJob(View payload) {
+        if(currentOwner()!=this || payload!=null && (payload.owner!=this || payload.token==null ||
+            !payload.token.live || payload.token.jobPins==0 || payload.token.privateJob))
+            throw new IllegalStateException("Unpinned or foreign job transfer");
+        return new Domain(null,0,payload==null ? null : payload.token);
+    }
+
+    synchronized boolean hiddenApplication(long address) {
+        var entry=blocks.floorEntry(address);
+        return entry!=null && entry.getValue().contains(address) && !entry.getValue().visible();
+    }
+
+    synchronized boolean isApplicationOwned(long address) {
+        var entry=blocks.floorEntry(address);
+        return entry!=null && entry.getValue().live && entry.getValue().contains(address) && entry.getValue().principal!=null;
+    }
 
     /** Capture the binding itself. A caller reusing a CTask address must not
      * inherit work assigned to the previous occupant of that address. */
@@ -926,6 +944,95 @@ public final class DataHeap implements AutoCloseable {
         private final Scope durable=active();
         private final DataHeap owner=durable.owner;
         private final Map<Long,Block> live=new HashMap<>();
+        private final Object principal=new Object();
+        private final Heap domainHeap;
+        private final Map<Block,Grant> grants=new HashMap<>();
+
+        GuestBlocks() {
+            synchronized(owner) {domainHeap=owner.heaps.get(durable.defaultHeap);}
+        }
+
+        Domain enter(long task) {
+            synchronized(owner) {
+                if(owner!=currentOwner() || owner.heaps.get(active().defaultHeap)!=domainHeap)
+                    throw new IllegalStateException("Retired or foreign guest domain");
+                return new Domain(this,task,null);
+            }
+        }
+
+        private boolean entered() {
+            var domain=domains.get();
+            return domain!=null && domain.application==this && owner==currentOwner();
+        }
+
+        /** An explicitly selected Adam allocation can outlive the sender.
+         * Privileged scheduler code names a recipient, never an address range. */
+        final class Grant implements AutoCloseable {
+            private final GuestBlocks recipient;
+            private final Block block;
+            private final boolean release;
+            private Grant(GuestBlocks recipient,Block block,boolean release) {
+                this.recipient=recipient;
+                this.block=block;
+                this.release=release;
+            }
+            @Override public void close() {
+                synchronized(owner) {recipient.grants.remove(block,this);}
+            }
+        }
+
+        Grant share(long address,GuestBlocks recipient,boolean release) {
+            synchronized(owner) {
+                var block=live.get(address);
+                if(!entered() || block==null || !block.live || !block.sharedApplication ||
+                   block.principal!=principal || owner!=recipient.owner || recipient==this ||
+                   recipient.domainHeap!=owner.heaps.get(recipient.durable.defaultHeap))
+                    throw new IllegalArgumentException("Expected a live kernel allocation and a distinct recipient");
+                var lease=new Grant(recipient,block,release);
+                if(recipient.grants.putIfAbsent(block,lease)!=null)
+                    throw new IllegalStateException("Guest allocation is already granted");
+                return lease;
+            }
+        }
+
+        // Ordinary guest allocations, not arbitrary managed return values,
+        // are reachable through checked AOT pointer fields. A shared block
+        // belongs to the actual boot Adam heap, not to the producing task.
+        long allocate(long bytes,long selector) {
+            synchronized(owner) {
+                if(!entered()) throw new IllegalStateException("Foreign allocation heap");
+                long target=selector==0 ? durable.defaultHeap : selector;
+                var adam=owner.bootSymbols.get("adam_task");
+                boolean kernel=false;
+                if(adam!=null && adam.size==Long.BYTES && target!=durable.defaultHeap) {
+                    long task=adam.reader.read(adam.address,8);
+                    if(task!=0) kernel=owner.boundTaskHeap(task)==owner.selectHeap(target);
+                }
+                if(!kernel && target!=durable.defaultHeap &&
+                   owner.boundTaskHeap(domains.get().task)!=owner.selectHeap(target))
+                    throw new IllegalArgumentException("Foreign task heap");
+                long address=guestAlloc(bytes,target);
+                if(address!=0) {
+                    var block=owner.lookup(address);
+                    if(!add(address)) throw new IllegalStateException("Duplicate live HolyC allocation");
+                    block.principal=principal;
+                    block.sharedApplication=kernel;
+                }
+                return address;
+            }
+        }
+
+        boolean authorized(Block b) {
+            return b!=null && b.live && !b.privateJob && b.frameOwner==null &&
+                   (live.get(b.payload.address())==b || grants.containsKey(b));
+        }
+
+        private boolean canRelease(Block block) {
+            if(!authorized(block)) return false;
+            if(block.principal==null) return true;
+            var grant=grants.get(block);
+            return entered() && (block.principal==principal || grant!=null && grant.release);
+        }
 
         boolean add(long address) {
             synchronized(owner) {
@@ -934,20 +1041,24 @@ public final class DataHeap implements AutoCloseable {
                     throw new IllegalStateException("Foreign or local application allocation");
                 var old=live.get(address);
                 if(old!=null && old.live) return false;
+                if(block.principal==null && entered()) block.principal=principal;
                 live.put(address,block);
                 return true;
             }
         }
         boolean contains(long address) {
             synchronized(owner) {
+                if(owner!=currentOwner()) return false;
                 var block=live.get(address);
-                return owner==currentOwner() && block!=null && block.live;
+                if(block!=null && block.live) return true;
+                block=owner.blocks.get(address);
+                return block!=null && authorized(block);
             }
         }
         View jobPayload(long address) {
             synchronized(owner) {
                 var block=owner.containingBlock(address);
-                if(owner!=currentOwner() || block==null || live.get(block.payload.address())!=block)
+                if(owner!=currentOwner() || block==null || !authorized(block))
                     throw new IllegalArgumentException("Expected a live application payload");
                 return owner.viewTail(address);
             }
@@ -955,9 +1066,13 @@ public final class DataHeap implements AutoCloseable {
 
         boolean release(long address) {
             synchronized(owner) {
-                if(!contains(address) || live.get(address).jobPins!=0) return false;
+                if(owner!=currentOwner()) return false;
+                var block=live.get(address);
+                if(block==null) block=owner.blocks.get(address);
+                if(block==null || !canRelease(block) || block.jobPins!=0) return false;
                 owner.release(address,false);
-                live.remove(address);
+                live.remove(address,block);
+                grants.remove(block);
                 return true;
             }
         }
@@ -990,13 +1105,16 @@ public final class DataHeap implements AutoCloseable {
                 synchronized(owner) {
                     if(address==0) return 0;
                     var block=live.get(address);
+                    if(block==null) block=owner.blocks.get(address);
                     if(operand==null || operand.owner!=owner || block==null || operand.token!=block ||
-                       !block.live || block.frameOwner!=null || block.heap!=owner.heaps.get(durable.defaultHeap) ||
+                       !authorized(block) || (release && !canRelease(block)) ||
+                       (block.heap!=domainHeap && !block.sharedApplication) ||
                        block.payload.address()!=address || operand.address()!=address)
                         throw new IllegalStateException("Expected a live owned guest allocation base");
                     if(!release) return owner.sizeOf(address);
                     owner.release(address,false);
-                    live.remove(address);
+                    live.remove(address,block);
+                    grants.remove(block);
                     return 0;
                 }
             }

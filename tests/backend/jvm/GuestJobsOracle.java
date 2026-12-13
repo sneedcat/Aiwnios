@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class GuestJobsOracle {
     private static final long FS=0xf0, GS=0xf8;
     private static final ValueLayout.OfLong LONG=ValueLayout.JAVA_LONG_UNALIGNED;
-    private enum Mode { RUN, CANCEL, STOP, STALE, REUSE, FAULT, ALTER_TOKEN, ALTER_DATA, DRAIN }
+    private enum Mode { RUN, CANCEL, STOP, STALE, REUSE, FAULT, ALTER_TOKEN, ALTER_DATA, DRAIN, AWAKE, REPLACE, ABANDON }
     private final DataHeap heap;
     private final ProgramLinker.Publication module;
     private final GuestJobs queue;
@@ -81,7 +81,48 @@ public final class GuestJobsOracle {
         return queue.reserve(token,payload,heap.viewBase(payload),new GuestJobs.Cell(heap.viewBase(cell),16,0,0,8));
     }
 
+    private void sleeping(long arg) {
+        GuestScheduler.sleepMillis(60_000);
+        if(mode!=Mode.AWAKE) throw new AssertionError("Cancelled worker resumed");
+        receive(arg);
+    }
+
+    private void stale(long arg) {
+        rejected(()->job.invoke(peer,token,arg));
+    }
+
+    private void sendExisting() throws Throwable {
+        job=submit();
+        rejected(()->job.assignExisting(master));
+        rejected(()->job.assignExisting(peer));
+        GuestScheduler.spawn(new GuestScheduler.Entry(peer,entry("sleeping"),payload));
+        GuestScheduler.yieldTask();
+        job.assignExisting(peer);
+        rejected(()->job.invoke(master,token,payload));
+        rejected(()->DataHeap.free(payload));
+        if(mode==Mode.AWAKE) {
+            GuestScheduler.wakeTask(peer);
+            GuestScheduler.wakeTask(peer);
+            GuestScheduler.yieldTask();
+            if(!done) throw new AssertionError("Wake did not interrupt the worker's sleep");
+            rejected(()->GuestScheduler.wakeTask(peer));
+        } else {
+            if(!GuestScheduler.stopTask(peer,true)) throw new AssertionError("Missing worker");
+            if(mode==Mode.REPLACE) {
+                // Both the address and TaskBinding still match. The worker does not.
+                GuestScheduler.spawn(new GuestScheduler.Entry(peer,entry("stale"),payload));
+                GuestScheduler.yieldTask();
+            }
+            queue.close();
+            rejected(()->job.invoke(peer,token,payload));
+        }
+    }
+
     private void send(long ignored) throws Throwable {
+        if(mode==Mode.AWAKE || mode==Mode.REPLACE || mode==Mode.ABANDON) {
+            sendExisting();
+            return;
+        }
         // A cancelled ticket can never authorize a later job with identical words.
         var old=submit();
         old.close();
@@ -174,10 +215,22 @@ public final class GuestJobsOracle {
                 catch(ArithmeticException expected) {if(mode!=Mode.FAULT) throw expected;}
             }
         } finally {binding.close();}
-        boolean success=mode==Mode.DRAIN || mode==Mode.RUN;
+        boolean success=mode==Mode.DRAIN || mode==Mode.RUN || mode==Mode.AWAKE;
         if(done!=success || calls!=((success || mode==Mode.STOP || mode==Mode.FAULT)?1:0))
             throw new AssertionError(mode+" done="+done+" calls="+calls);
         if(mode==Mode.RUN) {
+            long address=DataHeap.calloc(32,parent);
+            var view=heap.hideJob(address);
+            if(heap.viewTail(address)!=null || heap.deletedJob(view))
+                throw new AssertionError("Exposed an active queue descriptor");
+            rejected(()->DataHeap.free(address));
+            rejected(()->heap.reclaimJob(view));
+            rejected(()->heap.retireHeap(parent));
+            heap.kernelFree(address);
+            if(!heap.deletedJob(view)) throw new AssertionError("JobDel did not retire the descriptor");
+            rejected(()->heap.kernelFree(address));
+            heap.reclaimJob(view);
+            rejected(()->heap.deletedJob(view));
             var pending=submit();
             rejected(()->heap.retireHeap(parent));
             queue.close();
@@ -197,6 +250,6 @@ public final class GuestJobsOracle {
                 new GuestJobsOracle(heap,linker,mode).test();
             }
         }
-        System.out.println("Queued calls: delivery, cancellation before and during dispatch, stale publication, reused task and payload, altered fields, fault and shutdown passed.");
+        System.out.println("Queued calls: delivery, cancellation before and during dispatch, stale publication, reused task and payload, altered fields, fault, sleeping worker, recycled worker and shutdown passed.");
     }
 }

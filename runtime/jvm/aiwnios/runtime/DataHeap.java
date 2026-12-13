@@ -144,6 +144,7 @@ public final class DataHeap implements AutoCloseable {
         final Page page;
         boolean live = true;
         int jobPins;
+        boolean privateJob, jobDeleted;
         Block(Arena arena, MemorySegment payload, Heap heap, long total, Thread frameOwner, Page page) {
             this.arena = arena;
             this.payload = payload;
@@ -156,7 +157,7 @@ public final class DataHeap implements AutoCloseable {
             if(page!=null) throw new IllegalArgumentException("Use a checked view for a guest allocation");
             return payload;
         }
-        boolean accessible() { return frameOwner == null || frameOwner == Thread.currentThread(); }
+        boolean accessible() { return !privateJob && (frameOwner == null || frameOwner == Thread.currentThread()); }
         boolean contains(long ptr) { return Long.compareUnsigned(ptr - payload.address(), payload.byteSize()) < 0; }
     }
 
@@ -603,6 +604,39 @@ public final class DataHeap implements AutoCloseable {
 
     synchronized boolean chargedTo(View view,long heap) {
         return view!=null && view.owner==this && view.token!=null && view.token.heap==heaps.get(heap);
+    }
+
+    /** A queued CJob contains intrusive links and an AIR call capability.
+     * Keep its real guest address, but never export writable storage to the
+     * prompt. Quarantine collected addresses until session exit to prevent
+     * an old CJob* consuming another request after allocator reuse. */
+    synchronized View hideJob(long address) {
+        var view=viewBase(address);
+        if(!shared || view.token.frameOwner!=null || view.token.jobPins!=0)
+            throw new IllegalArgumentException("Expected a shared job descriptor");
+        view.token.privateJob=true;
+        view.token.jobPins++;
+        return view;
+    }
+
+    synchronized void kernelFree(long address) {
+        var block=blocks.get(address);
+        if(block==null || !block.privateJob) { release(address,false); return; }
+        if(block.jobDeleted) throw new IllegalStateException("Guest job already deleted");
+        block.jobDeleted=true;
+    }
+
+    synchronized boolean deletedJob(View view) {
+        if(view.owner!=this || view.token==null || !view.token.privateJob || !view.token.live)
+            throw new IllegalStateException("Unknown guest job record");
+        return view.token.jobDeleted;
+    }
+
+    synchronized void reclaimJob(View view) {
+        if(!deletedJob(view)) throw new IllegalStateException("Guest job still linked");
+        view.token.privateJob=false;
+        view.token.jobPins--;
+        release(view.address(),false);
     }
 
     /** Only an already granted, live payload may cross a task boundary.

@@ -2,6 +2,7 @@ package aiwnios.runtime;
 
 import air.runtime.AirWordClass;
 import air.runtime.ModuleBlobs;
+import air.runtime.NativeCalls;
 import air.runtime.TaskContext;
 
 import java.lang.foreign.MemorySegment;
@@ -71,6 +72,7 @@ public final class PromptHost {
         final long task=currentTask();
         boolean reportedExports;
         final GuestJobs jobs;
+        JobQueue queue;
         MethodHandle appSpawn,appKill;
         long voidType;
         final LinkedHashMap<String,Global> globals=new LinkedHashMap<>();
@@ -1054,6 +1056,7 @@ public final class PromptHost {
                 lookup.findStatic(graphics,"graphics",MethodType.methodType(long.class))))
             registerExport(s,target);
         var globals=(Map<?,?>)lookup.findStatic(graphics,"promptGlobals",MethodType.methodType(Map.class)).invokeExact();
+        if(!globals.isEmpty()) s.queue=new JobQueue(s,graphics);
         for(var item:globals.entrySet())
             if(s.hostStorage.putIfAbsent((String)item.getKey(),(Long)item.getValue())!=null)
                 throw new IllegalStateException("Duplicate host global: "+item.getKey());
@@ -1084,6 +1087,169 @@ public final class PromptHost {
         var getChar=lookup.findStatic(input,"GetChar",MethodType.methodType(long.class,long.class,long.class,long.class));
         registerPlatform(s,"GetChar",getChar,integer,word,List.of(new Parameter(i64,null,1),boolType,boolType),
                          List.of(word,word,word),Map.of(0,0L,1,1L,2,0L));
+    }
+
+    /** CPU0's existing Adam worker drains this queue via ScanMsg and
+     * JobsHndlr. The kernel owns ordering and completion; only the lifetime
+     * of the JVM capability and application grant are managed here. */
+    private static final class JobQueue {
+        private final Session session;
+        private final MethodHandle worker,enqueue,scan,get,unlink,delete;
+        private final Map<Long,Pending> records=new LinkedHashMap<>();
+        private final long kind=KernelTypes.integerLiteral("JOBT_CALL");
+        private final long auto=1L<<KernelTypes.integerLiteral("JOBf_FREE_ON_COMPLETE");
+        private final long dispatched=1L<<KernelTypes.integerLiteral("JOBf_DISPATCHED");
+        private final long done=1L<<KernelTypes.integerLiteral("JOBf_DONE");
+        private final long flagsOffset=KernelTypes.memberOffset("CJob","flags");
+
+        JobQueue(Session s,Class<?> graphics) throws ReflectiveOperationException {
+            session=s;
+            var loader=s.guest.getClassLoader();
+            var module=Class.forName("HcrtCompiledJobs",false,loader);
+            var results=Class.forName("HcrtCompiledJobWait",false,loader);
+            var kernel=Class.forName("HcrtCompiledGraphics",false,loader);
+            worker=method(graphics,"queueWorker",long.class,1);
+            enqueue=method(module,"JobQue",long.class,8);
+            scan=method(module,"JobResScan",long.class,2);
+            get=method(results,"JobResGet",long.class,1);
+            unlink=method(kernel,"QueRem",void.class,1);
+            delete=method(kernel,"JobDel",void.class,1);
+            for(String name:List.of("JobQue","JobResScan","JobResGet")) {
+                var fn=KernelExports.signature(name);
+                registerExport(s,KernelExports.target(name,
+                    MethodHandles.lookup().findVirtual(JobQueue.class,name,fn.descriptor()).bindTo(this)));
+            }
+        }
+
+        private void owner() {
+            if(current()!=session || currentTask()!=session.task || DataHeap.currentOwner()!=session.heap)
+                throw new SourceFailure("Foreign guest queue");
+        }
+
+        private final class Pending {
+            final long task,token,argument,flags;
+            final GuestJobs.Job job;
+            NativeCalls.Registration entry;
+            GuestJobs.Cell cell;
+            boolean running;
+            RuntimeException failure;
+
+            Pending(long task,long token,long argument,long flags,DataHeap.View payload) {
+                this.task=task; this.token=token; this.argument=argument; this.flags=flags;
+                job=session.jobs.reserve(token,argument,payload,null);
+            }
+
+            private long run(long arg) {
+                if(currentTask()!=task || DataHeap.currentOwner()!=session.heap || running ||
+                   entry==null || arg!=argument || !cell.matches(entry.handle(),argument) ||
+                   cell.record().get(LONG,flagsOffset)!=(flags|dispatched))
+                    throw new IllegalStateException("Altered or stale guest queue entry");
+                running=true;
+                try {return job.invoke(task,token,arg);}
+                // JobRunOne owns the intrusive completion list. Complete the
+                // request before reporting a guest fault to its producer.
+                catch(IllegalArgumentException | IllegalStateException | ArithmeticException |
+                      IndexOutOfBoundsException | GuestExceptions.Thrown problem) {
+                    failure=problem;
+                    return 0;
+                } finally {
+                    running=false;
+                    revoke();
+                }
+            }
+
+            void revoke() {
+                if(entry!=null) {entry.close(); entry=null;}
+                job.close();
+            }
+        }
+
+        private long JobQue(long token,long arg,long cpu,long flags,long code,long text,long extra1,long extra2)
+                throws Throwable {
+            owner();
+            if(cpu!=0 || code!=kind || (flags!=0 && flags!=auto) || text!=0 || extra1!=0 || extra2!=0)
+                throw new SourceFailure("JobQue supports CPU0 JOBT_CALL and plain or auto-free completion");
+            if(records.size()>=4096) throw new SourceFailure("Guest queue descriptor limit reached");
+            var fn=session.definitions.values().stream().filter(f->f.token()==token).findFirst().orElse(null);
+            if(fn==null) throw new SourceFailure("JobQue requires a live guest definition");
+            imageCallback(token,KernelTypes.jobAbi());
+            var payload=taskPayload(session,fn.parameters().getFirst(),arg);
+            long task=(long)worker.invokeExact(cpu);
+            if(session.heap.load(currentCpu()+KernelTypes.memberOffset("CCPU","seth_task"),8)!=task)
+                throw new SourceFailure("CPU0 does not own its guest queue worker");
+            var p=new Pending(task,token,arg,flags,payload);
+            long address=0;
+            try {
+                p.job.assignExisting(task);
+                var run=MethodHandles.lookup().findVirtual(Pending.class,"run",
+                    MethodType.methodType(long.class,long.class)).bindTo(p);
+                p.entry=NativeCalls.registerManaged(run,"J:J");
+                address=(long)enqueue.invokeExact(p.entry.handle(),arg,cpu,flags,code,text,extra1,extra2);
+                var view=session.heap.hideJob(address);
+                p.cell=new GuestJobs.Cell(view,KernelTypes.memberOffset("CJob","job_code"),kind,
+                    KernelTypes.memberOffset("CJob","addr"),KernelTypes.memberOffset("CJob","fun_arg"));
+                if(!p.cell.matches(p.entry.handle(),arg) ||
+                   view.get(LONG,KernelTypes.memberOffset("CJob","ctrl"))!=task+KernelTypes.memberOffset("CTask","srv_ctrl"))
+                    throw new SourceFailure("Wrong HolyC queue descriptor");
+                records.put(address,p);
+                return address;
+            } catch(Throwable failure) {
+                p.revoke();
+                if(address!=0) {
+                    unlink.invokeExact(address);
+                    delete.invokeExact(address);
+                    if(p.cell!=null) session.heap.reclaimJob(p.cell.record());
+                }
+                throw failure;
+            }
+        }
+
+        private Pending request(long address) {
+            owner();
+            var p=records.get(address);
+            if(p==null || p.flags==auto || session.heap.deletedJob(p.cell.record()))
+                throw new SourceFailure("Unknown or expired JobQue request");
+            return p;
+        }
+
+        private long JobResGet(long address) throws Throwable {
+            var p=request(address);
+            long result=(long)get.invokeExact(address);
+            if(!session.heap.deletedJob(p.cell.record())) throw new SourceFailure("JobResGet lost its request");
+            if(p.failure!=null) throw new SourceFailure("Guest job callback failed");
+            return result;
+        }
+
+        private long JobResScan(long address,long output) throws Throwable {
+            var p=request(address);
+            if(output!=0) {
+                try {
+                    if(session.ownedBlocks.jobPayload(output).byteSize()<Long.BYTES)
+                        throw new IllegalArgumentException();
+                } catch(IllegalArgumentException bad) {
+                    throw new SourceFailure("JobResScan needs a live I64 output");
+                }
+            }
+            long found=(long)scan.invokeExact(address,output);
+            if(found!=0 && p.failure!=null) throw new SourceFailure("Guest job callback failed");
+            return found;
+        }
+
+        void close() throws Throwable {
+            for(var item:records.entrySet()) {
+                var p=item.getValue();
+                long address=item.getKey();
+                while(p.running) GuestScheduler.yieldTask();
+                if(!session.heap.deletedJob(p.cell.record())) {
+                    var flags=p.cell.record().get(LONG,flagsOffset);
+                    if((flags&dispatched)==0 || (flags&done)!=0) unlink.invokeExact(address);
+                    delete.invokeExact(address);
+                }
+                p.revoke();
+                session.heap.reclaimJob(p.cell.record());
+            }
+            records.clear();
+        }
     }
 
     /** Transfer one checked JOBT_CALL to a scheduler-owned, single-use
@@ -2300,6 +2466,7 @@ public final class PromptHost {
                     session.release();
                     if(session.compilerScope!=null) retireCompiler(session);
                     retireApplications(session);
+                    if(session.queue!=null) session.queue.close();
                     session.jobs.close();
                     for(var publication:session.code.reversed()) publication.close();
                     ACTIVE.remove();

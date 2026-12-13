@@ -326,6 +326,30 @@ def prepare(binary, root, out, env):
                     "--managed-indirect","DrawCtrls,GrUpdateTaskWin,GrUpdateScrn,TaskDerivedValsUpdate,JobRunOne,CtrlInside,WinMgrTaskLoop",*opts,
                     binary,root,code,",".join(methods),out/"HcrtCompiledGraphics.class"],
                    env=env,check=True,timeout=60)
+    # Build these from the same kernel and state as JobRunOne.  Graphics
+    # already fills a whole class, so the producer is a second module.
+    queue = out/"QueueKernel.HC"
+    queue.write_bytes(DECLS + body("Job.HC",b"CJob *JobQue(",b"CTask *SpawnQue(")
+                      + body("Job.HC",b"Bool JobResScan(",b"U0 TaskWait("))
+    bindings = {key:imports[key] for key in ("CAlloc", "StrNew", "Yield", "throw", "BreakUnlock", "JvmGraphicsSpin")}
+    bindings.update(MPAwake=f"{HOST}.awake:(J)V", QueInit="HcrtCompiledGraphics.QueInit:(J)V",
+                    QueRem="HcrtCompiledGraphics.QueRem:(J)V", QueIns="HcrtCompiledGraphics.QueIns:(JJ)V",
+                    JobDel="HcrtCompiledGraphics.JobDel:(J)V", BreakLock="HcrtCompiledGraphics.BreakLock:(J)J")
+    queue_opts = [word for flag, pairs in (("--import",bindings),
+                  ("--data-import",{key:data[key] for key in ("cpu_structs","adam_task")}))
+                  for n,m in pairs.items() for word in (flag,f"{n}={m}")]
+    subprocess.run([sys.executable, ROOT/"tools/holyc-to-jvm.py", "--unsafe","--module",*queue_opts,
+                    binary,root,queue,"JobQue,JobResScan",out/"HcrtCompiledJobs.class"],
+                   env=env,check=True,timeout=60)
+    # The scanner writes one I64 synchronously. Declare that sole borrowed
+    # argument to AIR so JobResGet's local never escapes its private frame.
+    wait = out/"QueueWait.HC"
+    wait.write_bytes(DECLS + body("Job.HC",b"I64 JobResGet(",b"U0 TaskWait("))
+    subprocess.run([sys.executable, ROOT/"tools/holyc-to-jvm.py", "--unsafe","--module",
+                    "--import","JobResScan=HcrtCompiledJobs.JobResScan:(JJ)J@2",
+                    "--import",f"Yield={imports['Yield']}",
+                    binary,root,wait,"JobResGet",out/"HcrtCompiledJobWait.class"],
+                   env=env,check=True,timeout=60)
     from circle_start import prepare as prepare_circle
     prepare_circle(binary,root,out,env)
     from matrix_start import prepare as prepare_matrix

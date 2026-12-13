@@ -434,7 +434,8 @@ public final class GraphicsShellWindowOracle {
         boolean tic=args.length>0 && args[0].equals("--tictactoe");
         boolean herd=args.length>0 && args[0].equals("--rawhide");
         boolean links=args.length>0 && args[0].equals("--desktop-links");
-        boolean combined=links || herd || tic || checkBreak || clock || grPrint || audio || collision || talons || restart || restore || args.length>0 && args[0].equals("--combined");
+        boolean jobs=args.length>0 && args[0].equals("--job-queue");
+        boolean combined=jobs || links || herd || tic || checkBreak || clock || grPrint || audio || collision || talons || restart || restore || args.length>0 && args[0].equals("--combined");
         String screenshot=args.length>(combined?1:0)?args[combined?1:0]:null;
         System.setProperty("hcrt.graphicsShellVerify","true");
         var failure=new AtomicReference<Throwable>();
@@ -475,7 +476,18 @@ public final class GraphicsShellWindowOracle {
             keyboard.mouseMove(area.x+250,area.y+45);
             keyboard.mousePress(InputEvent.BUTTON1_DOWN_MASK);
             keyboard.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);
-            if(links) {
+            if(jobs) {
+                keyboard.setAutoDelay(24);
+                type(keyboard,"#include \"T:/JobsCPU0.HC\";");
+                await(frame,failure,img->contains(img,EQ,EIGHT,FIVE),"JobQue did not return 85");
+                type(keyboard,"JobResGet(job_prior);");
+                type(keyboard,"JobQue(&JobWrong,NULL,0);");
+                type(keyboard,"JobQue(&JobWork,NULL,1);");
+                type(keyboard,"JobQue(&JobWork,1,0);");
+                type(keyboard,"JobRecover;");
+                type(keyboard,"JobBatch;");
+                await(frame,failure,img->contains(img,EQ,FIVE,ONE),"JobQue did not recover and return 51");
+            } else if(links) {
                 keyboard.setAutoDelay(24);
                 type(keyboard,"#include \"T:/DesktopLinks.HC\";");
                 await(frame,failure,img->contains(img,EQ,EIGHT,FIVE),"Desktop links did not return 85");
@@ -536,7 +548,17 @@ public final class GraphicsShellWindowOracle {
         String proof=captured.toString(StandardCharsets.UTF_8).lines().filter(s->s.startsWith(prefix))
             .findFirst().orElseThrow(()->new AssertionError("Guest DolDoc not verified"));
         String transcript=new String(Base64.getDecoder().decode(proof.substring(prefix.length())),StandardCharsets.UTF_8);
-        if(links) {
+        if(jobs) {
+            output.println("QUEUE_TRACE\n"+transcript+"END_QUEUE_TRACE");
+            if(!transcript.contains("=85\n") || !transcript.contains("=51\n") ||
+               transcript.lines().filter(line->line.startsWith("Compiler:")).count()!=5 ||
+               !transcript.contains("Compiler: Unknown or expired JobQue request") ||
+               !transcript.contains("Compiler: Wrong HolyC callback signature") ||
+               !transcript.contains("Compiler: JobQue supports CPU0 JOBT_CALL") ||
+               !transcript.contains("Compiler: Expected a live application payload") ||
+               !transcript.contains("Compiler: Guest job callback failed"))
+                throw new AssertionError("Unexpected job queue result: "+transcript);
+        } else if(links) {
             output.println("DESKTOP_TRACE\n"+transcript+"END_DESKTOP_TRACE");
             if(!transcript.contains("=85\n") || !transcript.contains("=51\n") ||
                transcript.lines().filter(line->line.startsWith("Compiler:")).count()!=4 ||
@@ -585,7 +607,8 @@ public final class GraphicsShellWindowOracle {
         if(combined && !captured.toString(StandardCharsets.UTF_8).contains("boot-doldoc-open 17 3 3F68CE431B80E93B"))
             throw new AssertionError("Original formatted document was not verified in the shell process");
         if(combined) output.println("guest-desktop-complete welcome pixels and shell answer in the same framebuffer");
-        if(links) output.println("Desktop AIR links verified, rejected invalid arguments, prompt returned 51");
+        if(jobs) output.println("Stock JobQue on Adam returned 85; FIFO, scan, auto-free, fault and recovery returned 51");
+        else if(links) output.println("Desktop AIR links verified, rejected invalid arguments, prompt returned 51");
         else if(herd) output.println("Stock RawHide OK dialog, moving cattle, physical Escape returned to prompt; answer 51");
         else if(tic) output.println("Stock TicTacToe committed X and O via mouse; Ctrl+Alt+C returned to prompt; answer 51");
         else if(checkBreak) output.println("Focused Ctrl+Alt+C caught once in guest; answer 51");

@@ -51,6 +51,7 @@ final class GuestJobs implements AutoCloseable {
         private DataHeap.View payload;
         private Cell cell;
         private DataHeap.TaskBinding receiver;
+        private java.util.function.BooleanSupplier worker;
         private Thread running;
 
         private Job(long token,long argument,DataHeap.View payload,Cell cell,LongUnaryOperator target) {
@@ -69,10 +70,19 @@ final class GuestJobs implements AutoCloseable {
             }
         }
 
+        void assignExisting(long task) {
+            var assigned=GuestScheduler.receiver(task);
+            synchronized(GuestJobs.this) {
+                assign(owner,task,argument);
+                worker=assigned;
+            }
+        }
+
         long invoke(long task,long expectedToken,long arg) {
             synchronized(GuestJobs.this) {
                 if(closed || target==null || running!=null || token!=expectedToken || argument!=arg ||
-                   !GuestScheduler.owns(this) || owner!=DataHeap.currentOwner() || receiver!=owner.jobTask(task))
+                   !(worker==null ? GuestScheduler.owns(this) : worker.getAsBoolean()) ||
+                   owner!=DataHeap.currentOwner() || receiver!=owner.jobTask(task))
                     throw new IllegalStateException("Stale, foreign or altered guest job");
                 running=Thread.currentThread();
             }
@@ -99,6 +109,7 @@ final class GuestJobs implements AutoCloseable {
                 payload=null;
                 target=null;
                 receiver=null;
+                worker=null;
                 live.remove(this);
                 GuestJobs.this.notifyAll();
             }

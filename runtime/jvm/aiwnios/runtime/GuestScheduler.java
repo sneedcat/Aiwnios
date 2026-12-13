@@ -127,6 +127,38 @@ public final class GuestScheduler {
         } finally { scheduler.lock.unlock(); }
     }
 
+    /** CPU0's Seth is an existing, long-lived worker.  Capture its identity,
+     * not just a reusable CTask address, before publishing any job. */
+    static java.util.function.BooleanSupplier receiver(long task) {
+        var scheduler=active().scheduler;
+        scheduler.lock.lock();
+        try {
+            scheduler.checkRunning(active());
+            var target=scheduler.live.get(task);
+            if(target==null || target.cancelled || target.suspended || target==active())
+                throw new IllegalStateException("No available guest queue worker");
+            return () -> ACTIVE.get()==target && !target.cancelled;
+        } finally {scheduler.lock.unlock();}
+    }
+
+    /** MPAwake interrupts a sleep, not a suspension. JobQue calls this twice
+     * while publishing; do not hand off mid-update or queue a worker twice. */
+    static void wakeTask(long task) {
+        var scheduler=active().scheduler;
+        scheduler.lock.lock();
+        try {
+            scheduler.checkRunning(active());
+            var target=scheduler.live.get(task);
+            if(target==null || target.cancelled || target.suspended)
+                throw new IllegalStateException("No available guest queue worker");
+            if(target.sleeper!=null) {
+                scheduler.sleeping.remove(target.sleeper);
+                target.sleeper=null;
+            }
+            if(target!=scheduler.turn && !scheduler.ready.contains(target)) scheduler.ready.addLast(target);
+        } finally {scheduler.lock.unlock();}
+    }
+
     /** Update a single live worker without inadvertent resumption at its timer. */
     public static boolean suspendTask(long task,boolean suspended) {
         var who=active();

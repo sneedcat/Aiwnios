@@ -540,7 +540,18 @@ public final class HcrtGraphics implements AutoCloseable {
         try { return g.heap.payloadSize(address)>=g.taskBytes ? 1 : 0; }
         catch(IllegalArgumentException notLive) { return 0; }
     }
-    public static void free(long address) { if(address!=0) DataHeap.free(address); }
+    public static void free(long address) { if(address!=0) DataHeap.currentOwner().kernelFree(address); }
+
+    /** InitCPUs initializes just CPU0 on this desktop. Do not silently
+     * route jobs for nonexistent APs to Adam. */
+    public static long queueWorker(long cpu) {
+        var g=active();
+        if(cpu!=0 || g.applications==null || TaskContext.load(1,0xf8)!=g.cpuAddress)
+            throw new IllegalArgumentException("JobQue requires the active guest CPU0");
+        return NativeMemory.load(g.adam,8);
+    }
+
+    public static void awake(long cpu) { GuestScheduler.wakeTask(queueWorker(cpu)); }
     public static long memSet(long dst,long value,long size) {
         var g=active();
         if (dst==g.cpuAddress && size==g.cpuBytes && value==0) {

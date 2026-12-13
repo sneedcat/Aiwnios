@@ -291,6 +291,7 @@ final class KernelExports {
         fn.defaults();
         String prefix=cursor?"cursor:":graph?"graph:":"checked:";
         long resultWidth=fn.result().depth()==1?pointee(fn.result()):0;
+        if(resultWidth>65536) throw new IllegalStateException("Oversized guest result");
         if(cursor && resultWidth!=0) throw new IllegalStateException("Cursor result cannot escape");
         // A non-variadic entry point can have a variadic callee. Its checked
         // scope starts empty and grants only the compiler's outgoing vectors.

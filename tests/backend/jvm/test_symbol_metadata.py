@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from prompt.auto_hcrt import checked_records, inventory, relocations
+from prompt.auto_hcrt import checked_records, inventory, pointee, relocations
 
 
 class SymbolMetadata(unittest.TestCase):
@@ -80,6 +80,29 @@ class SymbolMetadata(unittest.TestCase):
             with self.subTest(case=bad), self.assertRaises(ValueError):
                 join(bad)
             self.assertEqual(path.read_text(),empty)
+
+    def test_segmented_arguments(self):
+        path=self.out/"kernel-types.tsv"
+        rows=["AIWNIOS-KERNEL-TYPES-1","record Y 8 9 1 -","member Y link U8i 1 0 8 2 1 0 0",
+              "record X 65544 9 2 -","member X slot U8i 1 0 8 2 1 0 0",
+              "member X body Y 0 8 65536 9 8192 0 0","dim X body 8192 1"]
+        def layout(lines):
+            path.write_text("\n".join(line.replace(" ","\t") for line in lines)+"\n")
+            return checked_records(path)[0]
+        self.assertEqual(layout(rows),{"Y":8,"X":65544})
+        self.assertEqual(pointee("X:1:9:0:0:-",layout(rows)),65544)
+        self.assertEqual(pointee("X:1:9",layout(rows)),0)  # not a result
+        self.assertEqual(pointee("X:2:9:0:0:-",layout(rows)),0)
+        for index,bad in [(2,"member Y cb I64i 1 0 8 7 1 8 0"),
+                          (3,"record X 65545 9 2 -"), (3,"record X 65544 9 2 Y"),
+                          (5,"member X body Y 0 7 65536 9 8192 0 0"),
+                          (5,"member X body Y 0 8 65536 9 8191 0 0"),
+                          (6,"dim X body 8191 1"), (6,"dim X body 8192 2")]:
+            with self.subTest(case=bad):
+                self.assertNotIn("X",layout(rows[:index]+[bad]+rows[index+1:]))
+        self.assertNotIn("X",layout(rows[:-1]))
+        self.assertNotIn("X",layout(rows[:3]+["record X 65537 9 1 -",
+            "member X body U8i 0 0 65537 2 65537 0 0","dim X body 65537 1"]))
 
     def test_supplement(self):
         data,uses=self.link(self.rows)

@@ -257,6 +257,47 @@ public final class CheckedExportOracle {
         System.out.println("Checked imports: generated matrix callers, widths, overlaps, limits, stale views and pointer slots passed.");
     }
 
+    private static void segmented(HashMap<String,MethodHandle> methods) throws Throwable {
+        var shape=KernelTypes.checkedLayout("CArcCtrl");
+        long table=KernelTypes.memberOffset("CArcCtrl","compress");
+        long hash=KernelTypes.memberOffset("CArcCtrl","hash");
+        long last=hash+4095*8;
+        if(shape.width!=98456 || shape.segments.size()!=21 || !shape.fields.isEmpty())
+            throw new AssertionError("Large array was flattened or padded");
+        try(var heap=DataHeap.shared(4L<<20); var task=heap.enter(heap.registerHeap())) {
+            long a=DataHeap.calloc(shape.width+8,0),v=DataHeap.calloc(16,0),w=DataHeap.calloc(16,0);
+            long shortByOne=DataHeap.calloc(shape.width-1,0);
+            fault(()->methods.get("ArcEntryGet").invokeWithArguments(shortByOne));
+            reject(()->new Checked.Scope(new long[]{shape.width},new Object[]{a}));
+            LiveDataMemory.store(a+last,v,8);
+            LiveDataMemory.store(a+table+4095*16,w,8);
+            // Put an untyped alias first, and a second one across the seam.
+            try(var call=new Checked.Scope(new long[]{8,8,shape.width},new Object[]{a,a+hash-4,a},
+                                           new Checked.Shape[]{null,null,shape})) {
+                Checked.load64(a+65535);  // straddles 64 KiB, within the same 16-byte element
+                reject(()->Checked.load64(a+65537)); // crosses into the next element
+                reject(()->Checked.load64(a+hash-4));
+                reject(()->Checked.store32(a+last+5,7));
+                reject(()->Checked.loadU8(a+shape.width));
+                reject(()->Checked.Memory.MemSet(a+last,0,9));
+                reject(()->Checked.Memory.MemCpy(a+last,a+hash-4,8));
+                reject(()->Checked.Memory.MemCpy(a+hash-4,a+last,8));
+                reject(()->Checked.borrowResult(a+last+1,a,8));
+                reject(()->Checked.load64(v));
+                Checked.load64(a+last);
+                Checked.load64(v);
+                reject(()->Checked.load64(w));
+                Checked.load64(a+table+4095*16);
+                Checked.load64(w);
+                DataHeap.free(w);
+                reject(()->Checked.load64(w));
+            }
+            if(LiveDataMemory.load(a+last,8)!=v) throw new AssertionError("Crossing store committed");
+            DataHeap.free(v); DataHeap.free(shortByOne); DataHeap.free(a);
+        }
+        System.out.println("Segmented arguments: aliases, 64 KiB seam, last element, partial and stale access passed.");
+    }
+
     private static void globals() throws Throwable {
         try(var heap=DataHeap.shared(4L<<20); var task=heap.enter(heap.registerHeap())) {
             long p=DataHeap.calloc(16,0);
@@ -331,6 +372,7 @@ public final class CheckedExportOracle {
         recordSlots(methods);
         inlineRecords(methods);
         memory(methods);
+        segmented(methods);
         var distance=methods.get("D3DistSqr");
         var swap=methods.get("SwapI64");
         var count=methods.get("StrOcc");

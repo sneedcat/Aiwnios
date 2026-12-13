@@ -111,7 +111,7 @@ def checked_records(path):
     header,*rows=path.read_text("ascii").splitlines()
     if header!="AIWNIOS-KERNEL-TYPES-1":
         raise ValueError("Unsupported native layout manifest")
-    layouts, fields, embedded = {}, {}, {}
+    layouts, fields, embedded, targets = {}, {}, {}, {}
     last=None
     for row in rows:
         kind,*f=row.split("\t")
@@ -123,6 +123,7 @@ def checked_records(path):
             name,member,typ,stars,offset,width,raw,total,flags,n=f
             dims=[(int(n),int(total))]
             last=(name,member)
+            targets.setdefault(name,[]).append(typ)
             if stars=="0" and raw=="9" and total=="1" and n=="0":
                 embedded.setdefault(name,[]).append((typ,int(width),dims))
             fields.setdefault(name,[]).append((int(stars),int(offset),int(width),int(raw),int(flags),dims))
@@ -160,6 +161,37 @@ def checked_records(path):
                any(t in graphs and w==records[t] and len(dims)==1 for t,w,dims in children)}
         if not extra: break
         graphs.update(extra)
+    # Large values are never granted as one general-purpose span. Prove a
+    # packed sequence of individually bounded operands, without crossing
+    # arrays, unions or code fields. Only admitted for direct arguments.
+    def segments(name,children):
+        size,count,base=layouts[name]
+        members=fields.get(name,())
+        if not (base=="-" and 0<len(members)==count<=256 and 0<size<=1<<20):
+            return False
+        end=0
+        for typ,(stars,off,width,raw,flags,dims) in zip(targets[name],members):
+            if (off!=end or not 0<width<=65536 or flags or stars not in (0,1)
+                    or not fixed(size,stars,off,width,raw,flags,dims)):
+                return False
+            if raw==9:
+                if typ not in children or not stars and not children[typ]: return False
+                unit=8 if stars else children[typ]
+            elif raw in WORDS: unit=8 if stars else WORDS[raw]
+            else: return False
+            n=width//unit
+            if width!=n*unit or not (dims==[(0,1)] and n==1 or dims==[(0,n),(n,1)]):
+                return False
+            end+=width
+        return end==size
+    # A nested element is one regular record, not another segmented object.
+    # Leaf records may only refer to other records by a pointer.
+    plain=dict.fromkeys(records,0)
+    children={n:s for n,s in records.items() if segments(n,plain)}
+    for name,(size,*_) in layouts.items():
+        if size>65536 and segments(name,children):
+            records[name]=size
+            graphs.add(name)
     return records,graphs
 
 
@@ -168,6 +200,7 @@ def pointee(arg, records):
     if attrs and int(attrs[0])&8: return 0 # Code tokens grant no data access.
     if depth not in ("1","2"): return 0
     size=WORDS.get(int(raw),0) or (records.get(name,0) if raw=="9" else 0)
+    if size>65536 and (not attrs or depth!="1"): return 0
     return 8 if size and depth=="2" else size
 
 

@@ -88,6 +88,40 @@ final class KernelTypes {
             active.remove(t.name());
             done.add(t.name());
         }
+        private static Shape fieldType(Map<String,Shape> records,Field f) {
+            return switch((int)f.raw()) {
+                case 1,2 -> new Shape(1);
+                case 3,4 -> new Shape(2);
+                case 5,6 -> new Shape(4);
+                case 7,8,10 -> new Shape(8);
+                case 9 -> records.get(f.type());
+                default -> null;
+            };
+        }
+        // A wide argument must be partitionable into <=256 known packed
+        // fields of <=64 KiB each. Embedded arrays contribute a single
+        // stride and a regular leaf layout, never thousands of map entries.
+        private static Shape segments(Type t,Map<String,Shape> children,boolean leaf) {
+            if(!t.base().equals("-") || t.fields().isEmpty() || t.fields().size()>256 ||
+               t.size()<=0 || t.size()>(1L<<20)) return null;
+            var shape=new Shape(t.size());
+            shape.graph=true;
+            if(!leaf) shape.segments=new java.util.TreeMap<>();
+            long end=0;
+            for(var f:t.fields()) {
+                if(f.offset()!=end || f.bytes()<=0 || f.bytes()>65536 || f.flags()!=0 ||
+                   f.stars()>1 || !fixed(t.size(),f)) return null;
+                var target=leaf && f.stars()==0 && f.raw()==9 ? null : fieldType(children,f);
+                if(target==null) return null;
+                long stride=f.stars()==1?8:target.width, count=f.bytes()/stride;
+                if(count*stride!=f.bytes() || !(count==1 && f.dims().equals(List.of(new Dim(0,1))) ||
+                   f.dims().equals(List.of(new Dim(0,count),new Dim(count,1))))) return null;
+                if(!leaf) shape.segments.put(end,new Shape.Segment(end,stride,
+                    f.stars()==1?target:null, f.stars()==0 && f.raw()==9?target:null));
+                end+=f.bytes();
+            }
+            return end==t.size()?shape:null;
+        }
         private static Map<String,Shape> build() {
             var out=new LinkedHashMap<String,Shape>();
             for(var t:Image.GRAPH.types().values()) {
@@ -108,14 +142,7 @@ final class KernelTypes {
                     // A union never grants a link, including a partial
                     // overlap anywhere in the declared array.
                     if(overlaps(t,f)) continue;
-                    Shape to=switch((int)f.raw()) {
-                        case 1,2 -> new Shape(1);
-                        case 3,4 -> new Shape(2);
-                        case 5,6 -> new Shape(4);
-                        case 7,8,10 -> new Shape(8);
-                        case 9 -> out.get(f.type());
-                        default -> null;
-                    };
+                    var to=fieldType(out,f);
                     if(to!=null) {
                         var target=f.stars()==2?Shape.slots(to):to;
                         for(long i=0;i<f.bytes();i+=8) layout.fields.put(f.offset()+i,target);
@@ -125,6 +152,13 @@ final class KernelTypes {
             var active=new java.util.HashSet<String>();
             var done=new java.util.HashSet<String>();
             for(var t:Image.GRAPH.types().values()) embed(out,t,active,done);
+            var children=new LinkedHashMap<String,Shape>();
+            for(var t:Image.GRAPH.types().values()) if(out.containsKey(t.name()) && segments(t,out,true)!=null)
+                children.put(t.name(),out.get(t.name()));
+            for(var t:Image.GRAPH.types().values()) if(t.size()>65536) {
+                var layout=segments(t,children,false);
+                if(layout!=null) out.put(t.name(),layout);
+            }
             return Map.copyOf(out);
         }
     }

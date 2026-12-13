@@ -31,6 +31,22 @@ public final class LiveDataMemory {
             final HashSet<Long> code=new HashSet<>();
             final boolean slots;
             boolean graph;
+            // Each segment describes an array of complete elements, not a
+            // capability per slot. No 64-KiB frame or result limit changes.
+            record Segment(long offset,long stride,Shape pointer,Shape embedded) {}
+            TreeMap<Long,Segment> segments;
+            Shape target(long offset) {
+                if(segments==null) return fields.get(slots?offset%8:offset);
+                var part=segments.floorEntry(offset).getValue();
+                long at=(offset-part.offset())%part.stride();
+                if(part.embedded()!=null) return part.embedded().fields.get(at);
+                return at==0?part.pointer():null;
+            }
+            boolean permits(long offset,long bytes) {
+                if(offset<0 || offset>width-bytes) return false;
+                var part=segments.floorEntry(offset).getValue();
+                return bytes<=part.stride()-(offset-part.offset())%part.stride();
+            }
             Shape(long width) {this(width,false);}
             Shape(long width,boolean slots) {this.width=width;this.slots=slots;}
             static Shape slots(Shape target) {
@@ -78,6 +94,10 @@ public final class LiveDataMemory {
             // Code remains opaque even through an overlapping typed argument,
             // a partial load/store or a borrowed result crossing the slot.
             final java.util.TreeSet<Long> code=new java.util.TreeSet<>(Long::compareUnsigned);
+            // Large arguments borrow only the described prefix of a heap
+            // block. Keep its tail bound even through an untyped alias.
+            private record Window(Span span,long tail) {}
+            java.util.ArrayList<Window> windows;
             void mask(long address,Shape type) {
                 for(long offset:type.code) code.add(address+offset);
                 if(code.size()>65536) throw new IllegalStateException("Guest code slot limit");
@@ -90,10 +110,26 @@ public final class LiveDataMemory {
                     mask(address,type);
                 }
                 var span=new Span(address,view,type);
+                if(type!=null && type.segments!=null) {
+                    if(windows==null) windows=new java.util.ArrayList<>();
+                    for(var w:windows) {
+                        if(w.span.address==address && w.span.shape==type) return w.span;
+                        if(Long.compareUnsigned(w.span.address,address+view.byteSize())<0 &&
+                           Long.compareUnsigned(address,w.span.address+w.tail)<0)
+                            throw new IllegalStateException("Ambiguous segmented guest arguments");
+                    }
+                    span=new Span(address,view.asSlice(0,type.width),type);
+                    windows.add(new Window(span,view.byteSize()));
+                }
                 links.putIfAbsent(address,span);
                 return span;
             }
             void data(long p,long width) {
+                if(windows!=null) for(var w:windows) {
+                    long offset=p-w.span.address;
+                    if(offset > -width && offset<w.tail && !w.span.shape.permits(offset,width))
+                        throw new IndexOutOfBoundsException("Outside guest record element");
+                }
                 if(code.isEmpty()) return;
                 var before=code.floor(p+width-1);
                 if(before!=null && Long.compareUnsigned(p,before+8)<0)
@@ -119,8 +155,8 @@ public final class LiveDataMemory {
             void follow(DataHeap owner,Span s,long p,long value) {
                 if(value==0 || s.shape==null) return;
                 var shape=s.shape;
-                var target=shape.fields.get(shape.slots?(p-s.address)%8:p-s.address);
-                if(target==null) return;
+                var target=shape.target(p-s.address);
+                if(target==null || target.segments!=null) return;
                 if(--budget<0) throw new IllegalStateException("Guest graph traversal limit");
                 // A packed pointer field can straddle two words.
                 var write=changed.floorEntry((p+7)>>>3);
@@ -140,6 +176,7 @@ public final class LiveDataMemory {
                 }
             }
             Span find(long p,int width) {
+                if(windows!=null) for(var w:windows) if(w.span.covers(p,width)) return w.span;
                 var entry=links.floorEntry(p);
                 return entry!=null && entry.getValue().covers(p,width)?entry.getValue():null;
             }
@@ -207,7 +244,8 @@ public final class LiveDataMemory {
                     if(address==0) continue;
                     var bytes=range(address,widths[i]);
                     Shape type=types==null?null:types[i];
-                    if(type!=null && type.width!=widths[i])
+                    if((widths[i]>65536 && (type==null || type.segments==null)) ||
+                       (type!=null && type.width!=widths[i]))
                         throw new IllegalStateException("Guest graph root ABI mismatch");
                     allowed[i]=graph==null?new Span(address,bytes):graph.link(address,bytes,type);
                 }

@@ -352,6 +352,30 @@ HEAP_CASES = [
 ]
 
 
+SEGMENT_CASES = [
+    ("CArcCtrl *ArcProbeInit(){CArcCtrl *c=CAlloc(sizeof(CArcCtrl));c->min_bits=8;"
+     "c->min_table_entry=256;c->free_idx=256;c->next_bits_in_use=9;c->free_limit=512;"
+     "c->saved_basecode=U32_MAX;c->entry_used=1;ArcEntryGet(c);c->entry_used=1;return c;}",None),
+    ("I64 ArcProbe(){CArcCtrl *a=ArcProbeInit,*b=ArcProbeInit;"
+     "U8 *src=CAlloc(16),*buf=CAlloc(32),*dst=CAlloc(16),*stack=CAlloc(32);I64 i,n;"
+     "for(i=0;i<12;i++)src[i]=65+(i%2);a->src_buf=src;a->src_size=12;a->dst_buf=buf;"
+     "a->dst_size=128;ArcCompressBuf(a);n=ArcFinishCompression(a)+a->dst_pos*100;"
+     "b->src_buf=buf;b->src_size=a->dst_pos;b->dst_buf=dst;b->dst_size=12;"
+     "b->stk_base=stack;b->stk_ptr=stack;ArcExpandBuf(b);n+=b->dst_pos;"
+     "for(i=0;i<12;i++)if(dst[i]!=src[i])n=-1;"
+     "ArcCtrlDel(a);ArcCtrlDel(b);Free(src);Free(buf);Free(dst);return n;}",None),
+    ("ArcProbe;",5413), # 54 compressed bits, 12 original bytes completely recovered
+    ("I64 ArcEdge(){CArcCtrl *a=ArcProbeInit;I64 n;a->next_bits_in_use=12;a->free_limit=4096;"
+     "a->free_idx=4094;ArcEntryGet(a);n=a->next_entry==&a->compress[4095];Free(a);return n;}",None),
+    ("ArcEdge;",1),("ArcFinishCompression(NULL);","error"),
+    ("CArcCtrl *retiredArc=CAlloc(sizeof(CArcCtrl));",None),
+    ("U8 *retiredStack=CAlloc(32);",None),
+    ("I64 ArcRelease(){retiredArc->stk_base=retiredStack;ArcCtrlDel(retiredArc);return 51;}",None),
+    ("ArcRelease;",51),("Free(retiredStack),1;","error"),("Free(retiredArc),1;","error"),
+    ("51;",51),
+]
+
+
 GRAPH_CASES = [
     ("I64 GTree(){CDirEntry *a=CAlloc(sizeof(CDirEntry)),*b=CAlloc(sizeof(CDirEntry)),"
      "*c=CAlloc(sizeof(CDirEntry));I64 n;a->next=b;a->attr=RS_ATTR_DIR;a->sub=c;"
@@ -666,7 +690,8 @@ def verify_environment(jar):
                 or service(symbols["Free"],"host-provided") is not None):
             raise ValueError("HCRT dependency does not respect the checked service ABI")
         for name in ("DCColorChg","DCMono","CtrlInsideRect","LeftClickCtrlBttn","ODERenum",
-                     "ODERstInactive","TaskRegAddr","DCExtentsInit","IsEditableText"):
+                     "ODERstInactive","TaskRegAddr","DCExtentsInit","IsEditableText",
+                     "ArcEntryGet","ArcCompressBuf","ArcFinishCompression","ArcExpandBuf","ArcCtrlDel"):
             owner,state,detail=status[name]
             if (state!="emitted" or not detail.removeprefix("data:").startswith("graph:") or
                     owner+".class" not in image.namelist()):
@@ -678,7 +703,8 @@ def verify_environment(jar):
                     heap_service(replace(fn,args=("U8i:2:2:32:0:-",)),"host-provided") or
                     heap_service(replace(fn,result="F64:0:10"),"host-provided")):
                 raise ValueError("Invalid heap service declaration: "+name)
-        for name,service_name,helper in (("FifoI64Del","Free",b"freeOwned"),("LinkedLstSize","MSize",b"sizeOwned")):
+        for name,service_name,helper in (("FifoI64Del","Free",b"freeOwned"),("ArcCtrlDel","Free",b"freeOwned"),
+                                         ("LinkedLstSize","MSize",b"sizeOwned")):
             owner,state,detail=status[name]
             if state!="emitted" or ";heap:"+service_name+";" not in detail or helper not in image.read(owner+".class"):
                 raise ValueError("Unlinked checked heap service: "+name)
@@ -818,6 +844,8 @@ def main():
             verify_private_fields(java,options)
             persistent_cases(args.native.resolve(), native, env, java, options,
                              "checked-memory-imports", CHECKED_MEMORY_CASES, b"session 29 0 51\ndefinitions 2")
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "segmented-exports", SEGMENT_CASES, b"session 4 3 51\ndefinitions 6")
             persistent_cases(args.native.resolve(), native, env, java, options,
                              "graph-exports", GRAPH_CASES, b"session 5 2 51\ndefinitions 3")
             persistent_cases(args.native.resolve(), native, env, java, options,

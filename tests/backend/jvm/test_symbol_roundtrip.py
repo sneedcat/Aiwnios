@@ -24,6 +24,22 @@ public U8 *LRaw(){return "address";}
 public I64 LAdd(I64 x){return StrOcc("bad"+1,x);}
 public I64 LInside(I64 x){U8 *s="A\\x00B";return s[x];}
 public I64 VACount(...){return argc;}
+public I64 VAFold(I64 seed,I64 n,I64 *v) {
+    I64 i;
+    for(i=0;i<n;++i)seed+=v[i];
+    return seed;
+}
+public I64 VAChain(I64 seed,I64 n,I64 *v){return VAFold(seed,n,v);}
+public I64 VARelay(I64 seed=3,...){return VAChain(seed,argc,argv);}
+public I64 VAPair(...){return VACount(argc,argv);}
+public I64 VALink(I64 n){return VARelay(n,-1,50,-1);}
+public I64 VASkip(I64 i,...){return VAFold(0,argc-i,argv+i);}
+public I64 VAMut(I64 *first,I64 n,I64 *v) {if(n)v[0]+=2;return *first;}
+public I64 VAAlias(...){return VAMut(argv,argc,argv)+argv[0];}
+public I64 VAMore(...){return VAChain(0,argc+1,argv);}
+public I64 VABadRelay(I64 a){return VAMore(a);}
+public I64 VAWordAt(I64 i,I64 n,I64 *v){return v[i];}
+public I64 VAMixed(I64 index,...){return VAWordAt(index,argc,argv);}
 public I64 VASum(I64 x=2,...){I64 n; for(n=0;n<argc;n++)x+=argv[n];return x;}
 public I64 VARepeat(I64 x,...){return argv[0]-argv[1]+argv[0]+x;}
 public F64 VAMul(F64 y=2.5,...){return y*argv[0](F64);}
@@ -91,6 +107,15 @@ extern I64 LWrite(I64 pos);
 extern I64 LAdd(I64 x);
 extern I64 LInside(I64 x);
 extern I64 VACount(...);
+extern I64 VARelay(I64 seed=3,...);
+extern I64 VAPair(...);
+extern I64 VALink(I64 n);
+extern I64 VASkip(I64 i,...);
+extern I64 VAAlias(...);
+extern I64 VAMore(...);
+extern I64 VABadRelay(I64 a);
+extern I64 VAMixed(I64 index,...);
+extern I64 VAOver();
 extern I64 VASum(I64 x=2,...);
 extern I64 VARepeat(I64 x,...);
 extern F64 VAMul(F64 y=2.5,...);
@@ -147,6 +172,18 @@ CASES = (
     ("VADirect(12);", 51),
     ("VADeepIndex(0);", 51),
     ("VAMax();", 16),
+    ("VAOver();", 17),
+    ("VARelay();", 3),
+    ("VARelay(,-1,50,-1);", 51),
+    ("VARelay(1," + ",".join(["1"]*50) + ");", 51),
+    ("VACount(" + ",".join(["1"]*127) + ");", 127),
+    ("VARelay(1,VASum(2,2)," + ",".join(["1"]*46) + ");", 51),
+    ("VARelay(1,2,-3,51);", 51),
+    ("VALink(3);", 51),
+    ("VASkip(2,7,8,50,1);", 51),
+    ("VAPair(1,2,3,4,5);", 2),
+    ("VAMixed(1,0,15.25,-8);", 0x402e800000000000),
+    ("VAAlias(24,7);", 52),
     ("VADirectSet(PTCells);", 51),
     ("PTCells[0];", 51),
     ("VANested(9,4,-1);", 51),
@@ -287,11 +324,13 @@ def verify(binary, jdk, work):
                      "VAMul", "VAWord", "VANonNull", "VARead", "VASet",
                      "VADirect", "VANested", "VAEmpty", "VADefault", "VAJoin",
                      "VAMix", "VADouble", "VABadIndex", "VALoop", "VANoTail", "VADeepIndex",
+                     "VARelay", "VAChain", "VAFold", "VAPair", "VALink", "VASkip", "VAAlias",
+                     "VAMixed", "VABadRelay", "VAMore", "VAOver",
                      "VADirectRead", "VADirectSet", "VAMax"):
             owner, state = exports.get(name, ("", "missing"))
             if state != "emitted" or owner + ".class" not in image.namelist():
                 raise AssertionError(f"{name} must come from the AOT image, got {state}")
-        for name in ("PTRaw","PTLocal","VAEscape","VAOver","LRaw"):
+        for name in ("PTRaw","PTLocal","VAEscape","LRaw"):
             if "HcrtAuto_"+name+".class" in image.namelist():
                 raise AssertionError(f"Unproven pointer result escaped: {name}")
         for name in ("HeapDispose","HeapOuter","HeapArena"):

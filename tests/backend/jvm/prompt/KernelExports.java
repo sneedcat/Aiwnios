@@ -216,7 +216,6 @@ final class KernelExports {
                 // adapter supplies the count and scoped argv, never the caller.
                 int fixed=plan.widths().length;
                 long[] words=(long[])args[fixed];
-                if(fixed+words.length>16) throw new IllegalArgumentException("HolyC argument limit");
                 args=java.util.Arrays.copyOf(args,fixed+2);
                 args[fixed]=(long)words.length;
                 args[fixed+1]=scope.pack(words);

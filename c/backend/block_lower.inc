@@ -974,6 +974,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 } while (0)
 
   /* ---- Entry block & prologue parameter stores ---- */
+#if AIWN_BLOCK_NATIVE
+  AirCallArg argv_pair[2] = {0};
+#endif
   al->cur_block = air_new_block(al);
   al->sealed = 0;
   if (nsub > 0) {
@@ -987,6 +990,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       int kind = CL_FunMemberSlot(cc, i, &off), raw = CL_FunMemberRaw(cc, i);
       int isf = praw[i] == RT_F64;
       unsigned av = air_emit(al, AIR_ARG, isf ? AIR_F64 : AIR_I64, 0, 0, 0, 0, i);
+#if AIWN_BLOCK_NATIVE
+      if (al->jvm_image && info->is_vargs && argc >= 2 && i >= argc-2)
+        argv_pair[i-(argc-2)].val = av;
+#endif
       AirVal dest;
       if (kind == 0) {
         dest = CIR_UsesValueArg(value_args, i)
@@ -1024,6 +1031,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       int raw = dn->raw;
       int isf = praw[i] == RT_F64;
       unsigned av = air_emit(al, AIR_ARG, isf ? AIR_F64 : AIR_I64, 0, 0, 0, 0, i);
+#if AIWN_BLOCK_NATIVE
+      if (al->jvm_image && info->is_vargs && argc >= 2 && i >= argc-2)
+        argv_pair[i-(argc-2)].val = av;
+#endif
       AirVal dest;
       if (dn->op == IC_BASE_PTR) {
         dest = CIR_UsesValueArg(value_args, i)
@@ -1057,6 +1068,13 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       air_store_lvalue(al, &dest, raw, av, isf);
     }
   }
+
+#if AIWN_BLOCK_NATIVE
+  // Check the *original* pair even for a count-only callee. Do not rely on
+  // a later vector load happening to detect a stale or mismatched argument.
+  if (al->jvm_image && info->is_vargs && argc >= 2)
+    air_emit_call(al, 0, 1, JVM_REQUIRE_ARGV, argv_pair, 2, 0, 0, 0, 0, 0);
+#endif
 
   /* ---- Main CIR lowering walk ---- */
   AirVal *stack = (AirVal *)malloc(((size_t)nnodes + 16) * sizeof *stack);
@@ -1969,9 +1987,17 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
             vargc_imm = (int)cnt;
           } else {
             unsigned vr = ba[ai];
-            unsigned lim = air_imm(al, 256, AIR_I64);
-            unsigned gt = air_emit(al, AIR_ICMP, AIR_I64, vr, lim, 0, AIR_CC_SGT, 0);
-            vargc_val = air_emit(al, AIR_SELECT, AIR_I64, gt, lim, vr, 0, 0);
+#if AIWN_BLOCK_NATIVE
+            // A checked image passes the count itself. The callee checks
+            // the complete vector lease, never silently truncating it.
+            if (al->jvm_image) vargc_val = vr;
+            else
+#endif
+            {
+              unsigned lim = air_imm(al, 256, AIR_I64);
+              unsigned gt = air_emit(al, AIR_ICMP, AIR_I64, vr, lim, 0, AIR_CC_SGT, 0);
+              vargc_val = air_emit(al, AIR_SELECT, AIR_I64, gt, lim, vr, 0, 0);
+            }
             has_vargc_val = 1;
           }
         }

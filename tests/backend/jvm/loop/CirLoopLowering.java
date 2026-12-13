@@ -304,7 +304,8 @@ final class CirLoopLowering {
                 }
             }
             long arity=(long)detail.invokeExact(cc,i,31L), start=i, rhs=i;
-            if(arity<0 || arity>17) throw new UnsupportedOperationException("Unsupported CIR operand count");
+            if(arity<0 || arity>(opcode==vargs && typedAbi ? 127 : 17))
+                throw new UnsupportedOperationException("Unsupported CIR operand count");
             for(long j=0;j<arity;j++) {
                 long operand=(long)detail.invokeExact(cc,i,32+j);
                 used.add(operand);
@@ -638,7 +639,9 @@ final class CirLoopLowering {
                     expr.push(new Operand(op==postInc || op==postDec ? old : updated,target.type(),target.raw()));
             } else if(op==vargs && vargs>=0) {
                 int n=Math.toIntExact((long)detail.invokeExact(cc,i,6L));
-                if(!typedAbi || n<0 || n>16 || expr.size()<n)
+                // Only this live-call adapter flattens the tail into JVM
+                // parameters (two descriptor slots per long/double).
+                if(!typedAbi || n<0 || n>127 || expr.size()<n)
                     throw new UnsupportedOperationException("Unsupported HolyC variadic argument count");
                 var extra=new Operand[n];
                 for(int j=n-1;j>=0;j--) extra[j]=expr.pop();
@@ -665,7 +668,7 @@ final class CirLoopLowering {
                 }
                 var extras=n==0?null:extraWords.remove(args[n-1]);
                 if(extras!=null) {
-                    if(target<0 || n<2 || n-2+extras.size()>16)
+                    if(callee.symbol()<0 || n<2 || n-2+extras.size()>127)
                         throw new UnsupportedOperationException("Unsupported indirect or oversized variadic call");
                     var fixed=java.util.Arrays.asList(args).subList(0,n-2);
                     target=operands.variadicSlot(target,fixed.stream().map(Operand::type).toList(),

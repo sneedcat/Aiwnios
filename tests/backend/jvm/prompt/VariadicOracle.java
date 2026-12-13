@@ -1,6 +1,8 @@
 package aiwnios.runtime;
 
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.HashMap;
 import java.util.Set;
 
@@ -29,6 +31,54 @@ public final class VariadicOracle {
         }
     }
 
+    private static void badPair(MethodHandle entry,long count,long address) throws Throwable {
+        try {
+            long answer=(long)entry.invokeExact(count,address);
+            throw new AssertionError("Invalid argv passed to count-only guest: "+answer);
+        } catch(IllegalArgumentException expected) {
+            if(!"Invalid guest argument vector".equals(expected.getMessage())) throw expected;
+        }
+    }
+
+    /** Exercise real captured signatures with a variable-length, shared
+     * argument frame. Neither the direct call nor either downstream helper
+     * materializes Object[] or interprets a word as host memory. */
+    private static void forward(Checked.Scope outer,long dst) throws Throwable {
+        var lookup=MethodHandles.publicLookup();
+        var count=lookup.findStatic(Class.forName("HcrtAuto_VACount"),"VACount",
+            MethodType.methodType(long.class,long.class,long.class));
+        var relay=lookup.findStatic(Class.forName("HcrtAuto_VARelay"),"VARelay",
+            MethodType.methodType(long.class,long.class,long.class,long.class));
+        for(int n:new int[]{0,1,2,17,50,127,256}) {
+            long[] words=new long[n];
+            long sum=3;
+            for(int i=0;i<n;++i) sum+=(words[i]=i-7);
+            long address=outer.pack(words);
+            if((long)count.invokeExact((long)n,address)!=n ||
+                    (long)relay.invokeExact(3L,(long)n,address)!=sum)
+                throw new AssertionError("Lost runtime vector of length "+n);
+            badPair(count,-1,address);
+            badPair(count,n+1,address);
+            if(n!=0) badPair(count,n-1,address);
+            badPair(count,n,address+8);
+            badPair(count,1,dst);
+            long nested=Checked.beginArgv(0);
+            badPair(count,n,address);
+            Checked.endArgv(nested);
+            try(var other=new Checked.Scope(new long[]{},new Object[]{})) {
+                badPair(count,n,address);
+            }
+            if((long)count.invokeExact((long)n,address)!=n)
+                throw new AssertionError("Lost outer vector after nested call");
+            Checked.endArgv(address);
+            badPair(count,n,address);
+            released(address);
+        }
+        long frame=Checked.allocateFrame(8,0);
+        badPair(count,1,(frame+15)&~15L);
+        Checked.freeFrame(frame);
+    }
+
     private static void released(long address) {
         try {
             Checked.load64(address);
@@ -55,8 +105,9 @@ public final class VariadicOracle {
                 fault(read,0L,dst);
                 fault(word,0L);
                 fault(word,-1L,11L);
-                fault(word,0L,new long[16]);
-                if((long)count.invokeExact(new long[16])!=16L)
+                forward(outer,dst);
+                fault(word,0L,new long[257]);
+                if((long)count.invokeExact(new long[256])!=256L)
                     throw new AssertionError("Lost maximum guest arity");
                 long older=Checked.beginArgv(1);
                 Checked.store64(older,51);
@@ -71,6 +122,7 @@ public final class VariadicOracle {
                 if(Checked.load64(older)!=51L) throw new AssertionError("Lost outer argv");
                 Checked.endArgv(older);
                 released(older);
+                directFault(methods.get("VABadRelay"),1L);
                 directFault(methods.get("VADirectRead"),dst);
                 directFault(methods.get("VANoTail"),0L);
                 directFault(methods.get("VABadIndex"),-1L);
@@ -86,6 +138,6 @@ public final class VariadicOracle {
             }
             DataHeap.free(dst);
         }
-        System.out.println("Checked varargs: pointer, void, bounds, no grants and 1024 + 1024 nested guest faults passed.");
+        System.out.println("Checked varargs: runtime forwarding, identity, lifetime, bounds and 1024 + 1024 nested guest faults passed.");
     }
 }

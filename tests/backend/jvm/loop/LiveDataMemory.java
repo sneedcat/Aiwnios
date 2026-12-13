@@ -23,6 +23,7 @@ public final class LiveDataMemory {
      * Pure direct calls in the closure inherit the same bounds. */
     public static final class Checked {
         private Checked() {}
+        private static final int MAX_ARGV=256; // AIR guest argument-vector ABI, not a JVM descriptor
         /** Record edges come from validated kernel-types.tsv, not from
          * guest-provided values. Recursive shapes are wired before publish. */
         static final class Shape {
@@ -270,7 +271,7 @@ public final class LiveDataMemory {
             // The payload is a frame, never a data operand or a pointer
             // graph. An extra word does not authorize what it points at.
             long pack(long[] words) {
-                if(scope()!=this || words.length>16) throw new IllegalArgumentException("Invalid guest varargs");
+                if(scope()!=this) throw new IllegalArgumentException("Invalid guest varargs");
                 long address=beginArgv(words.length);
                 for(int i=0;i<words.length;i++)
                     top.data.bytes.set(ValueLayout.JAVA_LONG_UNALIGNED,i*8L,words[i]);
@@ -359,7 +360,7 @@ public final class LiveDataMemory {
         /** Checked argument storage for a generated direct call. The payload
          * has precisely argc slots, including a non-null empty vector. */
         public static long beginArgv(long count) {
-            if(count<0 || count>16) throw new IllegalArgumentException("Invalid guest varargs count");
+            if(count<0 || count>MAX_ARGV) throw new IllegalArgumentException("Invalid guest varargs count");
             var scope=scope();
             long size=count*Long.BYTES;
             allocateFrame(Math.max(1,size),0);
@@ -367,6 +368,18 @@ public final class LiveDataMemory {
             Span data=size==0?new Span(f.data.address,f.data.bytes.asSlice(0,0)):f.data;
             scope.top=new Frame(f.raw,data,f.next,true);
             return data.address;
+        }
+        /** Entry guard for every variadic body, including a direct call inside
+         * a checked closure. Skip private prologue spills, not an intervening
+         * vector or a callback scope. Matching a readable range is insufficient:
+         * the hidden parameters must designate this exact, still-live lease. */
+        public static void requireArgv(long count,long address) {
+            var f=scope().top;
+            while(f!=null && !f.vector) f=f.next;
+            if(count<0 || count>MAX_ARGV || f==null || f.data.address!=address ||
+                    f.data.size!=Long.BYTES*count)
+                throw new IllegalArgumentException("Invalid guest argument vector");
+            f.data.bytes.asSlice(0,f.data.size);
         }
         public static void endArgv(long address) {
             var f=scope().top;

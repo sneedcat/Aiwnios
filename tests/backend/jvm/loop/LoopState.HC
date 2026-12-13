@@ -315,7 +315,7 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
   CIRNode *node=cc->ir->node[cc->ir->order[i]],*arg;
   I64 ordinal,arity;
 #ifdef JVM_SOURCE_FILES
-  if (key==20 || key==21 || key>=50) {
+  if (key==20 || key==21 || key>=50 && node->type!=IC_VARGS) {
     if(node->type!=IC_SWITCH && node->type!=IC_NOBOUND_SWITCH) return 0;
     CCodeMisc *jump=node->ic_data;
     if(!jump || !(jump->flags&CMF_SWITCH_RANGES) || !jump->jmp_table) return -1;
@@ -326,7 +326,9 @@ I64 LoopData(CCmpCtrl *cc,I64 i,I64 key) {
     return ranges[1+key-50];
   }
 #endif
-  if(31<=key<49) {
+  // IC_VARGS carries up to 127 live word operands. Its high argument keys
+  // are disjoint from switch range metadata by node type.
+  if(31<=key<49 || node->type==IC_VARGS && 49<=key<159) {
     // Includes synthetic RET operands and all call slots, even where the
     // producer has not yet populated cached arg1/arg2 links.
     switch(intermediate_code_table[node->type].arg_cnt) {

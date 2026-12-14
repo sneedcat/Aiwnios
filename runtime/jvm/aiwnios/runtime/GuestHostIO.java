@@ -103,6 +103,9 @@ public final class GuestHostIO implements AutoCloseable {
     private final OutputStream console;
     private final Clock wall;
     private final LongSupplier nanoTime;
+    private static final LongSupplier SYSTEM_NANO = System::nanoTime;
+    private static volatile long fastSystemOrigin = Long.MIN_VALUE;
+    private static volatile GuestHostIO fastSystemHost;
     private final long origin;
     private long nextHandle = 3;
     // The full kernel shares the boot drive table with worker tasks. A
@@ -111,7 +114,7 @@ public final class GuestHostIO implements AutoCloseable {
     private volatile boolean closed;
 
     public GuestHostIO(OutputStream console) {
-        this(console, Clock.systemUTC(), System::nanoTime);
+        this(console, Clock.systemUTC(), SYSTEM_NANO);
     }
 
     public GuestHostIO(OutputStream console, Clock wall, LongSupplier nanoTime) {
@@ -120,7 +123,7 @@ public final class GuestHostIO implements AutoCloseable {
 
     /** The embedding program owns both streams. No standard input is opened implicitly. */
     public GuestHostIO(InputStream terminal, OutputStream console) {
-        this(terminal, console, Clock.systemUTC(), System::nanoTime);
+        this(terminal, console, Clock.systemUTC(), SYSTEM_NANO);
     }
 
     private GuestHostIO(InputStream terminal, OutputStream console, Clock wall, LongSupplier nanoTime) {
@@ -129,6 +132,12 @@ public final class GuestHostIO implements AutoCloseable {
         this.wall = Objects.requireNonNull(wall);
         this.nanoTime = Objects.requireNonNull(nanoTime);
         this.origin = nanoTime.getAsLong();
+        if (nanoTime == SYSTEM_NANO && (fastSystemHost == null || fastSystemHost.closed)) {
+            fastSystemHost = this;
+            fastSystemOrigin = this.origin;
+        } else {
+            fastSystemOrigin = Long.MIN_VALUE;
+        }
     }
 
     private static char letter(long value) {
@@ -564,12 +573,19 @@ public final class GuestHostIO implements AutoCloseable {
     }
 
     public static long ticksMicros() {
+        long o = fastSystemOrigin;
+        if (o != Long.MIN_VALUE)
+            return Math.max(0L, (System.nanoTime() - o) / 1000L);
         GuestHostIO host = active().host;
-        return Math.max(0, (host.nanoTime.getAsLong() - host.origin) / 1000);
+        return Math.max(0L, (host.nanoTime.getAsLong() - host.origin) / 1000L);
     }
 
     public static long ticksMillis() {
-        return ticksMicros() / 1000;
+        long o = fastSystemOrigin;
+        if (o != Long.MIN_VALUE)
+            return Math.max(0L, (System.nanoTime() - o) / 1_000_000L);
+        GuestHostIO host = active().host;
+        return Math.max(0L, (host.nanoTime.getAsLong() - host.origin) / 1_000_000L);
     }
 
     public static long unixNow() {

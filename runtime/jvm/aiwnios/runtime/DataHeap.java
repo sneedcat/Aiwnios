@@ -1248,6 +1248,7 @@ public final class DataHeap implements AutoCloseable {
             private final int mode;
             private final Block block;
             private final StaticRead read;
+            private final boolean isJiffies;
 
             private Reader(long address, int mode, Block block, long offset, StaticRead read) {
                 this.address = address;
@@ -1256,13 +1257,19 @@ public final class DataHeap implements AutoCloseable {
                 this.offset = offset;
                 this.read = read;
                 this.version = readerEpoch;
+                long j = jiffiesAddress;
+                this.isJiffies = j != 0 && read != null && Long.compareUnsigned(address - j, Long.BYTES) < 0;
             }
 
             long readWord() {
-                long j = jiffiesAddress;
-                if (j != 0 && read != null && Long.compareUnsigned(address - j, Long.BYTES) < 0)
+                if (isJiffies) {
+                    if (mode == 8)
+                        return jiffiesClock.getAsLong();
                     return read.reader().read(address, mode);
-                return air.runtime.NativeMemory.load(address, mode);
+                }
+                return mode == 8
+                        ? air.runtime.NativeMemory.load64(address)
+                        : air.runtime.NativeMemory.load(address, mode);
             }
 
             double readDouble() {

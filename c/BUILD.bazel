@@ -57,10 +57,7 @@ cc_library(
     hdrs = glob([
         "**/*.h",
         "**/*.inc",
-    ]) + [":generated.h"] + select({
-        "//bazel:is_jvm_hcrt_probe": ["//tests/backend/jvm:probe_inc"],
-        "//conditions:default": [],
-    }),
+    ]) + [":generated.h"],
     includes = ["."],
     deps = ["@air//:headers"] + select({
         "//bazel:is_wasm": ["//bazel:emsdk_sysroot_headers"],

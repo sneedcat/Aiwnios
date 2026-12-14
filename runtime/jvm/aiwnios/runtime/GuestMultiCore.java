@@ -29,12 +29,10 @@ public final class GuestMultiCore implements AutoCloseable {
 
     private static final class PendingJob {
         final JobAction action;
-        final boolean autoFree;
         final CompletableFuture<Long> future = new CompletableFuture<>();
 
-        PendingJob(JobAction action, boolean autoFree) {
+        PendingJob(JobAction action) {
             this.action = action;
-            this.autoFree = autoFree;
         }
     }
 
@@ -44,6 +42,7 @@ public final class GuestMultiCore implements AutoCloseable {
     private final long cpuArrayAddr;
     private final long cpuStride;
     private final long taskSize;
+    private final long taskHeapOffset;
     private final long[] coreTasks;
     private final List<LinkedBlockingQueue<PendingJob>> queues;
     private final List<Thread> coreThreads;
@@ -52,13 +51,14 @@ public final class GuestMultiCore implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     public GuestMultiCore(DataHeap heap, long durableHeap, int ncores,
-                          long cpuStride, long cpuNumOffset, long cpuAddrOffset,
-                          long taskSize, long taskAddrOffset, long taskSigOffset, long taskSigValue) {
+                          long cpuStride, long cpuNumOffset, long cpuAddrOffset, long cpuSethTaskOffset,
+                          long taskSize, long taskAddrOffset, long taskHeapOffset, long taskSigOffset, long taskSigValue) {
         this.heap = heap;
         this.durableHeap = durableHeap;
         this.ncores = Math.max(1, Math.min(ncores, 8));
         this.cpuStride = Math.max(cpuStride, 64L);
         this.taskSize = Math.max(taskSize, 256L);
+        this.taskHeapOffset = taskHeapOffset;
         this.cpuArrayAddr = DataHeap.calloc(this.ncores * this.cpuStride, durableHeap);
         this.coreTasks = new long[this.ncores];
         this.queues = new ArrayList<>(this.ncores);
@@ -71,6 +71,8 @@ public final class GuestMultiCore implements AutoCloseable {
             long taskAddr = DataHeap.calloc(this.taskSize, durableHeap);
             heap.store(taskAddr + taskAddrOffset, taskAddr, 8);
             heap.store(taskAddr + taskSigOffset, taskSigValue, 4);
+            heap.store(taskAddr + taskHeapOffset, durableHeap, 8);
+            heap.store(cpuAddr + cpuSethTaskOffset, taskAddr, 8);
             coreTasks[c] = taskAddr;
             var q = new LinkedBlockingQueue<PendingJob>();
             queues.add(q);
@@ -88,6 +90,7 @@ public final class GuestMultiCore implements AutoCloseable {
         long fs = coreTasks[coreId];
         long gs = cpuAddress(coreId);
         try (var heapScope = heap.enter(durableHeap);
+             var binding = heap.bindTask(fs, durableHeap);
              var ctxScope = TaskContext.enter(FS_OFFSET, fs, GS_OFFSET, gs)) {
             while (!closed.get()) {
                 PendingJob job;
@@ -111,8 +114,9 @@ public final class GuestMultiCore implements AutoCloseable {
     public long submitJob(int targetCpu, JobAction action, boolean autoFree) {
         if (closed.get()) throw new IllegalStateException("GuestMultiCore is closed");
         int core = (targetCpu < 0) ? 0 : Math.floorMod(targetCpu, ncores);
-        PendingJob job = new PendingJob(action, autoFree);
-        long handle = autoFree ? 0L : NEXT_JOB.getAndIncrement();
+        PendingJob job = new PendingJob(action);
+        // JobQue reports successful submission even when no result is retained.
+        long handle = NEXT_JOB.getAndIncrement();
         if (!autoFree) pendingJobs.put(handle, job);
         queues.get(core).offer(job);
         return handle;
@@ -130,9 +134,10 @@ public final class GuestMultiCore implements AutoCloseable {
 
     public long pollJob(long handle, long resOutPtr) throws Throwable {
         PendingJob job = pendingJobs.get(handle);
-        if (job == null) return 0L;
-        if (!job.future.isDone()) return 0L;
-        pendingJobs.remove(handle);
+        if (job == null || !job.future.isDone() || !pendingJobs.remove(handle, job)) {
+            if (resOutPtr != 0) heap.store(resOutPtr, 0, 8);
+            return 0L;
+        }
         try {
             long val = job.future.get();
             if (resOutPtr != 0) heap.store(resOutPtr, val, 8);
@@ -148,9 +153,11 @@ public final class GuestMultiCore implements AutoCloseable {
         long taskAddr = DataHeap.calloc(taskSize, durableHeap);
         heap.store(taskAddr + taskAddrOffset, taskAddr, 8);
         heap.store(taskAddr + taskSigOffset, taskSigValue, 4);
+        heap.store(taskAddr + taskHeapOffset, durableHeap, 8);
         long gs = cpuAddress(core);
         Thread t = Thread.ofPlatform().daemon().name("Aiwnios-Spawn-" + core).start(() -> {
             try (var heapScope = heap.enter(durableHeap);
+                 var binding = heap.bindTask(taskAddr, durableHeap);
                  var ctxScope = TaskContext.enter(FS_OFFSET, taskAddr, GS_OFFSET, gs)) {
                 action.run();
             } catch (Throwable ignored) {

@@ -4,12 +4,15 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import sys
 import shutil
 import subprocess
 import tempfile
 
-from probe import bootstrap, ROOT
-from prompt.auto_hcrt import image_env
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from tools.jvm.bootstrap import bootstrap, ROOT
+from tools.jvm.auto_hcrt import image_env
 
 # Insert only into the isolated test tree, never the application's sources.
 # A token scan sees an inactive service (Free) and misses the real macro edge.

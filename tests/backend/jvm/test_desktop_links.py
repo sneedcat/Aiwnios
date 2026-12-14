@@ -12,6 +12,7 @@ import tempfile
 import zipfile
 
 HERE = Path(__file__).resolve().parent
+BOOT = HERE.parents[2] / "runtime/jvm/boot"
 # Golden inventory is deliberately test-only. Require review when a new
 # name, effect, source, owner or descriptor enters the trusted cohort.
 EXPECTED = {
@@ -51,7 +52,7 @@ def metadata(jar, jdk, work):
             (image/(owner+".class")).write_bytes(bundle.read(owner+".class"))
     sources = work / "sources.tsv"
     policy = work / "host.tsv"
-    policy.write_bytes((HERE / "prompt/hcrt_environment.tsv").read_bytes() +
+    policy.write_bytes((BOOT / "prompt/hcrt_environment.tsv").read_bytes() +
                        b"MsSet\thost-required\tfake platform boundary\n")
     sources.write_text("".join(f"{r[0]}\t{'Foreign.HC' if r[0]=='MsHardSet' else r[3]}\t1\n" for r in rows))
     # These methods have matching names, source unit and arities. One has the
@@ -78,7 +79,7 @@ def reference(native, boot, work):
     for name in ("Src", "Doc", "God", "HCRT2.BIN", "HCRT2.DBG.Z"):
         (stage/name).symlink_to((boot/name).resolve(strict=True))
     (stage/"LinksNative.HC").write_bytes(
-        b"extern I64 ms_mtx;\n" + (HERE/"MouseChecks.HC").read_bytes() +
+        b"extern I64 ms_mtx;\n" + (BOOT / "MouseChecks.HC").read_bytes() +
         b"\nMouseText(80,60); KbdInit; MsInit2; MsInit;\n"
         b"gr.win_z_buf=CAlloc(80*60*sizeof(U16));\n" +
         (HERE/"DesktopLinks.HC").read_bytes() + b"\nExitAiwnios(0);\n")
@@ -156,7 +157,7 @@ public U0 AtlasRelease(CQue *r) {
     java = [jdk/"java", "-Xverify:all", "--illegal-native-access=deny",
             "-cp", os.pathsep.join(map(str,(probe,jar)))]
     subprocess.run([*java, "aiwnios.runtime.BoundedLinks", probe, probe/"sources.tsv",
-                    HERE/"prompt/hcrt_environment.tsv"], cwd=probe, check=True, timeout=30)
+                    BOOT / "prompt/hcrt_environment.tsv"], cwd=probe, check=True, timeout=30)
     result = subprocess.run([*java, "aiwnios.runtime.PromptOracle", "--session"], cwd=probe,
                             input=b"CQue *r=AtlasNode(28);\nr->next->last==r;\nr->next->next(I64);\n"
                                   b"AtlasRelease(r);\nAtlasRelease(r);\n21*2+9;\n",

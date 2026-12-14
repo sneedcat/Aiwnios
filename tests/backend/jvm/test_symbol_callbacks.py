@@ -3,12 +3,15 @@
 import argparse
 import os
 from pathlib import Path
+import sys
 import shutil
 import subprocess
 import tempfile
 import zipfile
 
-import probe
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from tools.jvm import bootstrap as probe
 from prompt.probe import persistent_cases
 
 ROOT = probe.ROOT
@@ -130,7 +133,7 @@ def verify(binary, jdk, work):
     source = work / "fixture"
     source.mkdir()
     shutil.copytree(ROOT / "Src", source / "Src")
-    for name in ("Doc","God","runtime","examples","tools","c","vendor","Demo","tests"):
+    for name in ("Doc","God","runtime","examples","tools","c","vendor","Demo"):
         (source / name).symlink_to(ROOT / name, target_is_directory=True)
     for name, additions in (("FULL_PACKAGE.HC", FIXTURE), ("KernelA.HH", DECLARATIONS)):
         with (source / "Src" / name).open("ab") as stream:

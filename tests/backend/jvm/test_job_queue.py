@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Compare a real CPU0 HolyC job and exercise managed worker lifetime on Linux/Xvfb."""
+"""Compare a real CPU0 HolyC job and exercise multi-CPU managed workers on Linux/Xvfb."""
 import argparse
 import os
 from pathlib import Path
+import sys
 import shutil
 import subprocess
 import tempfile
 
-import probe
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from tools.jvm import bootstrap as probe
 
 HERE = Path(__file__).resolve().parent
 
@@ -36,7 +39,8 @@ def reference(native, work):
 
 
 def verify(jdk, jar, work):
-    shutil.copyfile(HERE / "JobsCPU0.HC", work / "JobsCPU0.HC")
+    for fixture in ("JobsCPU0.HC", "JobsCPU1.HC"):
+        shutil.copyfile(HERE / fixture, work / fixture)
     subprocess.run([jdk / "javac", "--release", "24", "-cp", jar, "-d", work,
                     HERE / "GraphicsShellWindowOracle.java", HERE / "GuestJobsOracle.java"],
                    check=True, timeout=30)
@@ -46,14 +50,16 @@ def verify(jdk, jar, work):
     subprocess.run([*java, "aiwnios.runtime.GuestJobsOracle"], cwd=work, check=True, timeout=30)
     alsa = work / "alsa.conf"
     alsa.write_text('pcm.default { type null hint { show on description "Aiwnios test" } }\n')
-    cmd = subprocess.run(["xvfb-run", "-a", "-n", "215", "-s",
-                          "-screen 0 1280x960x24 -extension GLX -nolisten tcp -noreset",
-                          "env", "PATH=", f"ALSA_CONFIG_PATH={alsa}", *java,
-                          "GraphicsShellWindowOracle", "--job-queue"],
-                         cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
-    if cmd.returncode or "Stock JobQue on Adam returned 85" not in cmd.stdout:
-        raise ValueError("JVM CPU0 queue: " + cmd.stdout[-1800:])
-    print(cmd.stdout[cmd.stdout.index("QUEUE_TRACE"):].strip())
+    for cpus in (1, 2):
+        cmd = subprocess.run(["xvfb-run", "-a", "-n", "215", "-s",
+                              "-screen 0 1280x960x24 -extension GLX -nolisten tcp -noreset",
+                              "env", "PATH=", f"ALSA_CONFIG_PATH={alsa}", *java,
+                              f"-Daiwnios.mpCnt={cpus}", "GraphicsShellWindowOracle", "--job-queue"],
+                             cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+        if (cmd.returncode or "Stock JobQue on Adam returned 85" not in cmd.stdout or
+                (cpus > 1 and "32 remote JobQue round trips returned 88" not in cmd.stdout)):
+            raise ValueError(f"JVM {cpus}-CPU queue: " + cmd.stdout[-12000:])
+        print(cmd.stdout[cmd.stdout.index("QUEUE_TRACE"):].strip())
 
 
 def main():

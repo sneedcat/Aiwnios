@@ -15,10 +15,19 @@ Names are case-sensitive. Duplicate names default to rejection. When a caller
 explicitly uses shadow publication, new lookups prefer the newest compatible
 symbol, while already-bound imports keep the old target. This mirrors patched
 HCRT imports rather than making every call an uncontrolled name lookup.
-Closing a publication removes its name/token immediately, rebinds its dependent
-imports to any older compatible export, and lets calls that already acquired
-a target finish. Tokens are never recycled. A module keeps its data owner alive
-through unpublication; the linker does not own the caller's arena.
+
+Publishing or retiring an export checks only the import slots indexed under
+its name. Closing a publication removes its name and revokes its managed
+tokens before returning. Its dependent slots rebind to the newest remaining
+compatible export, or become unresolved. Tokens are never recycled.
+
+The namespace lock protects lookup and acquisition, not guest execution.
+The linker captures an immutable Java target under that lock. A running
+call keeps its own reference until it returns, so retirement can revoke the
+token immediately, even for generated AIR code calling the registry directly.
+A queued task checks its original token again when it starts. Data exports
+are different: callers own the arena and must keep it alive until all
+borrowers finish. Closing the publication does not close the arena.
 
 The live compiler's `CompiledModule.publish(linker, name)` uses this namespace,
 and the managed task probe declares its imports before it receives the fresh

@@ -186,6 +186,7 @@ def main() -> None:
                 (stage / d).symlink_to((boot / d).resolve())
 
         tests = sorted((ROOT / "tests/t").glob("t*.HC"))
+        tests.append(ROOT / "tests/backend/jvm/prompt/Scheduler.HC")
         passed = 0
         failures = []
         for test_file in tests:

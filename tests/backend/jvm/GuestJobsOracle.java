@@ -166,9 +166,13 @@ public final class GuestJobsOracle {
                 rejected(()->queue.reserve(token,payload,heap.viewBase(payload),null));
             }
             var stale=heap.viewBase(payload);
+            // Hold the page open so slot reuse is deterministic. Freeing the
+            // last slot releases its arena and the OS can pick a new address.
+            long neighbor=DataHeap.guestAlloc(16,parent);
             DataHeap.free(payload);
             if(DataHeap.guestAlloc(16,parent)!=payload) throw new AssertionError("Did not reuse payload address");
             rejected(()->queue.reserve(token,payload,stale,null));
+            DataHeap.free(neighbor);
             heap.viewBase(payload).set(LONG,0,41L);
         } finally {DataHeap.leaveFrame(frame);}
         // A queued interior pointer must pin the whole owned block, even
@@ -229,8 +233,27 @@ public final class GuestJobsOracle {
             heap.kernelFree(address);
             if(!heap.deletedJob(view)) throw new AssertionError("JobDel did not retire the descriptor");
             rejected(()->heap.kernelFree(address));
+            rejected(()->heap.reuseAutoJob(view,32,parent)); // Never reuse a result handle.
             heap.reclaimJob(view);
             rejected(()->heap.deletedJob(view));
+
+            long slot=DataHeap.calloc(32,parent);
+            var prior=heap.hideJob(slot,true);
+            prior.fill((byte)0x5a);
+            rejected(()->heap.reuseAutoJob(prior,32,parent)); // JobDel not yet observed.
+            heap.kernelFree(slot);
+            rejected(()->heap.reuseAutoJob(prior,24,parent));
+            rejected(()->heap.reuseAutoJob(prior,32,child));
+            var next=heap.reuseAutoJob(prior,32,parent);
+            if(next.address()!=slot || next.sameAllocation(prior) || heap.deletedJob(next)
+                    || heap.viewTail(slot)!=null || !java.util.Arrays.equals(
+                        next.toArray(ValueLayout.JAVA_BYTE),new byte[32]))
+                throw new AssertionError("Auto-free job did not get a fresh private zeroed generation");
+            rejected(()->prior.get(LONG,0));
+            rejected(()->heap.reclaimJob(prior));
+            heap.kernelFree(slot);
+            rejected(()->heap.reuseAutoJob(prior,32,parent));
+            heap.reclaimJob(next);
             var pending=submit();
             rejected(()->heap.retireHeap(parent));
             queue.close();

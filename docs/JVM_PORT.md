@@ -4,6 +4,21 @@ This branch keeps the original HolyC sources and adds a JVM target. At runtime,
 the desktop JAR needs a JDK and the guest files you want to open. It does not
 run a native Aiwnios subprocess, a Wasm runtime, or `javac` for HolyC commands.
 
+## Source layout
+
+- `c/backend/jvm_*.inc` captures HCRT records and emits the native seed's JVM image.
+- `tools/build-jvm-image.py` drives the build. `tools/jvm/` contains the exporters,
+  packager and native metadata and verification inputs.
+- `runtime/jvm/aiwnios/runtime/` supplies host services. `runtime/jvm/boot/`
+  contains the Java entry points, HolyC modules and prompt binding policy.
+- `tests/backend/jvm/` contains independent runners, test fixtures and oracles.
+  The optional export audit uses `PromptOracle.java`; building or running the JAR
+  does not require the test tree.
+
+Build with `bazel build //:aiwnios_jvm_jar`. The output is
+`bazel-bin/runtime/jvm/AiwniosGraphics.jar`. Run `scripts/test-jvm.sh` for the
+shared GUI workload or `bazel test //tests/backend/jvm:all_tests` for JVM regressions.
+
 ## Two points where bytecode is emitted
 
 **Image build (AOT).** The native Aiwnios executable is the offline seed
@@ -37,7 +52,7 @@ ownership/lifetime checks at the boundary. An invalid caller must not turn a
 guest fault into an arbitrary JVM process-memory access.
 
 The explicit environment list is
-[`hcrt_environment.tsv`](../tests/backend/jvm/prompt/hcrt_environment.tsv).
+[`hcrt_environment.tsv`](../runtime/jvm/boot/prompt/hcrt_environment.tsv).
 It reserves host memory, scheduler, clock, sound/terminal, mounted virtual
 drives, and operations that cannot be used as physical hardware on JVM.
 For example, the host supplies `SndFreq`, while the HolyC `Snd`, `Beep` and
@@ -170,8 +185,7 @@ cmake --build build-jvm-native --target aiwnios -j4
 mkdir -p build-jvm
 python3 tools/build-jvm-image.py --native "$PWD/aiwnios" --jdk /path/to/jdk27 \
   --output "$PWD/build-jvm/AiwniosGraphics.jar"
-java -Xverify:all --illegal-native-access=deny -jar build-jvm/AiwniosGraphics.jar \
-  --guest-desktop-complete
+java -jar build-jvm/AiwniosGraphics.jar
 ```
 
 The desktop uses the current directory as read-only virtual drive `T:`.

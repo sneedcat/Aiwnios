@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Regression tests for the sealed compiler → JVM symbol handoff."""
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 
-from prompt.auto_hcrt import checked_records, inventory, pointee, relocations
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from tools.jvm.auto_hcrt import checked_records, inventory, pointee, relocations
 
 
 class SymbolMetadata(unittest.TestCase):

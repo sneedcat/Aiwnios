@@ -9,6 +9,8 @@ import sys
 import tempfile
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
 from prompt.probe import persistent_cases
 
 HERE = Path(__file__).resolve().parent
@@ -280,6 +282,35 @@ FORWARD_CASES = [
     ("I64 CmpGlobal(){MeshClipInit;return 51;}",None),
     ("MeshSelCnt(NULL);","error"),("CmpGlobal;",51),
 ]
+
+
+def verify_linked_reads(java,options):
+    """Keep provenance through the guest parser, CIR and the live AIR emitter."""
+    source = b"""I64 LimitA=7;
+I16 CountA=-4;
+F64 CoefA=1.5;
+I64 DirectReading(){return LimitA+CountA+ToI64(CoefA);}
+I64 PointerReading(I64 *p){return *p;}
+DirectReading;
+PointerReading(&LimitA);
+LimitA=51;
+CountA=-2;
+CoefA=2.;
+DirectReading;
+Uf("DirectReading");
+Uf("PointerReading");
+DirectReading;
+"""
+    run = subprocess.run([*java, "--definitions"], input=source, check=True, timeout=30,
+                         **{k: v for k, v in options.items() if k != "stdin"})
+    before, _, code = run.stdout.partition(b".DirectReading()J")
+    direct, _, pointer = code.partition(b".PointerReading(J)J")
+    if (b"=4\n" not in before or b"=7\n" not in before or
+            not pointer.endswith(b"session 9 0 51\ndefinitions 5\n") or
+            direct.count(b"MethodHandle.invokeExact:()J") != 2 or
+            direct.count(b"MethodHandle.invokeExact:()D") != 1 or
+            b"LiveDataMemory.load" in direct or b"LiveDataMemory.load:(JI)J" not in pointer):
+        raise ValueError(f"Bad direct or indirect global load: {run.stdout!r}")
 
 
 def verify_private_fields(java,options):
@@ -736,7 +767,7 @@ OWNED_CASES = [
 
 
 def verify_environment(jar):
-    from prompt.auto_hcrt import ENVIRONMENT, environment, inventory, service, heap_service
+    from tools.jvm.auto_hcrt import ENVIRONMENT, environment, inventory, service, heap_service
     from dataclasses import replace
     with zipfile.ZipFile(jar) as image:
         with image.open("hcrt-functions.tsv") as entry:
@@ -887,6 +918,15 @@ def main():
                     states!=[b"31",b"1",b"1",b"1",b"8",b"128",b"1",b"51"] or b"boot-prompt 51" not in boot.stdout):
                 raise ValueError(f"Boot symbol recovery failed: {boot.stdout[-900:]!r} {boot.stderr[-500:]!r}")
             print("Read-only boot symbol rejected a write, preserved its value and resumed the prompt.")
+            scheduler = (HERE / "prompt/Scheduler.HC").read_bytes().replace(b"ExitAiwnios(0);", b"")
+            run = subprocess.run([*java[:3], "-jar", jar, "--prompt"], input=scheduler,
+                timeout=30, **{k: v for k,v in options.items() if k!="stdin"})
+            expected = (b"empty=0:0", b"wake=42", b"queued=1", b"scalar=42", b"alloc=42",
+                        b"taskheap=42", b"borrow=43", b"spawn=42")
+            lines = [line.lstrip(b">") for line in run.stdout.splitlines()]
+            if run.returncode or b"Compiler:" in run.stdout or not all(x in lines for x in expected):
+                raise ValueError(f"Boot scheduler failed: {run.stdout[-900:]!r} {run.stderr[-1000:]!r}")
+            print("Standalone JVM prompt: scheduler callbacks, wait flags and heap access passed.")
             if not args.automatic:
                 return
         if args.automatic:
@@ -926,6 +966,7 @@ def main():
             return
         subprocess.run([*java[:-1], "aiwnios.runtime.StorageExportOracle"], cwd=isolate,
                        env=options["env"], check=True, timeout=30)
+        verify_linked_reads(java, options)
         persistent_cases(args.native.resolve(), native, env, java, options,
                          "matrix-exports", CASES, b"session 36 1 51\ndefinitions 15")
         persistent_cases(args.native.resolve(), native, env, java, options,

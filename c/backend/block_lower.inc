@@ -1857,7 +1857,28 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       int ret_is_f64 = 0;
       int handled = 0;
 
-      if (is_builtin &&
+      if (nargs == 2 && cname && cname[0] == 'S' && cname[1] == 'w' &&
+          cname[2] == 'a' && cname[3] == 'p') {
+        int swap_raw = 0;
+        if (!strcmp(cname, "SwapU8") || !strcmp(cname, "SwapI8"))
+          swap_raw = RT_U8i;
+        else if (!strcmp(cname, "SwapU16") || !strcmp(cname, "SwapI16"))
+          swap_raw = RT_U16i;
+        else if (!strcmp(cname, "SwapU32") || !strcmp(cname, "SwapI32"))
+          swap_raw = RT_U32i;
+        else if (!strcmp(cname, "SwapI64") || !strcmp(cname, "SwapU64"))
+          swap_raw = RT_I64i;
+        if (swap_raw) {
+          unsigned va = air_load_mem(al, ba[0], swap_raw);
+          unsigned vb = air_load_mem(al, ba[1], swap_raw);
+          air_store_mem(al, ba[0], swap_raw, vb, 0);
+          air_store_mem(al, ba[1], swap_raw, va, 0);
+          ret = air_imm(al, 0, AIR_I64);
+          handled = 1;
+        }
+      }
+
+      if (!handled && is_builtin &&
           (bi.kind == CL_BI_MEMCPY || bi.kind == CL_BI_MEMSET || bi.kind == CL_BI_MEMCMP)) {
         int cmp = bi.kind == CL_BI_MEMCMP;
         int isset = bi.kind == CL_BI_MEMSET;

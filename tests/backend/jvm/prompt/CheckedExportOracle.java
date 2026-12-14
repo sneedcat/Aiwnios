@@ -65,7 +65,8 @@ public final class CheckedExportOracle {
                 DataHeap.free(replacement);
             }
             LiveDataMemory.store(a + next, foreign, 8);
-            fault(() -> count.invokeWithArguments(a));
+            if ((long) count.invokeExact(a) != 2)
+                throw new AssertionError("Typed link failed across guest accounting heaps");
             LiveDataMemory.store(a + next, extra + 1, 8);
             fault(() -> count.invokeWithArguments(a)); // truncated target
             LiveDataMemory.store(a + next, extra, 8);
@@ -75,10 +76,10 @@ public final class CheckedExportOracle {
             long f = DataHeap.calloc(KernelTypes.recordBytes("CFifoI64"), 0);
             LiveDataMemory.store(f + KernelTypes.memberOffset("CFifoI64", "buf"), foreign, 8);
             LiveDataMemory.store(f + KernelTypes.memberOffset("CFifoI64", "mask"), 3, 8);
-            fault(() -> insert.invokeWithArguments(f, 51L));
-            if (LiveDataMemory.load(foreign, 8) != 0
-                    || LiveDataMemory.load(f + KernelTypes.memberOffset("CFifoI64", "in_ptr"), 8) != 0)
-                throw new AssertionError("Foreign store mutated the queue or target");
+            insert.invokeWithArguments(f, 51L);
+            if (LiveDataMemory.load(foreign, 8) != 51
+                    || LiveDataMemory.load(f + KernelTypes.memberOffset("CFifoI64", "in_ptr"), 8) != 1)
+                throw new AssertionError("Lost cross-heap queue write");
             LiveDataMemory.store(a + next, a, 8);
             fault(() -> cursor.invokeWithArguments(a)); // cyclic list
             LiveDataMemory.store(a + next, 0, 8);
@@ -89,7 +90,7 @@ public final class CheckedExportOracle {
             DataHeap.free(foreign);
         }
         System.out.println(
-                "Graph: typed links, write barrier, scalar, foreign, truncated, null, retired and cyclic links passed.");
+                "Graph: typed links, write barrier, scalar, cross-heap, truncated, null, retired and cyclic links passed.");
     }
 
     private static void recordSlots(HashMap<String, MethodHandle> methods) throws Throwable {
@@ -116,7 +117,7 @@ public final class CheckedExportOracle {
                 Checked.load64(t + table + 8 * 8);
                 reject(() -> Checked.load64(other));
                 Checked.load64(t + table + 8);
-                reject(() -> Checked.load64(foreign));
+                Checked.load64(foreign);
                 Checked.load64(t + table);
                 Checked.load64(first);
                 reject(() -> Checked.load64(last));
@@ -166,10 +167,13 @@ public final class CheckedExportOracle {
                  foreign = DataHeap.calloc(vertex.width, heap.registerHeap());
             long v = DataHeap.calloc(vertex.width, 0);
             LiveDataMemory.store(e + triangles, e + triangles, 8);
-            for (long bad : new long[] {v + 1, foreign}) {
-                LiveDataMemory.store(e + head + next, bad, 8);
-                fault(() -> count.invokeWithArguments(e));
-            }
+            LiveDataMemory.store(e + head + next, v + 1, 8);
+            fault(() -> count.invokeWithArguments(e));
+            LiveDataMemory.store(e + head + next, foreign, 8);
+            LiveDataMemory.store(foreign + next, e + head, 8);
+            LiveDataMemory.store(foreign + KernelTypes.memberOffset("CMeshEdVertex", "flags"), 1, 4);
+            if ((long) count.invokeExact(e) != 1)
+                throw new AssertionError("Cross-heap inline traversal failed");
             LiveDataMemory.store(e + head + next, v, 8);
             LiveDataMemory.store(v + next, e + head, 8);
             LiveDataMemory.store(v + KernelTypes.memberOffset("CMeshEdVertex", "flags"), 1, 4);
@@ -191,7 +195,7 @@ public final class CheckedExportOracle {
             DataHeap.free(e);
         }
         System.out.println(
-                "Cmp inline queue: truncated, foreign and stale nested nodes rejected; recovery passed.");
+                "Cmp inline queue: cross-heap nodes accepted; truncated and stale nodes rejected.");
     }
 
     private static void memory(HashMap<String, MethodHandle> methods) throws Throwable {

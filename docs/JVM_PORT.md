@@ -61,6 +61,32 @@ dependencies; it does not pretend to implement them with no-op stubs.
 The desktop fallback linker admits known AIR-produced owner classes against
 the native typed ABI and reviewed effect families, not arbitrary name matches.
 
+The prompt selects original HCRT bodies for the queue operations,
+`FileExtDot`, `FileExtRem`, `WildMatch`, `DirEntryDel`, `DirTreeDel`,
+`Print`, `StrPrint`, `GrPrint`, and the `Define*` operations. The
+desktop calls the compiled mouse handler and keyboard pump, and sound
+ends at the host speaker primitive. `Now` runs the HolyC body and imports
+only the Unix clock. List nodes and names returned by `FilesFind` belong
+to the guest allocation ledger, so the regular checked `Free` import
+works when stock HCRT deletes them.
+
+Remaining bridges have explicit jobs. The define bridge owns the
+separate compiler lifetime and publishes a copy of the expansion text
+to the parser without borrowing the application's mutable hash chain.
+The formatting bridge packs the variadic ABI, checks the destination
+extent before committing an in-place `StrPrint`, and writes desktop
+text to DolDoc. `FileRead`, `FileFind` and `FilesFind` run the original
+HolyC code. Java supplies mounted-drive I/O, registers the returned
+allocations and validates untrusted archive bounds before stock
+`ExpandBuf` decodes it. The offline AOT compiler now emits typed JVM
+exception ranges for the stock virtual filesystem's `try/catch`. Native
+`AIWNIOS_SetJmp` and `AIWNIOS_LongJmp` still serve native code; they are
+not ordinary callable JVM methods.
+
+To confirm a body is selected, run a prompt with `-Dhcrt.verifyExports=true`
+and check `hcrt-automatic` or `hcrt-kernel`. A name in `hcrt-kernel.tsv`
+alone only proves it was emitted.
+
 ## Shared AOT and JIT symbols
 
 The compiler emits typed symbol and relocation metadata in the ordinary
@@ -135,27 +161,39 @@ environment/hardware symbols get no generated class.
 
 The graph mode follows a pointer only when code reads a typed pointer field
 from kernel metadata or an explicitly verified pointer slot. It checks the
-target's live view in the same guest heap and preserves the allocation identity
-for the duration of the call. A field overwritten during the call does not
-grant a new capability. For the one supported recursive `T**` cursor shape, AIR
+target's live view in the same JVM guest address space and preserves the
+allocation identity for the call. A field overwritten during the call does
+not add a new typed operand. For the one supported recursive `T**` cursor shape, AIR
 proves that the same local is updated only by the single pointer load; this is
 not general `T**` support. The original strict checked mode still permits
 only its explicit operands and frames.
 
 An AOT closure can import `Free` and `MSize` through a checked heap contract.
 The address must be null or the exact base of a live application allocation
-borrowed from a typed input or a pointer field read during this call.
-Frames, globals, interior pointers and stale leases do not grant ownership,
-even if a freed address already has a new occupant. A cursor can measure its
+borrowed from a typed input or a pointer field read during this call. No
+ownership permission is needed from another guest task. Host-managed records,
+frames, globals, interior pointers and stale views cannot be freed through
+this checked ABI, even if a freed address already has a new occupant. A cursor can measure its
 current node or save the next pointer before freeing that node. The JVM
 executes the original HolyC loop, not a Java version of the list routine.
 
 Native differential cases include `LinkedLstCnt` following three separate
 allocations, `FileCnt` following file-directory links, and the FIFO backing
-buffer. Null dereferences, truncated/foreign targets, revoked views, cycles,
+buffer. Null dereferences, truncated or unmapped targets, revoked views, cycles,
 and scalar writes that try to create a pointer grant were exercised. An
 invalid access leaves the live prompt usable. The artifact tests distinguish
 registration from verified calls.
+
+Guest tasks share one address space; Adam and other task heaps still account
+for allocations and determine what gets retired when a heap shuts down. There
+is no kernel/user permission split inside the guest. The JVM still bounds
+guest accesses, keeps thread-confined backing storage and job pins, and does
+not authorize pointers into another JVM guest or Java/host memory.
+
+Small ordinary guest allocations use segregated pages with free-slot bitmaps,
+and short-lived raster scratch can reuse a bounded slot. This retains the
+standalone JAR's no-JNI requirement; an optional system allocator can only
+affect the backing allocations, not the JVM's guest address lookup or ABI.
 
 Verified in real desktop sessions: Talons accepts flight input and returns to
 the prompt; the controlled replay has matched the native terrain plus 18

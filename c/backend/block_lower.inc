@@ -1080,6 +1080,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   AirVal *stack = (AirVal *)malloc(((size_t)nnodes + 16) * sizeof *stack);
   if (!stack) { al->err = "oom stack"; goto fail; }
   int sp = 0;
+  int native_try_setup = 0;
 
   for (int k = 0; k < nnodes; k++) {
     if (al->err) goto fail_stack;
@@ -1087,6 +1088,17 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     const CLFlatNode *nd = FLAT_AT(r);
     int ty = nd->op;
     al->line = nd->line;
+    if (al->jvm_image) {
+      CCodeMisc *m = ty == IC_LABEL ? (CCodeMisc *)CL_NODE_MISC(nd) : NULL;
+      if (m && (m->hi == JVM_TRY_NATIVE_BEGIN || m->hi == JVM_TRY_END))
+        native_try_setup = 1;
+      if (m && (m->hi == JVM_TRY_BEGIN || m->hi == JVM_TRY_NATIVE_END ||
+                m->hi == JVM_TRY_RETURN))
+        native_try_setup = 0;
+      // Preserve the end label for the table; omit native exception plumbing.
+      if (native_try_setup && !(m && m->hi == JVM_TRY_END))
+        continue;
+    }
 
     /* Short-circuit merge (&& / ||) */
     if (sc_op_at[k]) {
@@ -2855,8 +2867,43 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     al->jvm_image = 1;
     if (!air_lower_full(al, cc, ir, info, air_jvm_holyc_result(cc)))
       image->why = "cannot lower CIR for JVM";
-    else
-      air_jvm_image_capture(image, info, &al->f, al->data, (unsigned)al->ndata);
+    else {
+      AirJvmExceptionRegion *regions = NULL;
+      size_t nr = 0;
+      for (int i = al->nlabels; i-- > 0;) {
+        if (al->labels[i].m->hi != JVM_TRY_BEGIN) continue;
+        CCodeMisc *catcher = (CCodeMisc *)(intptr_t)al->labels[i].m->lo;
+        int target = air_find_label(al, catcher), end = -1;
+        for (int j = i + 1; j < al->nlabels; j++)
+          if (al->labels[j].m->hi == JVM_TRY_END && al->labels[j].m->lo == (intptr_t)catcher) {
+            end = j;
+            break;
+          }
+        if (target < 0 || end < 0) { image->why = "incomplete JVM try region"; break; }
+        unsigned from = al->labels[i].block;
+        unsigned to = al->labels[end].block;
+        for (int j = i + 1; j <= end; ++j) {
+          if (j != end && al->labels[j].m->hi != JVM_TRY_RETURN) continue;
+          unsigned stop = al->labels[j].block;
+          if (from < stop && stop <= to) {
+            void *grown = realloc(regions, (nr + 1) * sizeof *regions);
+            if (!grown) { image->why = "cannot allocate JVM try regions"; break; }
+            regions = grown;
+            regions[nr++] = (AirJvmExceptionRegion){from, stop,
+                al->labels[target].block, "aiwnios/runtime/GuestExceptions$Thrown"};
+          }
+          if (j == end) break;
+          // The source parser has already unwound before the return expression.
+          // Its short-circuit branches all converge on the first AIR return.
+          while (stop < al->f.nb && al->f.block[stop].exit != AIR_RET) ++stop;
+          from = stop + 1;
+        }
+        if (image->why) break;
+      }
+      if (!image->why)
+        air_jvm_image_capture(image, info, &al->f, al->data, (unsigned)al->ndata, regions, nr);
+      free(regions);
+    }
     air_reset_ctx(al);
   }
 #endif

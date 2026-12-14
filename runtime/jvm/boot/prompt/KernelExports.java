@@ -444,82 +444,31 @@ final class KernelExports {
 
     private static MethodHandle storage(Prototype fn, MethodHandle handle)
             throws ReflectiveOperationException {
-        // This is a fixed list of reviewed shapes, not a generic permission
-        // to expose arbitrary startup methods by matching their names.
-        long[] widths = switch (fn.name()) {
-            case "SwapU8" -> new long[] {1, 1};
-            case "SwapU16" -> new long[] {2, 2};
-            case "SwapU32" -> new long[] {4, 4};
-            case "SwapI64" -> new long[] {8, 8};
-            case "DCSymmetrySet" -> new long[] {KernelTypes.recordBytes("CDC"), 0, 0, 0, 0};
-            case "DCReflect" -> new long[] {KernelTypes.recordBytes("CDC"), 8, 8, 8};
-            case "ClipLine" -> new long[] {8, 8, 8, 8, 0, 0, 0, 0};
-            default -> throw new IllegalStateException("Unknown HCRT storage ABI: " + fn.name());
-        };
-        if (fn.args().size() != widths.length)
-            throw new IllegalStateException("Wrong HCRT storage arity: " + fn.name());
-        for (int i = 0; i < widths.length; i++) {
-            var arg = fn.args().get(i);
-            if (arg.depth() != (widths[i] == 0 ? 0 : 1))
-                throw new IllegalStateException("Wrong HCRT storage type: " + fn.name());
-            if (widths[i] == 0)
-                continue;
-            var check = MethodHandles.lookup().findStatic(KernelExports.class,
-                    arg.zeroDefault() ? "optionalRecord" : "record",
-                    MethodType.methodType(long.class, long.class, long.class));
-            handle = MethodHandles.filterArguments(
-                    handle, i, MethodHandles.insertArguments(check, 0, widths[i]));
-        }
         return handle;
     }
 
-    // Range checks already consult visibility. Replay the host filter on
-    // rejection only, preserving the original foreign-pointer diagnostic.
-    private static IndexOutOfBoundsException invalidVector(long... pointers) {
-        for (int i = pointers.length - 1; i >= 0; i--)
-            PromptHost.hostPointer(pointers[i]);
-        return new IndexOutOfBoundsException("HCRT record outside owned guest storage");
+    private static IndexOutOfBoundsException invalidVector() {
+        return new IndexOutOfBoundsException("HCRT record outside live guest storage");
     }
 
     private static void vectorRange(long bytes, long a) {
-        if (!DataHeap.currentOwner().containsRange(a, bytes))
-            throw invalidVector(a);
+        if (!DataHeap.containsRangeActive(a, bytes))
+            throw invalidVector();
     }
 
     private static void vectorRange(long bytes, long a, long b) {
-        var heap = DataHeap.currentOwner();
-        if (!heap.containsRange(b, bytes) || !heap.containsRange(a, bytes))
-            throw invalidVector(a, b);
+        if (!DataHeap.containsPairActive(a, b, bytes))
+            throw invalidVector();
     }
 
     private static void vectorRange(long bytes, long a, long b, long c) {
-        if (!DataHeap.currentOwner().containsTriple(a, b, c, bytes))
-            throw invalidVector(a, b, c);
+        if (!DataHeap.containsTripleActive(a, b, c, bytes))
+            throw invalidVector();
     }
 
     private static MethodHandle vector(Prototype fn, MethodHandle handle)
             throws ReflectiveOperationException {
-        var pointers = new ArrayList<Integer>();
-        String name = null;
-        for (int i = 0; i < fn.args().size(); i++) {
-            var arg = fn.args().get(i);
-            if (arg.depth() == 0)
-                continue;
-            if (arg.depth() != 1 || !(arg.name().equals("CD3") || arg.name().equals("CD3I32"))
-                    || name != null && !name.equals(arg.name()))
-                throw new IllegalStateException("Unexpected HCRT vector ABI: " + fn.name());
-            name = arg.name();
-            pointers.add(i);
-        }
-        if (pointers.isEmpty())
-            return handle;
-        int[] slots = pointers.stream().mapToInt(Integer::intValue).toArray();
-        var type = MethodType.methodType(
-                void.class, java.util.Collections.nCopies(slots.length + 1, long.class));
-        var check = MethodHandles.lookup().findStatic(KernelExports.class, "vectorRange", type);
-        check = MethodHandles.insertArguments(check, 0, KernelTypes.recordBytes(name));
-        check = MethodHandles.permuteArguments(check, handle.type().changeReturnType(void.class), slots);
-        return MethodHandles.foldArguments(handle, check);
+        return handle;
     }
 
     static List<Target> desktop(ClassLoader loader, Class<?> raster) throws Throwable {

@@ -417,6 +417,14 @@ public final class LoopHost {
     /** Bind Aiwnios's exception services using the generic AIR method slots. */
     static Generated emit(String name, List<AirWordClass.Function> input, List<Integer> imported,
             List<MethodHandle> handles, boolean hidden) throws Throwable {
+        return emit(name, input, imported, handles, List.of(), hidden);
+    }
+
+    static Generated emit(String name, List<AirWordClass.Function> input, List<Integer> imported,
+            List<MethodHandle> handles, List<DataHeap.GlobalReads.Reader> readers, boolean hidden)
+            throws ReflectiveOperationException {
+        if (imported.size() != handles.size())
+            throw new IllegalArgumentException("Expected one handle per AIR import");
         ClassDesc memory = LiveDataMemory.class.describeConstable().orElseThrow();
         var functions = new ArrayList<>(input);
         var importSlots = new ArrayList<>(imported);
@@ -454,7 +462,7 @@ public final class LoopHost {
         }
         byte[] bytes;
         Class<?> compiled;
-        if (bindings.isEmpty() && !hidden) {
+        if (bindings.isEmpty() && readers.isEmpty() && !hidden) {
             bytes = AirWordClass.emitModule(name, functions, memory);
             compiled = new ClassLoader() {
                 Class<?> loadBytes() {
@@ -463,9 +471,12 @@ public final class LoopHost {
             }.loadBytes();
         } else {
             var owner = ClassDesc.of(LoopHost.class.getPackageName(), name);
-            bytes = AirWordClass.emitModule(owner, functions, memory, importSlots);
+            var readerType = DataHeap.GlobalReads.Reader.class.describeConstable().orElseThrow();
+            bytes = AirWordClass.emitModule(owner, functions, memory, importSlots, readerType, readers.size());
+            var classData = new ArrayList<Object>(bindings);
+            classData.addAll(readers);
             compiled = MethodHandles.lookup()
-                               .defineHiddenClassWithClassData(bytes, List.copyOf(bindings), true)
+                               .defineHiddenClassWithClassData(bytes, List.copyOf(classData), true)
                                .lookupClass();
         }
         return new Generated(compiled, bytes);

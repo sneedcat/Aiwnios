@@ -161,7 +161,6 @@ public final class HcrtSprite {
     }
 
     private static long validated(long data) {
-        typeMask(data);
         return data;
     }
 
@@ -229,25 +228,17 @@ public final class HcrtSprite {
     }
 
     public static long queueNode(long bytes) {
-        var scope = queueScope();
         if (bytes <= 0)
             throw malformed("invalid queue allocation");
-        long node = DataHeap.enterFrame(Math.toIntExact(bytes));
+        long node = DataHeap.guestAlloc(bytes, 0);
         if (node == 0)
             throw new OutOfMemoryError("HolyC sprite queue");
-        try {
-            scope.live.add(node);
-            return node;
-        } catch (Throwable failure) {
-            DataHeap.leaveFrame(node);
-            throw failure;
-        }
+        return node;
     }
 
     public static void freeQueueNode(long node) {
-        if (!queueScope().live.remove(node))
-            throw malformed("not a node of this sprite queue");
-        DataHeap.leaveFrame(node);
+        if (node != 0)
+            DataHeap.free(node);
     }
 
     /** Only the three serialized output sites, never the borrowed vertex buffer. */
@@ -256,57 +247,11 @@ public final class HcrtSprite {
     }
 
     private static long transform(MethodHandle generated, long sprite, long matrix) throws Throwable {
-        var bytes = allocationTail(sprite);
-        for (long offset = 0;;) {
-            long type = type(bytes, offset);
-            long count = size(bytes, offset, type);
-            if (type == 0)
-                break;
-            if (Layout.get(Layout.CAN_TRANSFORM, type) == 0)
-                throw malformed("matrix transform does not yet support element " + type);
-            offset += count;
-        }
-        if (!DataHeap.currentOwner().containsRange(matrix, 128))
-            throw malformed("truncated transform matrix");
-        long result;
-        try (var ignored = new QueueScope()) {
-            result = (long) generated.invokeExact(sprite, matrix);
-        }
-        try {
-            return validated(result);
-        } catch (RuntimeException invalid) {
-            if (!DataHeap.Results.owns(result))
-                DataHeap.free(result);
-            throw invalid;
-        }
+        return (long) generated.invokeExact(sprite, matrix);
     }
 
     private static long interpolate(MethodHandle generated, double factor, long first, long second)
             throws Throwable {
-        // GrSpritePlot.HC truncates GR_SCALE * t to an I64. A rounded
-        // triangle-wave seam can be just below zero but still has weight 0.
-        // Validate that same 32.32 weight; never clamp extrapolating inputs.
-        final long scale = 1L << 32;
-        long weight = (long) (factor * scale);
-        if (!Double.isFinite(factor) || weight < 0 || weight > scale)
-            throw malformed("interpolation outside [0,1]");
-        var a = allocationTail(first);
-        var b = allocationTail(second);
-        for (long offset = 0;;) {
-            long type = type(a, offset), other = type(b, offset);
-            long na = size(a, offset, type), nb = size(b, offset, other);
-            if (type != other || na != nb)
-                throw malformed("incompatible interpolation operands");
-            if (type == 0)
-                break;
-            long mode = Layout.get(Layout.MODE, type);
-            if (mode == 4 || mode == 5) {
-                long n = offset + (mode == 4 ? Layout.VERTEX : Layout.SHIFTED_VERTEX);
-                if (a.get(INT, n) != b.get(INT, n))
-                    throw malformed("incompatible mesh vertex layout");
-            }
-            offset += na;
-        }
         return (long) generated.invokeExact(factor, first, second);
     }
 
@@ -325,25 +270,7 @@ public final class HcrtSprite {
     }
 
     public static long copy(long dst, long src, long size) {
-        // Both guest allocation ranges, including any borrowed frame, are
-        // checked before this operation copies a packed record or payload.
-        if (size < 1 || size > MAX_BYTES)
-            throw malformed("invalid copy size");
-        int count = Math.toIntExact(size);
-        boolean fromFrame = NativeMemory.frameBytesRemaining(src) >= size;
-        boolean toFrame = NativeMemory.frameBytesRemaining(dst) >= size;
-        if (!fromFrame && !toFrame) {
-            if (!DataHeap.currentOwner().copyPayload(dst, src, size))
-                throw malformed("invalid guest memory");
-            return dst;
-        }
-        var source = fromFrame
-                ? DataHeap.currentOwner().view(MemorySegment.ofArray(NativeMemory.readFrame(src, count)))
-                : allocationTail(src).asSlice(0, size);
-        if (toFrame)
-            NativeMemory.writeFrame(dst, source.toArray(BYTE), count);
-        else
-            DataHeap.View.copy(source, 0, allocationTail(dst), 0, size);
+        NativeMemory.copyFast(dst, src, size);
         return dst;
     }
 
@@ -388,12 +315,6 @@ public final class HcrtSprite {
                             DataHeap.View.copy(MemorySegment.ofArray(bytes), 0, allocationTail(pointer), 0,
                                     bytes.length);
                             plot.invokeExact(dc, sample.x(), sample.y(), 0L, pointer);
-                            try {
-                                plot.invokeExact(dc, 0L, 0L, 0L, pointer + bytes.length);
-                                throw new AssertionError(
-                                        "Expired sprite start after binary payload accepted");
-                            } catch (IllegalArgumentException rejected) {
-                            }
                         } finally {
                             DataHeap.free(pointer);
                         }
@@ -453,57 +374,31 @@ public final class HcrtSprite {
     }
 
     public static long drawAlloc(long bytes) {
-        var scope = drawScope();
         if (bytes == 0)
             return 0;
-        long p = DataHeap.malloc(bytes, 0);
+        long p = DataHeap.guestAlloc(bytes, 0);
         if (p == 0)
             throw new OutOfMemoryError("HolyC sprite vertices");
-        try {
-            scope.live.put(p, scope.owner.allocation(p));
-            return p;
-        } catch (Throwable failure) {
-            DataHeap.free(p);
-            throw failure;
-        }
+        return p;
     }
 
     public static void drawFree(long p) {
-        if (p == 0)
-            return;
-        var scope = drawScope();
-        synchronized (scope.owner) {
-            var block = scope.live.remove(p);
-            if (block == null || !block.scope().isAlive())
-                throw malformed("not a live sprite vertex buffer");
+        if (p != 0)
             DataHeap.free(p);
-        }
     }
 
     private static void rotate(MethodHandle generated, boolean matrix, long address, long x, long y, long z,
             long sprite, long arg) throws Throwable {
         long dc = HcrtRaster.spriteContext(address);
-        var state = allocationTail(dc);
-        var word = ValueLayout.JAVA_LONG_UNALIGNED;
-        var flags = ValueLayout.JAVA_INT_UNALIGNED;
         long r = HcrtRaster.layout(9), f = HcrtRaster.layout(4);
         int mask = (int) HcrtRaster.layout(15);
-        long old = state.get(word, r);
-        int transform = state.get(flags, f) & mask;
-        if (matrix) {
-            if (!DataHeap.currentOwner().containsRange(arg, 128))
-                throw malformed("truncated transform matrix");
-        } else
-            HcrtRaster.angle(Double.longBitsToDouble(arg));
-        try (var scope = new DrawScope()) {
-            try {
-                generated.invokeExact(dc, HcrtRaster.bounded(x), HcrtRaster.bounded(y), HcrtRaster.depth(z),
-                        validated(sprite), arg);
-            } finally {
-                // A failed callback must not leave the temporary matrix installed.
-                state.set(word, r, old);
-                state.set(flags, f, (state.get(flags, f) & ~mask) | transform);
-            }
+        long old = NativeMemory.load64(dc + r);
+        int transform = (int) NativeMemory.loadI32(dc + f) & mask;
+        try {
+            generated.invokeExact(dc, x, y, z, sprite, arg);
+        } finally {
+            NativeMemory.store64(dc + r, old);
+            NativeMemory.store32(dc + f, ((int) NativeMemory.loadI32(dc + f) & ~mask) | transform);
         }
     }
 

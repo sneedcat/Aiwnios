@@ -34,11 +34,6 @@ final class GuestJobs implements AutoCloseable {
     }
 
     synchronized Job reserve(long token, long argument, DataHeap.View payload, Cell cell) {
-        return reserve(token, argument, payload, cell, null);
-    }
-
-    synchronized Job reserve(
-            long token, long argument, DataHeap.View payload, Cell cell, DataHeap.GuestBlocks application) {
         if (closed || owner != DataHeap.currentOwner() || live.size() >= 256)
             throw new IllegalStateException("Inactive, foreign or full guest job queue");
         if (cell != null && (!cell.matches(token, argument) || (argument == 0) != (payload == null)))
@@ -47,7 +42,7 @@ final class GuestJobs implements AutoCloseable {
             for (var pending : live)
                 if (pending.cell != null && pending.cell.record().address() == cell.record().address())
                     throw new IllegalStateException("Guest job already queued");
-        var job = new Job(token, argument, payload, cell, application, program.deferWord(token));
+        var job = new Job(token, argument, payload, cell, program.deferWord(token));
         if (cell != null)
             owner.pinJob(cell.record(), cell.record().address());
         try {
@@ -70,15 +65,12 @@ final class GuestJobs implements AutoCloseable {
         private DataHeap.TaskBinding receiver;
         private java.util.function.BooleanSupplier worker;
         private Thread running;
-        private final DataHeap.GuestBlocks application;
 
-        private Job(long token, long argument, DataHeap.View payload, Cell cell,
-                DataHeap.GuestBlocks application, LongUnaryOperator target) {
+        private Job(long token, long argument, DataHeap.View payload, Cell cell, LongUnaryOperator target) {
             this.token = token;
             this.argument = argument;
             this.payload = payload;
             this.cell = cell;
-            this.application = application;
             this.target = target;
         }
 
@@ -107,9 +99,8 @@ final class GuestJobs implements AutoCloseable {
                 running = Thread.currentThread();
             }
             // Yield and nested guest calls must not hold any registry lock.
-            // The job runs in its producer's application domain plus a grant
-            // for exactly the queued payload, if any.
-            try (var access = owner.enterJob(payload, application, 0)) {
+            // Explicit payloads stay pinned for their lifetime, not for visibility.
+            try {
                 if (cell != null && !cell.matches(token, argument))
                     throw new IllegalStateException("Queued guest callback or payload changed");
                 return target.applyAsLong(argument);

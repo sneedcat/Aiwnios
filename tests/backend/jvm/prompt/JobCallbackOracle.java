@@ -23,6 +23,7 @@ public final class JobCallbackOracle implements GuestTerminal {
     private final Class<?> guest = Class.forName("HolyCLoop");
     private final MethodHandle answer = method(guest, "PromptAnswer", long.class, 1);
     private final long master, peer, record, data, waiting, completed;
+    private final MethodHandle queueInit, queueInsert, queueRemove;
     private long token, result;
     private int step;
     private GuestJobs.Job job;
@@ -38,12 +39,29 @@ public final class JobCallbackOracle implements GuestTerminal {
         long ctrl = DataHeap.calloc(KernelTypes.recordBytes("CJobCtrl"), 0);
         waiting = ctrl + KernelTypes.memberOffset("CJobCtrl", "next_waiting");
         completed = ctrl + KernelTypes.memberOffset("CJobCtrl", "next_done");
-        LiveDataMemory.QueInit(waiting);
-        LiveDataMemory.QueInit(completed);
+        queueInit = stockQueue("QueInit", 1);
+        queueInsert = stockQueue("QueIns", 2);
+        queueRemove = stockQueue("QueRem", 1);
+        queueInit.invokeExact(waiting);
+        queueInit.invokeExact(completed);
         record
         = DataHeap.calloc(KernelTypes.recordBytes("CJob"), 0);
         data = DataHeap.calloc(8, parent);
         heap.allocation(data).set(ValueLayout.JAVA_BYTE, 1, (byte) 40);
+    }
+
+    private static MethodHandle stockQueue(String name, int arity) throws Exception {
+        try (var in = JobCallbackOracle.class.getResourceAsStream("/hcrt-kernel.tsv")) {
+            if (in == null)
+                throw new AssertionError("Missing projected HCRT manifest");
+            for (String line :
+                    new String(in.readAllBytes(), java.nio.charset.StandardCharsets.US_ASCII).split("\\R")) {
+                var fields = line.split("\t");
+                if (fields.length == 3 && fields[0].equals(name))
+                    return method(Class.forName(fields[1]), name, void.class, arity);
+            }
+        }
+        throw new AssertionError("Missing stock queue body " + name);
     }
 
     private MethodHandle entry(String name) throws ReflectiveOperationException {
@@ -61,18 +79,18 @@ public final class JobCallbackOracle implements GuestTerminal {
         }
     }
 
-    private void work(long argument) {
+    private void work(long argument) throws Throwable {
         long self = TaskContext.load(0, FS);
         if (self != peer)
             throw new AssertionError("Wrong task");
         long next = heap.viewTail(waiting).get(LONG, 0);
         if (next != record)
             throw new AssertionError("Not the queued CJob");
-        LiveDataMemory.QueRem(next);
+        queueRemove.invokeExact(next);
         var cell = heap.viewBase(next);
         result = job.invoke(self, cell.get(LONG, KernelTypes.memberOffset("CJob", "addr")), argument);
         cell.set(LONG, KernelTypes.memberOffset("CJob", "res"), result);
-        LiveDataMemory.QueIns(next, completed);
+        queueInsert.invokeExact(next, completed);
         rejected(() -> job.invoke(self, token, argument));
     }
 
@@ -124,7 +142,7 @@ public final class JobCallbackOracle implements GuestTerminal {
                     DataHeap.free(parserLocal);
                     cell.set(LONG, argOffset, arg);
                     job = PromptHost.queueJob(cell);
-                    LiveDataMemory.QueIns(record, waiting);
+                    queueInsert.invokeExact(record, waiting);
                 }
                 rejected(() -> Checked.invokeCallback(token, key, new long[] {arg}));
                 rejected(() -> DataHeap.free(data));
@@ -142,7 +160,7 @@ public final class JobCallbackOracle implements GuestTerminal {
                 if (heap.viewTail(completed).get(LONG, 0) != record
                         || heap.viewBase(record).get(LONG, KernelTypes.memberOffset("CJob", "res")) != 42)
                     throw new AssertionError("Missing completion result");
-                LiveDataMemory.QueRem(record);
+                queueRemove.invokeExact(record);
                 DataHeap.free(record);
                 DataHeap.free(data);
                 return 0;

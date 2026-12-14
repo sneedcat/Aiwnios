@@ -141,7 +141,7 @@ public final class GuestStrings implements AutoCloseable {
     }
 
     private DataHeap.View sourceTail(long pointer) {
-        var tail = heap.viewTail(pointer);
+        var tail = heap.inputTail(pointer);
         if (tail != null)
             return tail;
         var entry = sources.floorEntry(pointer);

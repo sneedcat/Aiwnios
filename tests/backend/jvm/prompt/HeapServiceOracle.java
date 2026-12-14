@@ -112,8 +112,11 @@ public final class HeapServiceOracle {
                              new Object[] {foreign, privateWord, parent + 1}, null,
                              Map.of("global", new Checked.Global(unrelated, 8)))) {
                     call.bindHeap(blocks.new Access(null, () -> true, true, true));
-                    reject(() -> Checked.freeOwned(foreign)); // same ledger, different heap
-                    reject(() -> Checked.freeOwned(privateWord)); // not in this application's ledger
+                    if (Checked.sizeOwned(foreign) != 72)
+                        throw new AssertionError("Cross-heap MSize failed");
+                    Checked.freeOwned(foreign);
+                    reject(() -> Checked.sizeOwned(foreign));
+                    reject(() -> Checked.freeOwned(privateWord)); // host-managed storage
                     reject(() -> Checked.freeOwned(parent + 1)); // typed argument, not an allocation base
                     reject(() -> Checked.freeOwned(unrelated)); // a global, not an input
                 }
@@ -129,7 +132,7 @@ public final class HeapServiceOracle {
                     reject(() -> Checked.load64(parent));
                     reject(() -> Checked.borrowResult(parent, parent, 8));
                 }
-                if (blocks.contains(parent) || !blocks.release(unrelated) || !blocks.release(foreign))
+                if (blocks.contains(parent) || !blocks.release(unrelated) || blocks.release(foreign))
                     throw new AssertionError("Heap operation affected an unrelated allocation");
                 DataHeap.free(privateWord);
             }

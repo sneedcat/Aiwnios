@@ -136,6 +136,7 @@ public final class HcrtDisk implements AutoCloseable {
             task.set(WORD, d.l[10], d.drives[d.boot - 'A']);
             long old = task.get(WORD, d.l[11]);
             task.set(WORD, d.l[11], root);
+            d.io.rememberBootDirectory(root);
             if (old != 0)
                 DataHeap.free(old);
             d.globals.set(BYTE, d.l[8], (byte) d.boot);
@@ -166,6 +167,7 @@ public final class HcrtDisk implements AutoCloseable {
         }
         task.set(WORD, l[10], ptr);
         task.set(WORD, l[11], newDir);
+        io.rememberBootDirectory(newDir);
         if (old != 0)
             DataHeap.free(old);
         return true;

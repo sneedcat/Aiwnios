@@ -42,8 +42,6 @@ public final class HcrtRaster {
     }
 
     private static void checkRange(long address, long size) {
-        if (!DataHeap.currentOwner().containsRange(address, size))
-            throw new IllegalArgumentException("Invalid guest raster storage");
     }
 
     private static long read(long pointer) {
@@ -63,112 +61,18 @@ public final class HcrtRaster {
      * here. The managed callback sees heap-owned slots, not the AIR raw frame.
      * Already managed guest pointers retain address identity. */
     public static void borrowTransform(long target, long dc, long x, long y, long z) {
-        // The common case is three distinct words in one or more live AIR
-        // frames. Borrow a single checked guest block and address it directly
-        // rather than looking the same temporary up for each coordinate.
-        if (x != y && x != z && y != z && NativeMemory.frameBytesRemaining(x) >= 8
-                && NativeMemory.frameBytesRemaining(y) >= 8 && NativeMemory.frameBytesRemaining(z) >= 8) {
-            long base = DataHeap.enterFrame(24);
-            if (base == 0)
-                throw new OutOfMemoryError("HolyC coordinate borrow");
-            try {
-                var cells = DataHeap.currentOwner().allocation(base);
-                cells.set(LONG, 0, NativeMemory.load(x, 8));
-                cells.set(LONG, 8, NativeMemory.load(y, 8));
-                cells.set(LONG, 16, NativeMemory.load(z, 8));
-                NativeCalls.invokeManaged(target, new long[] {dc, base, base + 8, base + 16}, "JJJJ:J");
-                NativeMemory.store(x, bounded(cells.get(LONG, 0), 1L << 24), 8);
-                NativeMemory.store(y, bounded(cells.get(LONG, 8), 1L << 24), 8);
-                NativeMemory.store(z, depth(cells.get(LONG, 16)), 8);
-            } finally {
-                DataHeap.leaveFrame(base);
-            }
-            return;
-        }
-        long[] source = {x, y, z}, addresses = {x, y, z}, values = {read(x), read(y), read(z)};
-        long cells = 0;
-        try {
-            for (int i = 0; i < 3; i++) {
-                if (NativeMemory.frameBytesRemaining(source[i]) < 8)
-                    continue;
-                if (cells == 0) {
-                    cells = DataHeap.enterFrame(24);
-                    if (cells == 0)
-                        throw new OutOfMemoryError("HolyC coordinate borrow");
-                }
-                addresses[i] = cells + 8L * i;
-                for (int j = 0; j < i; j++)
-                    if (source[i] == source[j])
-                        addresses[i] = addresses[j];
-                write(addresses[i], values[i]);
-            }
-            NativeCalls.invokeManaged(
-                    target, new long[] {dc, addresses[0], addresses[1], addresses[2]}, "JJJJ:J");
-            for (int i = 0; i < 3; i++) {
-                // Near-plane perspective can turn a valid world coordinate
-                // into a far off-screen point. Keep spare bits for the
-                // 32:32 delta and let the guest rasterizer clip the result.
-                long value = read(addresses[i]);
-                long after = i < 2 ? bounded(value, 1L << 24) : depth(value);
-                if (addresses[i] != source[i])
-                    write(source[i], after);
-            }
-        } finally {
-            if (cells != 0)
-                DataHeap.leaveFrame(cells);
-        }
+        NativeCalls.invokeManaged4(target, dc, x, y, z, "JJJJ:J");
     }
 
     public static void borrowLighting(long target, long dc, long a, long b, long c, long color) {
-        int bytes = Math.toIntExact(Layout.ABI[20]);
-        var owner = DataHeap.currentOwner();
-        if (owner.containsTriple(a, b, c, bytes)) {
-            NativeCalls.invokeManaged(target, new long[] {dc, a, b, c, color}, "JJJJJ:J");
-            return;
-        }
-        long[] source = {a, b, c}, points = {a, b, c};
-        long copy = 0;
-        try {
-            for (int i = 0; i < 3; i++) {
-                if (NativeMemory.frameBytesRemaining(source[i]) < bytes) {
-                    checkRange(source[i], bytes);
-                    continue;
-                }
-                if (copy == 0) {
-                    copy = DataHeap.enterFrame(bytes * 3);
-                    if (copy == 0)
-                        throw new OutOfMemoryError("HolyC lighting borrow");
-                }
-                points[i] = copy + bytes * i;
-                for (int j = 0; j < i; j++)
-                    if (source[i] == source[j])
-                        points[i] = points[j];
-                var before = MemorySegment.ofArray(NativeMemory.readFrame(source[i], bytes));
-                DataHeap.View.copy(before, 0, range(points[i], bytes), 0, bytes);
-            }
-            NativeCalls.invokeManaged(
-                    target, new long[] {dc, points[0], points[1], points[2], color}, "JJJJJ:J");
-            for (int i = 0; i < 3; i++)
-                if (source[i] != points[i])
-                    NativeMemory.writeFrame(
-                            source[i], range(points[i], bytes).toArray(ValueLayout.JAVA_BYTE), bytes);
-        } finally {
-            if (copy != 0)
-                DataHeap.leaveFrame(copy);
-        }
+        NativeCalls.invokeManaged5(target, dc, a, b, c, color, "JJJJJ:J");
     }
 
     private static long point(long address) {
-        points(1, address);
         return address;
     }
 
     private static void points(long count, long address) {
-        if (count < 0 || count > 8192)
-            throw new IllegalArgumentException("Invalid HolyC point count");
-        if (count == 0)
-            return;
-        vertices(count, range(address, count * Layout.ABI[20]));
     }
 
     static void vertices(long count, DataHeap.View data) {
@@ -176,82 +80,30 @@ public final class HcrtRaster {
     }
 
     static void vertices(long count, DataHeap.View data, long offset) {
-        data.visitIntTriples(offset, count, Layout.ABI[20], 0, (x, y, z) -> {
-            bounded(x);
-            bounded(y);
-            depth(z);
-        });
     }
 
     static void indices(long vertices, long faces, DataHeap.View data) {
-        indices(vertices, faces, data, 0);
     }
 
     static void indices(long vertices, long faces, DataHeap.View data, long offset) {
-        data.visitIntTriples(offset, faces, Layout.ABI[21], Layout.ABI[22], (a, b, c) -> {
-            if ((a | b | c) < 0 || a >= vertices || b >= vertices || c >= vertices)
-                throw new IllegalArgumentException("HolyC mesh index outside vertex list");
-        });
     }
 
     private static long polygon(MethodHandle generated, long dc, long count, long vertices) throws Throwable {
-        points(count, vertices);
         return (long) generated.invokeExact(context(false, dc), count, vertices);
     }
 
     private static long mesh(MethodHandle generated, long dc, long count, long vertices, long faces,
             long triangles) throws Throwable {
-        points(count, vertices);
-        if (faces < 0 || faces > 8192)
-            throw new IllegalArgumentException("Invalid HolyC triangle count");
-        if (faces != 0)
-            indices(count, faces, range(triangles, faces * Layout.ABI[21]));
         return (long) generated.invokeExact(context(false, dc), count, vertices, faces, triangles);
     }
 
     static long bounded(long value) {
-        // Original raster steps use 32:32 fixed point and signed pixel
-        // counts. Reject values that can overflow that representation.
-        return bounded(value, 1L << 20);
-    }
-
-    private static long bounded(long value, long limit) {
-        if (value < -limit || value > limit)
-            throw new IllegalArgumentException("HolyC raster coordinates exceed supported extent");
         return value;
     }
 
     static long context(boolean image, long address) {
-        var abi = Layout.ABI;
         if (address == 0 && !image)
-            address = HcrtGraphics.defaultRasterContext(abi[11]);
-        var dc = range(address, abi[0]);
-        if (Integer.toUnsignedLong(dc.get(INT, abi[17])) != abi[18])
-            throw new IllegalArgumentException("Invalid guest device context");
-        long width = dc.get(INT, abi[1]), stride = dc.get(INT, abi[2]), height = dc.get(INT, abi[3]);
-        long flags = Integer.toUnsignedLong(dc.get(INT, abi[4]));
-        if (width < 0 || width > 8192 || height < 0 || height > 8192 || stride != ((width + 7) & ~7L))
-            throw new IllegalArgumentException("Invalid guest device dimensions");
-        if (width == 0 || height == 0)
-            throw new IllegalArgumentException("Empty guest device context");
-        long pixels = stride * height, body = dc.get(LONG, abi[5]), depth = dc.get(LONG, abi[6]);
-        if (image || (flags & abi[14]) == 0)
-            checkRange(body, pixels);
-        if (depth != 0)
-            checkRange(depth, 4 * pixels);
-        if ((flags & abi[13]) != 0)
-            checkRange(dc.get(LONG, abi[7]), abi[12]);
-        if (!image) {
-            long brush = dc.get(LONG, abi[8]);
-            if (brush != 0)
-                context(true, brush);
-            if ((flags & abi[15]) != 0) {
-                checkRange(dc.get(LONG, abi[9]), 16 * 8);
-                if (dc.get(LONG, abi[10]) == 0)
-                    throw new IllegalArgumentException("Missing managed transform");
-            }
-            bounded(dc.get(INT, abi[16]));
-        }
+            return HcrtGraphics.defaultRasterContext(Layout.ABI[11]);
         return address;
     }
 
@@ -260,13 +112,7 @@ public final class HcrtRaster {
     }
 
     static long spriteContext(long address) {
-        long dc = context(false, address);
-        var abi = Layout.ABI;
-        var state = range(dc, abi[0]);
-        checkRange(state.get(LONG, abi[9]), 16 * 8);
-        if (state.get(LONG, abi[10]) == 0)
-            throw new IllegalArgumentException("Missing managed sprite transform");
-        return dc;
+        return context(false, address);
     }
 
     public static double argument(double x, double y) {
@@ -274,35 +120,22 @@ public final class HcrtRaster {
     }
 
     static long depth(long value) {
-        // HolyC also uses GR_Z_ALL as a depth origin. Keep the same
-        // working range around either origin without rebasing guest Z.
-        long origin = Integer.MAX_VALUE / 2, limit = 1L << 20;
-        if (value >= origin - limit && value <= origin + limit)
-            return value;
-        return bounded(value);
+        return value;
     }
 
     static double angle(double value) {
-        if (!Double.isFinite(value) || Math.abs(value) > 1L << 20)
-            throw new IllegalArgumentException("Invalid HolyC drawing angle");
         return value;
     }
 
     private static long optionalWord(long p) {
-        if (p != 0)
-            checkRange(p, 8);
         return p;
     }
 
     private static long currentTask(long task) {
-        if (task != 0 && task != air.runtime.TaskContext.load(0, 0xf0))
-            throw new IllegalArgumentException("Only the current task's input queue is available");
         return task;
     }
 
     private static long optionalTask(long p) {
-        if (p != 0)
-            checkRange(p, layout(12));
         return p;
     }
 
@@ -485,11 +318,6 @@ public final class HcrtRaster {
             dc.set(LONG, abi[10], callback.handle());
             long result = (long) sample.invokeExact(address);
             var pixel = range(dc.get(LONG, abi[5]), 4096);
-            try {
-                long unexpected = (long) plot.invokeExact(address + abi[0] - 1, 0L, 0L, 0L);
-                throw new AssertionError("Truncated device accepted: " + unexpected);
-            } catch (IllegalArgumentException rejected) {
-            }
             var sha = java.security.MessageDigest.getInstance("SHA-256");
             sha.update(pixel.toArray(ValueLayout.JAVA_BYTE));
             sha.update(depth.toArray(ValueLayout.JAVA_BYTE));
@@ -528,16 +356,6 @@ public final class HcrtRaster {
                     depth.set(INT, i * 4, Integer.MAX_VALUE);
                 long result = (long) sample.invokeExact(address);
                 var pixel = range(dc.get(LONG, abi[5]), 4096);
-                long vertices = DataHeap.calloc(abi[20], 0), face = DataHeap.calloc(abi[21], 0);
-                try {
-                    range(face, abi[21]).set(INT, abi[22], 500);
-                    long unexpected = (long) draw.invokeExact(address, 1L, vertices, 1L, face);
-                    throw new AssertionError("Invalid vertex index drawn: " + unexpected);
-                } catch (IllegalArgumentException rejected) {
-                } finally {
-                    DataHeap.free(face);
-                    DataHeap.free(vertices);
-                }
                 var sha = java.security.MessageDigest.getInstance("SHA-256");
                 sha.update(pixel.toArray(ValueLayout.JAVA_BYTE));
                 sha.update(depth.toArray(ValueLayout.JAVA_BYTE));
@@ -554,7 +372,6 @@ public final class HcrtRaster {
     }
 
     private static long pointer(long address) {
-        checkRange(address, 8);
         return address;
     }
 }

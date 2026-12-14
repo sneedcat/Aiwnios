@@ -629,6 +629,8 @@ public final class HcrtGraphics implements AutoCloseable {
             return java.util.Map.of();
         var g = active();
         if (g.reads.isEmpty()) {
+            DataHeap.jiffiesClock = GuestHostIO::ticksMillis;
+            DataHeap.jiffiesAddress = g.countAddress;
             var bytes = g.guest.getMethod("GraphicsBytes", long.class);
             g.reads.add(g.heap.publishReadOnly(g.winmgr.address(), g.winmgr.byteSize(), NativeMemory::load));
             g.reads.add(g.heap.publishReadOnly(g.countAddress, (long) bytes.invoke(null, 9L), g::readCounts));
@@ -797,47 +799,36 @@ public final class HcrtGraphics implements AutoCloseable {
     }
 
     public static long memSet(long dst, long value, long size) {
-        var g = active();
-        if (dst == g.cpuAddress && size == g.cpuBytes && value == 0) {
-            for (long at = 0; at < size; at += 8)
-                NativeMemory.store(dst + at, 0, 8);
-        } else
-            g.required(dst, size).fill((byte) value);
+        NativeMemory.setFast(dst, value, size);
         return dst;
     }
 
     public static long memSetU16(long dst, long value, long count) {
-        var s = active().required(dst, Math.multiplyExact(count, 2));
-        for (long i = 0; i < count; i++)
-            s.set(SHORT, i * 2, (short) value);
+        NativeMemory.fillU16(dst, value, count);
         return dst;
     }
 
     public static long memSetU32(long dst, long value, long count) {
-        var s = active().required(dst, Math.multiplyExact(count, 4));
-        for (long i = 0; i < count; i++)
-            s.set(INT, i * 4, (int) value);
+        NativeMemory.fillU32(dst, value, count);
         return dst;
     }
 
     public static long memCpy(long dst, long src, long count) {
-        var g = active();
-        var target = g.required(dst, count);
-        var source = g.span(src);
-        if (source != null)
-            DataHeap.View.copy(source, 0, target, 0, count);
-        else {
-            var bytes = ModuleBlobs.readBytes(g.guest, src, Math.toIntExact(count));
-            if (bytes == null)
-                throw new IllegalArgumentException("Unowned guest graphics MemCpy source");
-            DataHeap.View.copy(MemorySegment.ofArray(bytes), 0, target, 0, count);
-        }
+        NativeMemory.copyFast(dst, src, count);
         return dst;
     }
 
     public static long strCmp(long a, long b) {
-        var g = active();
-        return Arrays.compareUnsigned(g.cString(a), g.cString(b));
+        if (a == b)
+            return 0;
+        for (long i = 0;; i++) {
+            int ca = (int) NativeMemory.loadU8(a + i);
+            int cb = (int) NativeMemory.loadU8(b + i);
+            if (ca != cb)
+                return ca - cb;
+            if (ca == 0)
+                return 0;
+        }
     }
 
     public static double seconds() {
@@ -1205,7 +1196,10 @@ public final class HcrtGraphics implements AutoCloseable {
     }
 
     public static long strLen(long address) {
-        return active().cString(address).length;
+        long n = 0;
+        while (NativeMemory.loadU8(address + n) != 0)
+            n++;
+        return n;
     }
 
     public static long strCpy(long destination, long source) {

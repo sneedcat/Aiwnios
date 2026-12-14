@@ -5,6 +5,7 @@ import air.runtime.ModuleBlobs;
 import air.runtime.NativeCalls;
 import air.runtime.TaskContext;
 
+import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
@@ -92,6 +93,7 @@ public final class PromptHost {
         final LinkedHashMap<String, Global> globals = new LinkedHashMap<>();
         final LinkedHashMap<String, Global> platformGlobals = new LinkedHashMap<>();
         final LinkedHashMap<String, Long> hostStorage = new LinkedHashMap<>();
+        boolean stockVfsUsed;
         final LinkedHashMap<String, RecordType> records = new LinkedHashMap<>();
         final Map<Long, Map<Integer, Attachment>> sourceAttachments = new LinkedHashMap<>();
         Set<String> externalRecordNames = Set.of();
@@ -99,8 +101,8 @@ public final class PromptHost {
         final ArrayList<Long> pendingStatics = new ArrayList<>();
         long cc, token;
         int reads, compiled, errors, sourceBytes, sourceTextBytes, sourceFiles, registryDepth;
-        final Map<Long, FileNode> directoryNodes = new LinkedHashMap<>();
-        final LinkedHashMap<String, Long> defines = new LinkedHashMap<>();
+        final LinkedHashMap<String, String> defines = new LinkedHashMap<>();
+        long taskHashSlot, taskHashTable;
         final LinkedHashMap<String, byte[]> compiledClassBytes = new LinkedHashMap<>();
         final LinkedHashMap<String, String> compiledMethodNames = new LinkedHashMap<>();
         final LinkedHashMap<String, String> platformClassNames = new LinkedHashMap<>();
@@ -170,9 +172,9 @@ public final class PromptHost {
                         PromptHost.class, "registryExecute", MethodType.methodType(long.class, long.class));
                 registerPlatform(this, "RegDft", dft, new Parameter(bool, null, 0), word,
                         List.of(str, str, new Parameter(bool, null, 0)), List.of(word, word, word),
-                        Map.of(2, 0L));
+                        Map.of(2, 0L), true);
                 registerPlatform(this, "RegExe", exe, new Parameter(i64, null, 0), word, List.of(str),
-                        List.of(word), Map.of());
+                        List.of(word), Map.of(), true);
                 registerPlatform(this, "mp_cnt",
                         lookup.findStatic(PromptHost.class, "mpCount",
                                       MethodType.methodType(long.class, Session.class))
@@ -696,7 +698,7 @@ public final class PromptHost {
             try (var window = (AutoCloseable) s.appDraw.invokeExact(task, dc)) {
                 if (window == null)
                     return (long) body.invokeExact(task, dc);
-                try (var scope = s.heap.enter(s.durableHeap); var domain = s.ownedBlocks.enter(task)) {
+                try (var scope = s.heap.enter(s.durableHeap)) {
                     return (long) body.invokeExact(task, dc);
                 }
             }
@@ -738,15 +740,11 @@ public final class PromptHost {
     }
 
     static long hostPointer(long value) {
-        if (value != 0 && DataHeap.currentOwner().hiddenApplication(value))
-            throw new SourceFailure("Foreign application pointer cannot enter host code");
         return value;
     }
 
     private static long kernelDocumentPointer(long value) {
-        if (value != 0 && DataHeap.currentOwner().isApplicationOwned(value))
-            throw new SourceFailure("Application record cannot enter native host code");
-        return hostPointer(value);
+        return value;
     }
 
     private static final MethodHandle HOST_POINTER, KERNEL_DOC_POINTER;
@@ -774,12 +772,6 @@ public final class PromptHost {
                         .toArray(Class<?>[] ::new));
         if (!signature.equals(target.type()))
             throw new IllegalArgumentException("Wrong managed target descriptor for " + name);
-        // Raw boot modules cannot consume virtual guest addresses. Only
-        // checked AIR exports and the bounded managed memory ABI may do so.
-        if (!guestMemory)
-            for (int i = 0; i < params.size(); i++)
-                if (params.get(i).depth() > 0)
-                    target = MethodHandles.filterArguments(target, i, HOST_POINTER);
         var prototype = new AirWordClass.Function(
                 name, params.size(), 0, List.of(), List.of(), result, arguments, List.of());
         var binding = new Definition(prototype, target, returnType, params, defaults, 0);
@@ -807,11 +799,24 @@ public final class PromptHost {
         return address;
     }
 
+    private static long rememberDirectory(Session s, long table) {
+        if (table == 0)
+            return 0;
+        var entries = s.heap.allocation(table);
+        for (long offset = 0; offset < entries.byteSize(); offset += Long.BYTES) {
+            long address = entries.get(LONG, offset);
+            if (address == 0)
+                return rememberAllocation(s, table);
+            rememberAllocation(s, address);
+        }
+        throw new IllegalStateException("Host VFS directory must be NULL-terminated");
+    }
+
     private static void freeAllocation(Session s, long address) {
         if (address == 0)
             return;
         if (!s.ownedBlocks.release(address))
-            throw new SourceFailure("Free requires a live application allocation");
+            throw new SourceFailure("Free requires a live ordinary guest allocation");
     }
 
     static DataHeap.GuestBlocks.Access heapAccess(boolean canFree, boolean canSize) {
@@ -876,8 +881,6 @@ public final class PromptHost {
                 fn.args().stream().map(PromptHost::carrier).toList(), defaults, guestMemory);
     }
 
-    // Per-session data survives compiler resets. Never carry the previous
-    // context's hash chain, or point an index into a temporary caller buffer.
     private static long durableBytes(Session s, byte[] data) {
         long address = DataHeap.calloc(data.length, s.durableHeap);
         if (address == 0)
@@ -886,329 +889,145 @@ public final class PromptHost {
         return address;
     }
 
-    private static void attachDefine(Session s, long entry) throws Throwable {
-        try (var scope = s.heap.enter(s.compilerHeap)) {
-            method(s.lexer, "PromptAttachDefine", void.class, 2).invokeExact(s.cc, entry);
+    // Src/KDefine.HC uses Fs->hash_table. Keep this table alive across
+    // UserTaskCont compiler resets, without giving the raw parser guest-owned
+    // bucket pointers or modifying an inherited boot table.
+    private static void openTaskHash(Session s) throws Throwable {
+        try (var scope = s.heap.enter(s.durableHeap)) {
+            long slot = s.task + KernelTypes.memberOffset("CTask", "hash_table");
+            long table = (long) method(s.guest, "HashTableNew", long.class, 2).invokeExact(1024L, 0L);
+            KernelTypes.bindLiterals(s.guest, s.heap, table, KernelTypes.literals());
+            long inherited = s.heap.load(slot, 8);
+            s.heap.store(table + KernelTypes.memberOffset("CHashTable", "next"), inherited, 8);
+            s.taskHashSlot = slot;
+            s.taskHashTable = table;
         }
     }
 
-    private static long installDefine(Session s, long name, byte[] data, List<Integer> offsets)
-            throws Throwable {
-        byte[] key = cString(s, name);
-        int count = offsets == null ? -1 : offsets.size();
-        long bytes = key.length + data.length + Math.max(count, 0) * 8L
-                + KernelTypes.recordBytes("CHashDefineStr");
-        if (key.length < 2 || key.length > 145
-                || s.defineBytes + bytes > LiveOperands.MAX_SESSION_LITERAL_BYTES)
-            throw new SourceFailure("Invalid or oversized HolyC define");
-        long entry;
-        try (var scope = s.heap.enter(s.durableHeap)) {
-            long text = durableBytes(s, data);
-            long index = 0;
-            if (count > 0) {
-                index = DataHeap.calloc(8L * count, s.durableHeap);
-                var table = s.heap.allocation(index);
-                for (int i = 0; i < count; i++)
-                    table.setAtIndex(LONG, i, text + offsets.get(i));
-            }
-            entry = (long) method(s.lexer, "PromptMakeDefine", long.class, 4)
-                            .invokeExact(durableBytes(s, key), text, index, (long) count);
+    // A renderer on another guest task may read this CTask concurrently.
+    // Only projected code in the owning prompt sees the session hash;
+    // never publish pointers from the compiler domain into the live task.
+    static long kernelTaskHash(long address) {
+        var s = ACTIVE.get();
+        return s != null && address == s.taskHashSlot && s.task == currentTask() ? s.taskHashTable : 0;
+    }
+
+    // Only copy expansion text to the separate, short-lived compiler heap.
+    // The projected HCRT owns the actual record, lookup, list and formatting.
+    private static void publishDefine(Session s, String key, long data, long bytes) throws Throwable {
+        if (s.task != currentTask() || s.compilerScope == null)
+            return;
+        String value = identifier(s, data);
+        if (s.defineBytes + bytes + value.length() + 1 > LiveOperands.MAX_SESSION_LITERAL_BYTES)
+            throw new SourceFailure("Oversized HolyC define");
+        s.defineBytes += bytes + value.length() + 1;
+        s.defines.put(key, value);
+        try (var scope = s.heap.enter(s.compilerHeap)) {
+            KernelTypes.bindLiterals(
+                    s.guest, s.heap, KernelTypes.defineTable(s.heap, s.cc), Map.of(key, value));
         }
-        attachDefine(s, entry);
-        s.defineBytes += bytes;
-        s.defines.put(new String(key, StandardCharsets.ISO_8859_1), entry);
+    }
+
+    private static String defineName(Session s, long name) {
+        String key = identifier(s, name);
+        if (key.isEmpty() || key.length() > 144)
+            throw new SourceFailure("Invalid or oversized HolyC define");
+        return key;
+    }
+
+    // A source #define comes from Lex rather than a prompt invocation.
+    // Publish it through exactly the same HCRT path as DefineLoad.
+    public static void lexHashAdd(long entry, long table) throws Throwable {
+        var s = ACTIVE.get();
+        if (s != null && s.taskHashSlot != 0
+                && s.heap.load(entry + KernelTypes.memberOffset("CHash", "type"), 4)
+                        == KernelTypes.integerLiteral("HTT_DEFINE_STR")) {
+            long name = s.heap.load(entry + KernelTypes.memberOffset("CHash", "str"), 8);
+            long data = s.heap.load(entry + KernelTypes.memberOffset("CHashDefineStr", "data"), 8);
+            long installed = (long) s.platformFunctions.get("DefineLoad").handle().invokeExact(name, data);
+            if (installed == 0)
+                throw new SourceFailure("Could not publish HolyC define");
+        } else {
+            LoopHost.HashAdd(entry, table);
+        }
+    }
+
+    private static long writeDefine(MethodHandle body, boolean list, long name, long data) throws Throwable {
+        var s = current();
+        String key = defineName(s, name);
+        long bytes = key.length() + 1 + KernelTypes.recordBytes("CHashDefineStr");
+        long length = cString(s, data).length;
+        if (list) {
+            // KDefine indexes the caller's list, not the copy in entry->data.
+            // A live caller may supply a stack array or free it immediately.
+            var tail = s.heap.guestTail(data);
+            long cursor = 0;
+            while (true) {
+                long end = tail == null
+                        ? -1
+                        : tail.indexOfNul(cursor, Math.min(tail.byteSize(), LiveOperands.MAX_LITERAL));
+                if (end < 0)
+                    throw new SourceFailure("Unterminated or oversized HolyC define list");
+                if (end == cursor)
+                    break;
+                cursor = end + 1;
+                bytes += Long.BYTES;
+            }
+            bytes += (cursor + 1) * 2 - length;
+            if (s.defineBytes + bytes + length > LiveOperands.MAX_SESSION_LITERAL_BYTES)
+                throw new SourceFailure("Oversized HolyC define list");
+            long copy = DataHeap.calloc(cursor + 1, s.durableHeap);
+            if (copy == 0)
+                throw new OutOfMemoryError("HolyC define list");
+            DataHeap.View.copy(tail, 0, s.heap.viewTail(copy), 0, cursor + 1);
+            data = copy;
+        } else if (s.defineBytes + bytes + length > LiveOperands.MAX_SESSION_LITERAL_BYTES)
+            throw new SourceFailure("Oversized HolyC define");
+        long entry = (long) body.invokeExact(name, data);
+        publishDefine(
+                s, key, s.heap.load(entry + KernelTypes.memberOffset("CHashDefineStr", "data"), 8), bytes);
         return entry;
     }
 
-    private static long DefineLoad(Session s, long name, long data) throws Throwable {
-        return installDefine(s, name, cString(s, data), null);
+    private static void printDefine(MethodHandle body, long name, long format, long argc, long argv)
+            throws Throwable {
+        var s = current();
+        String key = defineName(s, name);
+        body.invokeExact(name, format, argc, argv);
+        long data = (long) s.platformFunctions.get("Define").handle().invokeExact(name);
+        publishDefine(s, key, data, key.length() + 1 + KernelTypes.recordBytes("CHashDefineStr"));
     }
 
-    private static long DefineLstLoad(Session s, long name, long data) throws Throwable {
-        var offsets = new ArrayList<Integer>();
-        var bytes = new java.io.ByteArrayOutputStream();
-        try {
-            for (;;) {
-                byte[] part = cString(s, data + bytes.size());
-                if (bytes.size() + part.length > LiveOperands.MAX_LITERAL)
-                    throw new SourceFailure("Oversized HolyC define list");
-                if (part[0] != 0 && part[0] != '@')
-                    offsets.add(bytes.size());
-                bytes.writeBytes(part);
-                if (part[0] == 0)
-                    break;
-            }
-        } catch (IllegalArgumentException ex) {
-            throw new SourceFailure(ex.getMessage());
-        }
-        return installDefine(s, name, bytes.toByteArray(), offsets);
-    }
-
-    private static long definePrint(Session s, long name, long format, long[] args) throws Throwable {
-        byte[] data = formatScalarFields(s, "DefinePrint", format, args);
-        installDefine(s, name, java.util.Arrays.copyOf(data, data.length + 1), null);
-        return 0;
-    }
-
-    private static long strPrint(Session s, long destination, long format, long[] args) {
-        try {
-            byte[] data = formatScalarFields(s, "StrPrint", format, args);
-            byte[] bytes = java.util.Arrays.copyOf(data, data.length + 1);
-            // StrPrintJoin(NULL, ...) returns a newly owned, terminated string.
-            if (destination == 0)
-                return rememberAllocation(s, durableBytes(s, bytes));
-            var target = s.heap.viewTail(destination);
-            if (target == null || target.byteSize() < bytes.length)
-                throw new SourceFailure("StrPrint: destination is too small");
-            DataHeap.View.copy(MemorySegment.ofArray(bytes), 0, target, 0, bytes.length);
-            return destination;
-        } catch (IllegalArgumentException ex) {
-            throw new SourceFailure(ex.getMessage());
-        }
-    }
-
-    private static long queryDefine(Session s, long name, long op, long sub) throws Throwable {
+    private static long readDefine(MethodHandle body, long absent, long sub, long name) throws Throwable {
         if (name == 0)
-            return op == 1 ? -1 : 0;
-        // Don't let the compiler hash routine walk arbitrary guest addresses.
-        byte[] key = cString(s, name);
-        if (key.length > 145)
+            return absent;
+        if (cString(current(), name).length > 145)
             throw new SourceFailure("Oversized define name");
-        return (long) method(s.lexer, "PromptQueryDefine", long.class, 4).invokeExact(s.cc, name, op, sub);
+        return body.type().parameterCount() == 1 ? (long) body.invokeExact(name)
+                                                 : (long) body.invokeExact(sub, name);
     }
 
-    private static long Define(Session s, long name) throws Throwable {
-        return queryDefine(s, name, 0, 0);
-    }
-
-    private static long DefineCnt(Session s, long name) throws Throwable {
-        return queryDefine(s, name, 1, 0);
-    }
-
-    private static long DefineSub(Session s, long sub, long name) throws Throwable {
-        return queryDefine(s, name, 2, sub);
+    private static Object useStockFileIO(MethodHandle body, boolean mask, Object[] args) throws Throwable {
+        var s = current();
+        s.stockVfsUsed = true;
+        long curDir = s.task + KernelTypes.memberOffset("CTask", "cur_dir");
+        var old = s.heap.viewTail(s.heap.load(curDir, 8));
+        try (var selection = GuestHostIO.savePathSelection()) {
+            GuestHostIO.validateRequestedPath((long) args[0]);
+            return body.invokeWithArguments(args);
+        } catch (GuestHostIO.PathDenied denied) {
+            throw new SourceFailure((mask ? "Cannot enumerate the guest directory: " : "") + denied.getMessage());
+        } finally {
+            var now = s.heap.viewTail(s.heap.load(curDir, 8));
+            if (now == null ? old != null : old == null || !old.sameAllocation(now))
+                GuestHostIO.restoreTaskDirectory();
+        }
     }
 
     private static MethodHandle kernelMethod(Session s, String name, Class<?> result, int arity)
             throws ReflectiveOperationException {
         return method(
                 Class.forName("HolyCKernelTypes", false, s.guest.getClassLoader()), name, result, arity);
-    }
-
-    private static long WildMatch(Session s, long value, long pattern) throws Throwable {
-        if (cString(s, value).length > 4096 || cString(s, pattern).length > 512)
-            throw new SourceFailure("Oversized wildcard expression");
-        return (long) kernelMethod(s, "WildMatch", long.class, 2).invokeExact(value, pattern);
-    }
-
-    private static long FileExtDot(Session s, long source) throws Throwable {
-        cString(s, source);
-        return (long) kernelMethod(s, "FileExtDot", long.class, 1).invokeExact(source);
-    }
-
-    private static long FileExtRem(Session s, long source, long target) throws Throwable {
-        long dot = FileExtDot(s, source);
-        if (dot != 0) {
-            if (target != 0)
-                LiveDataMemory.MemCpy(target, dot + 1, cString(s, dot + 1).length);
-            LiveDataMemory.store(dot, 0, 1);
-        } else if (target != 0)
-            LiveDataMemory.store(target, 0, 1);
-        return target;
-    }
-
-    private record FileNode(long fullName, long next) {}
-
-    private static void DirEntryDel(Session s, long entry) {
-        if (entry == 0)
-            return;
-        var node = s.directoryNodes.remove(entry);
-        if (node == null)
-            throw new SourceFailure("Expected a live directory entry");
-        DataHeap.free(node.fullName());
-        DataHeap.free(entry);
-    }
-
-    private static void DirTreeDel(Session s, long entry) {
-        while (entry != 0) {
-            var node = s.directoryNodes.get(entry);
-            DirEntryDel(s, entry);
-            entry = node.next();
-        }
-    }
-
-    private static String extension(GuestHostIO.DirectoryFile file) {
-        int i = file.name().indexOf('.');
-        return i < 0 ? "" : file.name().substring(i + 1);
-    }
-
-    private static boolean matchesFile(MethodHandle wild, String name, String[] masks, Session s)
-            throws Throwable {
-        long value = allocateString(s, name);
-        try {
-            boolean found = false;
-            for (String mask : masks) {
-                if (mask.isEmpty())
-                    break;
-                boolean negative = mask.charAt(0) == '!';
-                long pattern = allocateString(s, negative ? mask.substring(1) : mask);
-                try {
-                    if ((long) wild.invokeExact(value, pattern) != 0) {
-                        if (negative)
-                            return false;
-                        found = true;
-                    }
-                } finally {
-                    DataHeap.free(pattern);
-                }
-            }
-            return found;
-        } finally {
-            DataHeap.free(value);
-        }
-    }
-
-    private static long fillEntry(Session s, MethodHandle init, long value, long next,
-            GuestHostIO.DirectoryFile file) throws Throwable {
-        byte[] data = (file.fullName() + '\0').getBytes(StandardCharsets.UTF_8);
-        long full = durableBytes(s, data);
-        try {
-            long offset = data.length - 1L - file.name().getBytes(StandardCharsets.UTF_8).length;
-            init.invokeExact(value, next, full, offset, file.size(), file.modified(),
-                    file.directory() ? 1L : 0L, file.compressed() ? 1L : 0L);
-            return full;
-        } catch (Throwable failure) {
-            DataHeap.free(full);
-            throw failure;
-        }
-    }
-
-    private static long FileFind(Session s, long pointer, long entry, long flags) throws Throwable {
-        long files = KernelTypes.integerLiteral("FUF_JUST_FILES"),
-             dirs = KernelTypes.integerLiteral("FUF_JUST_DIRS");
-        long toggle = KernelTypes.integerLiteral("FUF_Z_OR_NOT_Z"),
-             scan = KernelTypes.integerLiteral("FUF_SCAN_PARENTS");
-        if ((flags & ~(files | dirs | toggle | scan)) != 0)
-            throw new SourceFailure("Invalid FileFind flags");
-        if (pointer == 0)
-            return 0;
-        GuestHostIO.DirectoryFile file;
-        try {
-            file = GuestHostIO.locateFile(text(s, pointer), (flags & files) != 0, (flags & dirs) != 0,
-                    (flags & toggle) != 0, (flags & scan) != 0);
-        } catch (java.io.IOException failure) {
-            file = null;
-        } catch (IllegalArgumentException ex) {
-            throw new SourceFailure("FileFind: " + ex.getMessage());
-        }
-        if (entry != 0) {
-            long bytes = KernelTypes.recordBytes("CDirEntry");
-            if (file == null)
-                LiveDataMemory.MemSet(entry, 0, bytes);
-            else {
-                // Initialize only an owned record; validate the caller's
-                // complete destination before transferring full_name.
-                long tmp = DataHeap.calloc(bytes, s.durableHeap), full = 0;
-                if (tmp == 0)
-                    throw new SourceFailure("FileFind: no space for a directory entry");
-                try {
-                    full = fillEntry(s, kernelMethod(s, "JvmDirEntry", void.class, 8), tmp, 0, file);
-                    LiveDataMemory.MemCpy(entry, tmp, bytes);
-                    rememberAllocation(s, full);
-                    full = 0;
-                } finally {
-                    if (full != 0)
-                        DataHeap.free(full);
-                    DataHeap.free(tmp);
-                }
-            }
-        }
-        return file == null ? 0 : 1;
-    }
-
-    private static long FileRead(Session s, long pointer, long size, long attr) {
-        long bytes = 0, flags = 0, result = 0;
-        try {
-            if (pointer != 0) {
-                var file = GuestHostIO.locateFile(text(s, pointer), true, false, true, true);
-                if (file != null) {
-                    byte[] data = GuestHostIO.readFile(file);
-                    bytes = data.length;
-                    if (file.compressed())
-                        flags |= KernelTypes.integerLiteral("RS_ATTR_COMPRESSED");
-                    if (file.contiguous())
-                        flags |= KernelTypes.integerLiteral("RS_ATTR_CONTIGUOUS");
-                    result = DataHeap.calloc(bytes + 1, s.durableHeap);
-                    if (result == 0)
-                        throw new SourceFailure("no space for the guest file");
-                    MemorySegment.copy(MemorySegment.ofArray(data), 0, s.heap.allocation(result), 0, bytes);
-                }
-            }
-        } catch (java.io.IOException failure) { /* Not readable: zero both outputs. */
-        } catch (IllegalArgumentException ex) {
-            throw new SourceFailure("FileRead: " + ex.getMessage());
-        }
-        try {
-            if (attr != 0)
-                LiveDataMemory.store(attr, flags, 8);
-            if (size != 0)
-                LiveDataMemory.store(size, bytes, 8);
-            return rememberAllocation(s, result);
-        } catch (Throwable failure) {
-            if (result != 0)
-                DataHeap.free(result);
-            throw failure;
-        }
-    }
-
-    private static long FilesFind(Session s, long pointer, long flags) throws Throwable {
-        long files = KernelTypes.integerLiteral("FUF_JUST_FILES"),
-             dirs = KernelTypes.integerLiteral("FUF_JUST_DIRS");
-        if ((flags & ~(files | dirs)) != 0)
-            throw new SourceFailure("Unsupported directory traversal flags");
-        String path = text(s, pointer);
-        if (path.isEmpty() || path.length() > 511)
-            throw new SourceFailure("Invalid guest file mask");
-        int split = path.lastIndexOf('/') + 1;
-        String[] masks = path.substring(split).split(";", -1);
-        List<GuestHostIO.DirectoryFile> entries;
-        try {
-            entries = GuestHostIO.snapshotDirectory(path.substring(0, split));
-        } catch (java.io.IOException | IllegalArgumentException ex) {
-            throw new SourceFailure("Cannot enumerate the guest directory");
-        }
-        if (entries.isEmpty())
-            return 0;
-        // DirEntryCompareName puts directories first, then extension, then stem.
-        entries.sort(java.util.Comparator.comparing(GuestHostIO.DirectoryFile::directory)
-                        .reversed()
-                        .thenComparing(PromptHost::extension)
-                        .thenComparing(GuestHostIO.DirectoryFile::name));
-        var wild = kernelMethod(s, "WildMatch", long.class, 2);
-        var init = kernelMethod(s, "JvmDirEntry", void.class, 8);
-        long head = 0;
-        try {
-            for (var file : entries.reversed()) {
-                if ((flags & (file.directory() ? files : dirs)) != 0
-                        || !matchesFile(wild, file.name(), masks, s))
-                    continue;
-                long value = DataHeap.calloc(KernelTypes.recordBytes("CDirEntry"), s.durableHeap), full = 0;
-                try {
-                    full = fillEntry(s, init, value, head, file);
-                    s.directoryNodes.put(value, new FileNode(full, head));
-                    head = value;
-                } catch (Throwable failure) {
-                    if (full != 0)
-                        DataHeap.free(full);
-                    DataHeap.free(value);
-                    throw failure;
-                }
-            }
-            return head;
-        } catch (Throwable failure) {
-            DirTreeDel(s, head);
-            throw failure;
-        }
     }
 
     private static final java.security.SecureRandom ENTROPY = new java.security.SecureRandom();
@@ -1274,10 +1093,6 @@ public final class PromptHost {
         LiveDataMemory.MemCpy(dst, src, n);
     }
 
-    private static long nowCDate(MethodHandle unix2CDate) throws Throwable {
-        return (long) unix2CDate.invokeExact(GuestHostIO.unixNow());
-    }
-
     private static void vfsTruncate(long ptr, long size) {
         GuestHostIO.truncate(ptr, size);
     }
@@ -1307,10 +1122,9 @@ public final class PromptHost {
     }
 
     private static long invokeOnMultiCore(Session s, long token, long arg) throws Throwable {
-        // The worker has its own Fs but runs code from this application.
-        // Installing the heap alone does not grant access to live guest blocks.
+        // The worker has its own Fs but shares the same guest address space.
         ACTIVE.set(s);
-        try (var domain = s.ownedBlocks.enter(currentTask())) {
+        try {
             return air.runtime.NativeCalls.invokeManaged(token, new long[] {arg}, "J:J");
         } finally {
             ACTIVE.remove();
@@ -1363,9 +1177,6 @@ public final class PromptHost {
     }
 
     private static void hostNoop3(long a, long b, long c) {
-    }
-
-    private static void hostNoop5(long a, long b, long c, long d, long e) {
     }
 
     private static long zero0() {
@@ -1503,9 +1314,10 @@ public final class PromptHost {
         for (var target : KernelExports.scalars())
             registerExport(s, target);
         KernelTypes.verifyQueueLayout();
+        // Queue and filename logic is linked from the checked HCRT manifest.
+        // Keep only the host memory/atomic primitives here.
         for (var name : List.of("MemCpy", "MemCmp", "MemSet", "MemSetU16", "MemSetU32", "MemSetU64",
-                     "MemSetI64", "QueInit", "QueIns", "QueInsRev", "QueRem", "QueCnt", "QueSize", "Bt",
-                     "Bts", "Btr", "Btc", "LBts", "LBtr", "LBtc", "LBEqu")) {
+                     "MemSetI64", "Bt", "Bts", "Btr", "Btc", "LBts", "LBtr", "LBtc", "LBEqu")) {
             String method = switch (name) {
                 case "MemSetI64" -> "MemSetU64";
                 case "LBts", "LBtr", "LBtc" -> name.substring(1);
@@ -1522,7 +1334,8 @@ public final class PromptHost {
                     KernelExports.target(name,
                             lookup.findVirtual(DataHeap.GuestBlocks.class, "allocate",
                                           KernelExports.signature(name).descriptor())
-                                    .bindTo(s.ownedBlocks)));
+                                    .bindTo(s.ownedBlocks)),
+                    true); // DataHeap validates the task or heap handle by kind.
         registerExport(s,
                 KernelExports.target("MSize",
                         lookup.findStatic(
@@ -1532,14 +1345,10 @@ public final class PromptHost {
             registerExport(s,
                     KernelExports.target(name,
                             lookup.findStatic(GuestStrings.class, "strNew",
-                                    KernelExports.signature(name).descriptor())));
-        var unix2CDate = kernelMethod(s, "Unix2CDate", long.class, 1);
-        registerExport(s, KernelExports.target("Unix2CDate", unix2CDate));
-        registerExport(s,
-                KernelExports.target("Now",
-                        lookup.findStatic(PromptHost.class, "nowCDate",
-                                      MethodType.methodType(long.class, MethodHandle.class))
-                                .bindTo(unix2CDate)));
+                                    KernelExports.signature(name).descriptor())),
+                    true); // GuestStrings validates registered strings and their full NUL extent.
+        registerExport(s, KernelExports.target("Unix2CDate", kernelMethod(s, "Unix2CDate", long.class, 1)));
+        registerExport(s, KernelExports.target("Now", kernelMethod(s, "Now", long.class, 0)));
         registerExport(s,
                 KernelExports.target("UnixNow",
                         lookup.findStatic(GuestHostIO.class, "unixNow",
@@ -1564,7 +1373,8 @@ public final class PromptHost {
             var mh = lookup.findStatic(GuestHostIO.class, pair.getValue(), fn.descriptor());
             if (pair.getKey().equals("VFsFRead") || pair.getKey().equals("VFsDir")
                     || pair.getKey().equals("CmdLineGetStr")) {
-                var owned = lookup.findStatic(PromptHost.class, "rememberAllocation",
+                var owned = lookup.findStatic(PromptHost.class,
+                                          pair.getKey().equals("VFsDir") ? "rememberDirectory" : "rememberAllocation",
                                           MethodType.methodType(long.class, Session.class, long.class))
                                     .bindTo(s);
                 mh = MethodHandles.filterReturnValue(mh, owned);
@@ -1646,12 +1456,12 @@ public final class PromptHost {
         registerExport(s,
                 KernelExports.target("AiwnIsEmbeddedCompiler",
                         lookup.findStatic(PromptHost.class, "zero0", MethodType.methodType(long.class))));
-        for (var name : List.of("BlkDevsInitAll", "CheckForKBData", "AiwniosTUIEnable"))
+        for (var name : List.of("BlkDevsInitAll", "AiwniosTUIEnable"))
             registerExport(s,
                     KernelExports.target(name,
                             lookup.findStatic(
                                     PromptHost.class, "hostNoop0", MethodType.methodType(void.class))));
-        for (var name : List.of("SndFreq", "AIWNIOS_SetCaptureMouse", "SetKBCallback", "SetMSCallback"))
+        for (var name : List.of("AIWNIOS_SetCaptureMouse", "SetKBCallback", "SetMSCallback"))
             registerExport(s,
                     KernelExports.target(name,
                             lookup.findStatic(PromptHost.class, "hostNoop1",
@@ -1662,11 +1472,6 @@ public final class PromptHost {
                         lookup.findStatic(GuestScheduler.class, "wakeTask",
                                 MethodType.methodType(void.class, long.class))),
                 true);
-        registerExport(s,
-                KernelExports.target("MsUpdate",
-                        lookup.findStatic(PromptHost.class, "hostNoop5",
-                                MethodType.methodType(void.class, long.class, long.class, long.class,
-                                        long.class, long.class))));
         registerExport(s,
                 KernelExports.target("Call",
                         lookup.findStatic(PromptHost.class, "callToken0",
@@ -1774,29 +1579,11 @@ public final class PromptHost {
                             lookup.findStatic(GuestNet.class, pair.getValue(), fn.descriptor())),
                     true);
         }
-        for (var name : List.of("DefineLoad", "DefineLstLoad", "Define", "DefineSub", "DefineCnt", "FileRead",
-                     "FileFind", "FilesFind", "FileExtDot", "FileExtRem", "WildMatch", "DirTreeDel",
-                     "DirEntryDel"))
-            registerExport(s,
-                    KernelExports.target(name,
-                            lookup.findStatic(PromptHost.class, name,
-                                          KernelExports.signature(name).descriptor().insertParameterTypes(
-                                                  0, Session.class))
-                                    .bindTo(s)));
-        registerVariadic(s, KernelExports.signature("StrPrint", true),
-                lookup.findStatic(PromptHost.class, "strPrint",
-                              MethodType.methodType(
-                                      long.class, Session.class, long.class, long.class, long[].class))
-                        .bindTo(s));
-        registerVariadic(s, KernelExports.signature("DefinePrint", true),
-                lookup.findStatic(PromptHost.class, "definePrint",
-                              MethodType.methodType(
-                                      long.class, Session.class, long.class, long.class, long[].class))
-                        .bindTo(s));
         registerExport(s,
                 KernelExports.target("Cd",
                         lookup.findStatic(
-                                GuestHostIO.class, "promptCd", KernelExports.signature("Cd").descriptor())));
+                                GuestHostIO.class, "promptCd", KernelExports.signature("Cd").descriptor())),
+                true);
         registerExport(s,
                 KernelExports.target("DirCur",
                         lookup.findStatic(GuestHostIO.class, "saveDirectory",
@@ -1854,7 +1641,7 @@ public final class PromptHost {
         var spawn = local.findStatic(PromptHost.class, "spawn",
                                  prototype.descriptor().insertParameterTypes(0, Session.class))
                             .bindTo(s);
-        registerExport(s, KernelExports.target("Spawn", spawn));
+        registerExport(s, KernelExports.target("Spawn", spawn), true); // Managed code token, not a pointer.
     }
 
     private static void registerDesktop(Session s, long i64, long f64) throws Throwable {
@@ -1870,6 +1657,23 @@ public final class PromptHost {
         boolean graphicsActive =
                 (boolean) lookup.findStatic(graphics, "isActive", MethodType.methodType(boolean.class))
                         .invokeExact();
+        if (graphicsActive) {
+            var loader = s.guest.getClassLoader();
+            var mouse = Class.forName("HcrtCompiledMouse", false, loader);
+            var keyboard = Class.forName("aiwnios.runtime.HcrtKeyboard", false, loader);
+            registerExport(s,
+                    KernelExports.target("CheckForKBData",
+                            lookup.findStatic(keyboard, "checkForKbData",
+                                    KernelExports.signature("CheckForKBData").descriptor())));
+            registerExport(s,
+                    KernelExports.target("MsUpdate",
+                            lookup.findStatic(
+                                    mouse, "MsUpdate", KernelExports.signature("MsUpdate").descriptor())));
+            registerExport(s,
+                    KernelExports.target("SndFreq",
+                            lookup.findStatic(graphics, "settingsTone",
+                                    KernelExports.signature("SndFreq").descriptor())));
+        }
         var headlessWinMgrSkip = Set.of("WinBorder", "WinHorz", "WinVert", "WinToTop", "WinMax",
                 "WinTileHorz", "WinTileVert", "Yield", "Sleep");
         for (var target : KernelExports.desktop(s.guest.getClassLoader(), raster)) {
@@ -1981,13 +1785,7 @@ public final class PromptHost {
                      "Refresh", "AutoComplete", "WinBorder", "WinMax", "MenuPush", "MenuPop")) {
             var fn = KernelExports.signature(name);
             MethodHandle handle;
-            if (name.equals("Play")) {
-                var checked = lookup.findStatic(graphics, "settingsPlay", fn.descriptor());
-                var diagnostic = MethodHandles.lookup().findStatic(PromptHost.class, "rejectScore",
-                        MethodType.methodType(void.class, IllegalArgumentException.class));
-                handle = MethodHandles.catchException(checked, IllegalArgumentException.class, diagnostic);
-            } else
-                handle = lookup.findStatic(settings, name, fn.descriptor());
+            handle = lookup.findStatic(settings, name, fn.descriptor());
             if (name.equals("Refresh"))
                 handle = MethodHandles.filterReturnValue(handle, checkpoint);
             registerExport(s, KernelExports.target(name, handle));
@@ -2005,35 +1803,24 @@ public final class PromptHost {
         registerExport(s,
                 KernelExports.target(scan.name(), lookup.findStatic(input, scan.name(), scan.descriptor())));
         var localLookup = MethodHandles.lookup();
-        var queDel = KernelExports.signature("QueDel");
-        var checkedQueue = localLookup
-                                   .findStatic(PromptHost.class, "queueDelete",
-                                           queDel.descriptor().insertParameterTypes(0, Session.class))
-                                   .bindTo(s);
-        registerExport(s, KernelExports.target(queDel.name(), checkedQueue));
-        var print = KernelExports.signature("Print", true);
-        var text = localLookup
-                           .findStatic(PromptHost.class, "print",
-                                   print.descriptor()
-                                           .appendParameterTypes(long[].class)
-                                           .insertParameterTypes(0, Session.class))
-                           .bindTo(s);
-        registerVariadic(
-                s, print, MethodHandles.filterReturnValue(text, MethodHandles.constant(long.class, 0L)));
+        // A graphical session writes to its DolDoc directly, without a KeyDev list.
+        // Leave the command-line PutS -> PutS2 path in the projected kernel.
+        if (s.terminal != null) {
+            var put = KernelExports.signature("PutS");
+            registerExport(s,
+                    KernelExports.target(put.name(),
+                            localLookup
+                                    .findStatic(PromptHost.class, "terminalPutS",
+                                            put.descriptor().insertParameterTypes(0, Session.class))
+                                    .bindTo(s)),
+                    true);
+        }
         var chars = KernelExports.signature("PutChars");
         var packed = localLookup
                              .findStatic(PromptHost.class, "putChars",
                                      chars.descriptor().insertParameterTypes(0, Session.class))
                              .bindTo(s);
         registerExport(s, KernelExports.target(chars.name(), packed));
-        var grPrint = KernelExports.signature("GrPrint", true);
-        var put = lookup.findStatic(graphics, "grPrintText",
-                MethodType.methodType(long.class, long.class, long.class, long.class, byte[].class));
-        var adapter = localLookup.findStatic(PromptHost.class, "grPrint",
-                grPrint.descriptor()
-                        .appendParameterTypes(long[].class)
-                        .insertParameterTypes(0, Session.class, MethodHandle.class));
-        registerVariadic(s, grPrint, MethodHandles.insertArguments(adapter, 0, s, put));
         var regWrite = KernelExports.signature("RegWrite", true);
         var rewrite = localLookup
                               .findStatic(PromptHost.class, "registryWrite",
@@ -2071,15 +1858,11 @@ public final class PromptHost {
         }
         var document = new Parameter(pointer, "CDoc", 1);
         var boolType = new Parameter(bool, null, 0);
-        var cursor = MethodHandles.filterArguments(
-                lookup.findStatic(
-                        doc, "DocCursor", MethodType.methodType(long.class, long.class, long.class)),
-                1, KERNEL_DOC_POINTER);
+        var cursor = lookup.findStatic(
+                doc, "DocCursor", MethodType.methodType(long.class, long.class, long.class));
         registerPlatform(s, "DocCursor", cursor, boolType, word, List.of(boolType, document),
                 settingsCarriers, settingsDefaults);
-        var clear = MethodHandles.filterArguments(
-                lookup.findStatic(doc, "DocClear", MethodType.methodType(void.class, long.class, long.class)),
-                0, KERNEL_DOC_POINTER);
+        var clear = lookup.findStatic(doc, "DocClear", MethodType.methodType(void.class, long.class, long.class));
         registerPlatform(s, "DocClear",
                 MethodHandles.filterReturnValue(clear, MethodHandles.constant(long.class, 0L)),
                 new Parameter(voidType, null, 0), word, List.of(document, boolType), settingsCarriers,
@@ -2135,7 +1918,8 @@ public final class PromptHost {
                         KernelExports.target(name,
                                 MethodHandles.lookup()
                                         .findVirtual(JobQueue.class, name, fn.descriptor())
-                                        .bindTo(this)));
+                                        .bindTo(this)),
+                        true); // The queue checks dispatch tokens and private CJob handles.
             }
         }
 
@@ -2176,7 +1960,7 @@ public final class PromptHost {
                 this.token = token;
                 this.argument = argument;
                 this.flags = flags;
-                job = session.jobs.reserve(token, argument, payload, null, session.ownedBlocks);
+                job = session.jobs.reserve(token, argument, payload, null);
             }
 
             long reissue(long bytes, long selector) {
@@ -2190,7 +1974,7 @@ public final class PromptHost {
 
             private long run(long arg) {
                 // A different CPU can dequeue the CJob before JobQue returns
-                // to the producer. Wait for its checked view and grant first.
+                // to the producer. Wait for its checked view and payload pin.
                 published.join();
                 if (currentTask() != task || DataHeap.currentOwner() != session.heap || running
                         || entry == null || arg != argument || !cell.matches(entry.handle(), argument)
@@ -2373,7 +2157,7 @@ public final class PromptHost {
         // Recheck the live definition; a scoped adapter is task-local and
         // cannot itself be captured for dispatch by another task.
         imageCallback(token, key);
-        return s.jobs.reserve(token, arg, payload, cell, s.ownedBlocks);
+        return s.jobs.reserve(token, arg, payload, cell);
     }
 
     private static DataHeap.View taskPayload(Session s, Parameter parameter, long argument) {
@@ -2381,8 +2165,8 @@ public final class PromptHost {
             return null;
         if (parameter.depth() != 1)
             throw new SourceFailure("Nested task payload needs explicit ownership");
-        // Fs is an explicitly bound task. Otherwise only an allocation that
-        // belongs to this application may be pinned, never a compiler local.
+        // Fs is an explicitly bound task. Ordinary guest allocations can
+        // be pinned regardless of the heap to which they were charged.
         if (argument == s.task && "CTask".equals(parameter.name())) {
             s.heap.jobTask(argument);
             return s.heap.viewBase(argument);
@@ -2436,10 +2220,19 @@ public final class PromptHost {
                     s.heap.load(s.task + taskSigOff, 4));
         }
         var payload = taskPayload(s, callback.parameters().getFirst(), argument);
-        var job = s.jobs.reserve(target, argument, payload, null, s.ownedBlocks);
+        var job = s.jobs.reserve(target, argument, payload, null);
         long task = 0;
-        try {
-            task = (long) s.appSpawn.invokeExact(target, job, argument, name, cpu, parent, stack, flags);
+        try (var names = Arena.ofConfined()) {
+            // DynamicName is a raw generated routine. Give it a bounded,
+            // host-owned NUL-terminated snapshot, never the incoming word.
+            long safeName = 0;
+            if (name != 0) {
+                var text = cString(s, name);
+                var bytes = names.allocate(text.length);
+                bytes.copyFrom(MemorySegment.ofArray(text));
+                safeName = bytes.address();
+            }
+            task = (long) s.appSpawn.invokeExact(target, job, argument, safeName, cpu, parent, stack, flags);
             if (task != 0)
                 s.applicationTasks.add(task);
             return task;
@@ -2464,24 +2257,11 @@ public final class PromptHost {
         s.variadicTargets.put(fn.name(), adapter);
     }
 
-    private static void queueDelete(Session s, long head, long unlink) {
-        var nodes = new java.util.LinkedHashSet<Long>();
-        long link = LiveDataMemory.load(head, 8);
-        while (link != head) {
-            if (nodes.size() >= 65536 || !s.ownedBlocks.contains(link) || !nodes.add(link))
-                throw new SourceFailure("QueDel needs an owned, closed queue");
-            if (s.heap.payloadSize(link) < 16)
-                throw new SourceFailure("QueDel needs complete queue nodes");
-            link = LiveDataMemory.load(link, 8);
+    private static void terminalPutS(Session s, long string) throws Throwable {
+        if (string != 0) {
+            byte[] data = cString(s, string);
+            output(s, new String(data, 0, data.length - 1, StandardCharsets.ISO_8859_1));
         }
-        if (unlink != 0)
-            LiveDataMemory.QueInit(head);
-        for (long address : nodes)
-            freeAllocation(s, address);
-    }
-
-    private static void print(Session s, long format, long[] args) throws Throwable {
-        output(s, new String(formatScalarFields(s, "Print", format, args), StandardCharsets.ISO_8859_1));
     }
 
     private static void putChars(Session s, long chars) throws Throwable {
@@ -2492,9 +2272,16 @@ public final class PromptHost {
         output(s, text.toString());
     }
 
-    private static long registryWrite(Session s, long path, long format, long[] args) {
+    private static long registryWrite(Session s, long path, long format, long[] args) throws Throwable {
         try {
-            return s.registry.write(text(s, path), formatScalarFields(s, "RegWrite", format, args)) ? 1 : 0;
+            String key = text(s, path);
+            long result = (long) s.variadicTargets.get("StrPrint").invokeExact(0L, format, args);
+            try {
+                byte[] source = cString(s, result);
+                return s.registry.write(key, java.util.Arrays.copyOf(source, source.length - 1)) ? 1 : 0;
+            } finally {
+                freeAllocation(s, result);
+            }
         } catch (IllegalArgumentException rejected) {
             if (rejected instanceof SourceFailure failure)
                 throw failure;
@@ -2502,23 +2289,6 @@ public final class PromptHost {
         }
     }
 
-    /** Bridge common HolyC scalar printf fields to the guest glyph renderer. */
-    private static long grPrint(Session s, MethodHandle draw, long dc, long x, long y, long format,
-            long[] args) throws Throwable {
-        try {
-            return (long) draw.invokeExact(dc, x, y, formatScalarFields(s, "GrPrint", format, args));
-        } catch (IllegalArgumentException rejected) {
-            if (rejected instanceof SourceFailure failure)
-                throw failure;
-            throw new SourceFailure("GrPrint: " + rejected.getMessage());
-        }
-    }
-
-    private static byte[] formatScalarFields(Session s, String name, long format, long[] args) {
-        return formatScalarFields(address -> cString(s, address), name, format, args);
-    }
-
-    /** The same bounded scalar formatter is used by the stock terminal border. */
     public static byte[] formatScalarFields(
             java.util.function.LongFunction<byte[]> cString, String name, long format, long[] args) {
         var bytes = cString.apply(format);
@@ -3098,6 +2868,20 @@ public final class PromptHost {
 
     static Object kernelCall(String name, MethodType type, Object[] args) throws Throwable {
         var s = current();
+        if (name.equals("Free") && args.length == 1) {
+            long address = (long) args[0];
+            long cwd = s.task + KernelTypes.memberOffset("CTask", "cur_dir");
+            if (address != 0 && address == s.heap.load(cwd, 8)
+                    && GuestHostIO.releaseBootDirectory(address))
+                return null;
+        }
+        if (name.equals("ExpandBuf") && args.length == 2) {
+            try {
+                GuestHostIO.validateArchive(s.heap, (long) args[0]);
+            } catch (IllegalArgumentException rejected) {
+                throw new SourceFailure(rejected.getMessage());
+            }
+        }
         if (name.equals("throw")) {
             long code = args.length > 0 ? (long) args[0] : 0L;
             throw new GuestExceptions.Thrown(code);
@@ -3126,6 +2910,11 @@ public final class PromptHost {
                 callArgs[i] =
                         handle.type().parameterType(i) == double.class ? Double.longBitsToDouble(bits) : bits;
             }
+            // Projected HCRT uses MSize as writable capacity (e.g. SPutChar grows
+            // when it is full). Request that extent up front, never extend the
+            // bounds of an existing block, caller-owned buffer or frame.
+            if (name.equals("MAlloc") && (long) callArgs[0] > 0)
+                callArgs[0] = DataHeap.allocationCapacity((long) callArgs[0]);
             Object r = handle.invokeWithArguments(callArgs);
             if (type.returnType() == void.class)
                 return null;
@@ -3160,25 +2949,51 @@ public final class PromptHost {
         throw new UnsupportedOperationException("Unlinked kernel host function: " + name);
     }
 
+    /** HolyC has no destination length parameter. Render into an owned buffer with
+     * stock StrPrint(NULL, ...), then commit once the whole result fits. */
+    private static long checkedStrPrint(MethodHandle body, long dst, long fmt, long argc, long argv)
+            throws Throwable {
+        long result = (long) body.invokeExact(0L, fmt, argc, argv);
+        if (dst == 0)
+            return result;
+        var s = current();
+        try {
+            var source = s.heap.viewBase(result);
+            long length = source.indexOfNul(0, source.byteSize());
+            var target = s.heap.viewTail(dst);
+            if (length < 0 || target == null || target.byteSize() <= length)
+                throw new SourceFailure("StrPrint: destination is too small");
+            DataHeap.View.copy(source, 0, target, 0, length + 1);
+            return dst;
+        } finally {
+            freeAllocation(s, result);
+        }
+    }
+
     private static Object variadicKernelInvoke(MethodHandle body, int fixed, Object[] allArgs)
             throws Throwable {
         long[] tail = (long[]) allArgs[fixed];
         long argv = 0;
-        if (tail.length > 0) {
-            argv = DataHeap.enterFrame(Math.multiplyExact(tail.length, Long.BYTES));
-            if (argv == 0)
-                throw new OutOfMemoryError("HolyC variadic argv");
-            var heap = DataHeap.currentOwner();
-            for (int i = 0; i < tail.length; i++)
-                heap.store(argv + 8L * i, tail[i], 8);
-        }
         try {
+            if (tail.length > 0) {
+                argv = DataHeap.enterFrame(Math.multiplyExact(tail.length, Long.BYTES));
+                if (argv == 0)
+                    throw new OutOfMemoryError("HolyC variadic argv");
+                var heap = DataHeap.currentOwner();
+                for (int i = 0; i < tail.length; i++)
+                    heap.store(argv + 8L * i, tail[i], 8);
+            }
             Object[] callArgs = new Object[fixed + 2];
             System.arraycopy(allArgs, 0, callArgs, 0, fixed);
             callArgs[fixed] = (long) tail.length;
             callArgs[fixed + 1] = argv;
             Object r = body.invokeWithArguments(callArgs);
             return body.type().returnType() == void.class ? 0L : r;
+        } catch (SourceFailure | DataHeap.ReadOnlyStore rejected) {
+            throw rejected;
+        } catch (IllegalArgumentException | IndexOutOfBoundsException rejected) {
+            // Checked guest memory reads (e.g. %s) must not terminate the shell.
+            throw new SourceFailure(rejected.getMessage());
         } finally {
             if (argv != 0)
                 DataHeap.leaveFrame(argv);
@@ -3197,7 +3012,7 @@ public final class PromptHost {
     }
 
     private static byte[] cString(Session s, long address) {
-        var tail = s.heap.guestTail(address);
+        var tail = s.heap.inputTail(address);
         if (tail == null) {
             for (Class<?> owner : new Class<?>[] {s.guest, s.lexer}) {
                 byte[] blob = ModuleBlobs.readCString(owner, address);
@@ -3225,7 +3040,7 @@ public final class PromptHost {
 
     public static long copyString(long dst, long src) {
         Session s = current();
-        var source = s.heap.viewTail(src);
+        var source = s.heap.inputTail(src);
         var target = s.heap.viewTail(dst);
         if (source == null || target == null)
             throw new IllegalArgumentException("Unregistered prompt string");
@@ -3396,6 +3211,17 @@ public final class PromptHost {
             }
     }
 
+    // Intrusive queues can link the caller's stack sentinel to owned heap
+    // nodes. A checked graph deliberately cannot follow that cross-heap
+    // edge. Use the already projected HCRT bodies, whose memory ops resolve
+    // live guest addresses, with MSize/Free still using the session imports.
+    // These kernels pass internal pointers between stack records and separately
+    // owned heap objects. Use their shared, bounded guest address space rather
+    // than revalidating each private edge as a new checked external call.
+    private static final Set<String> PROJECTED_FIRST = Set.of(
+            "QueInit", "QueIns", "QueInsRev", "QueRem", "QueCnt", "QueSize", "QueDel",
+            "ExpandBuf", "ArcCtrlNew", "ArcCtrlDel", "ArcEntryGet", "ArcExpandBuf");
+
     private static void linkImage(Session s) throws ReflectiveOperationException {
         var image = new GuestSymbols(s.heap, s.durableHeap, s.hostStorage);
         // A platform service can have the same spelling and J carrier as a
@@ -3424,6 +3250,8 @@ public final class PromptHost {
                 exports.put("hcrt." + d.name(), new ProgramLinker.Data(s.heap.allocation(d.address())));
         }
         var first = s.functions.size();
+        var kernels = kernelRows(s.guest.getClassLoader());
+        linkKernelModules(s, exports, audit, kernels, true);
         for (var target :
                 KernelExports.automatic(s.guest.getClassLoader(), s.platformFunctions.keySet(), image)) {
             var fn = target.signature();
@@ -3440,7 +3268,7 @@ public final class PromptHost {
             var sig = handle.type().descriptorString().replace("(", "").replace(')', ':');
             exports.put("hcrt." + fn.name(), new ProgramLinker.Code(handle, sig));
         }
-        linkKernelModules(s, exports, audit);
+        linkKernelModules(s, exports, audit, kernels, false);
         if (exports.isEmpty())
             return;
         var module = s.program.publish(new ProgramLinker.Definition("prompt.hcrt", exports, Map.of()));
@@ -3457,71 +3285,107 @@ public final class PromptHost {
         }
     }
 
-    private static void linkKernelModules(Session s, Map<String, ProgramLinker.Export> exports, boolean audit)
-            throws ReflectiveOperationException {
-        var loader = s.guest.getClassLoader();
+    private record KernelRow(String name, String owner, String descriptor) {}
+
+    private static List<KernelRow> kernelRows(ClassLoader loader) {
         try (var in = loader.getResourceAsStream("hcrt-kernel.tsv")) {
             if (in == null)
-                return;
-            var lookup = MethodHandles.publicLookup();
-            var varAdapter = MethodHandles.lookup().findStatic(PromptHost.class, "variadicKernelInvoke",
-                    MethodType.methodType(Object.class, MethodHandle.class, int.class, Object[].class));
+                return List.of();
             var lines = new String(in.readAllBytes(), StandardCharsets.US_ASCII).split("\\R");
             if (lines.length == 0 || !lines[0].equals("AIWNIOS-AIR-KERNEL-1"))
                 throw new IllegalStateException("Unexpected hcrt-kernel.tsv header");
+            var rows = new ArrayList<KernelRow>(lines.length - 1);
             for (int i = 1; i < lines.length; i++) {
-                if (lines[i].isEmpty())
-                    continue;
                 var f = lines[i].split("\t", -1);
-                if (f.length != 3)
-                    continue;
-                String name = f[0], owner = f[1], desc = f[2];
-                s.platformClassNames.putIfAbsent(name, owner);
-                if (name.equals("throw") || name.equals("PutExcept") || s.platformFunctions.containsKey(name)
-                        || s.variadicTargets.containsKey(name) || s.platformGlobals.containsKey(name))
-                    continue;
-                if (s.functions.size() >= CirLoopLowering.MODULE_SLOTS - 4)
-                    break;
-                KernelExports.Prototype fn;
-                try {
-                    fn = KernelExports.signature(name, false);
-                } catch (IllegalStateException nonFixed) {
-                    try {
-                        fn = KernelExports.signature(name, true);
-                    } catch (IllegalStateException missing) {
-                        continue;
-                    }
-                }
-                MethodType rawType = MethodType.fromMethodDescriptorString(desc, loader);
-                var mh = lookup.findStatic(Class.forName(owner, false, loader), name, rawType);
-                if (fn.variadic()) {
-                    int fixed = fn.args().size();
-                    if (rawType.parameterCount() != fixed + 2)
-                        continue;
-                    var retType = fn.result().carrier() == double.class ? double.class : long.class;
-                    var adapterType =
-                            fn.descriptor().appendParameterTypes(long[].class).changeReturnType(retType);
-                    var adapter = MethodHandles.insertArguments(varAdapter, 0, mh, fixed)
-                                          .asCollector(Object[].class, fixed + 1)
-                                          .asType(adapterType);
-                    registerExport(s, new KernelExports.Target(fn, adapter.asCollector(long[].class, 0)),
-                            true, fn.kernelDefaults());
-                    s.variadicTargets.put(fn.name(), adapter);
-                    if (audit)
-                        System.err.println("hcrt-kernel " + name);
-                    continue;
-                }
-                if (!rawType.equals(fn.descriptor()))
-                    continue;
-                registerExport(s, KernelExports.target(name, mh), true, fn.kernelDefaults());
-                if (audit)
-                    System.err.println("hcrt-kernel " + name);
-                var handle = s.platformFunctions.get(name).handle();
-                var sig = handle.type().descriptorString().replace("(", "").replace(')', ':');
-                exports.put("hcrt." + name, new ProgramLinker.Code(handle, sig));
+                if (f.length == 3)
+                    rows.add(new KernelRow(f[0], f[1], f[2]));
             }
+            return rows;
         } catch (java.io.IOException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    private static void linkKernelModules(Session s, Map<String, ProgramLinker.Export> exports, boolean audit,
+            List<KernelRow> rows, boolean queues) throws ReflectiveOperationException {
+        var loader = s.guest.getClassLoader();
+        var lookup = MethodHandles.publicLookup();
+        var varAdapter = MethodHandles.lookup().findStatic(PromptHost.class, "variadicKernelInvoke",
+                MethodType.methodType(Object.class, MethodHandle.class, int.class, Object[].class));
+        for (var row : rows) {
+            String name = row.name(), owner = row.owner(), desc = row.descriptor();
+            if (PROJECTED_FIRST.contains(name) != queues)
+                continue;
+            s.platformClassNames.putIfAbsent(name, owner);
+            if (name.equals("throw") || name.equals("PutExcept") || s.platformFunctions.containsKey(name)
+                    || s.variadicTargets.containsKey(name) || s.platformGlobals.containsKey(name))
+                continue;
+            if (s.functions.size() >= CirLoopLowering.MODULE_SLOTS - 4)
+                break;
+            KernelExports.Prototype fn;
+            try {
+                fn = KernelExports.signature(name, false);
+            } catch (IllegalStateException nonFixed) {
+                try {
+                    fn = KernelExports.signature(name, true);
+                } catch (IllegalStateException missing) {
+                    continue;
+                }
+            }
+            MethodType rawType = MethodType.fromMethodDescriptorString(desc, loader);
+            var mh = lookup.findStatic(Class.forName(owner, false, loader), name, rawType);
+            if (name.equals("FileRead") || name.equals("FileFind") || name.equals("FilesFind")) {
+                var bridge = MethodHandles.lookup().findStatic(PromptHost.class, "useStockFileIO",
+                        MethodType.methodType(Object.class, MethodHandle.class, boolean.class, Object[].class));
+                mh = MethodHandles.insertArguments(bridge, 0, mh, name.equals("FilesFind"))
+                             .asCollector(Object[].class, rawType.parameterCount()).asType(rawType);
+            } else if (name.equals("DefineLoad") || name.equals("DefineLstLoad")) {
+                var bridge = MethodHandles.lookup().findStatic(PromptHost.class, "writeDefine",
+                        rawType.insertParameterTypes(0, MethodHandle.class, boolean.class));
+                mh = MethodHandles.insertArguments(bridge, 0, mh, name.equals("DefineLstLoad"));
+            } else if (name.equals("DefinePrint")) {
+                mh = MethodHandles.lookup()
+                             .findStatic(PromptHost.class, "printDefine",
+                                     rawType.insertParameterTypes(0, MethodHandle.class))
+                             .bindTo(mh);
+            } else if (name.equals("Define") || name.equals("DefineCnt") || name.equals("DefineSub")) {
+                var bridge = MethodHandles.lookup().findStatic(PromptHost.class, "readDefine",
+                        MethodType.methodType(
+                                long.class, MethodHandle.class, long.class, long.class, long.class));
+                mh = MethodHandles.insertArguments(bridge, 0, mh, name.equals("DefineCnt") ? -1L : 0L);
+                if (rawType.parameterCount() == 1)
+                    mh = MethodHandles.insertArguments(mh, 0, 0L);
+            }
+            if (fn.variadic()) {
+                int fixed = fn.args().size();
+                if (rawType.parameterCount() != fixed + 2)
+                    continue;
+                if (name.equals("StrPrint"))
+                    mh = MethodHandles.lookup()
+                                 .findStatic(PromptHost.class, "checkedStrPrint",
+                                         rawType.insertParameterTypes(0, MethodHandle.class))
+                                 .bindTo(mh);
+                var retType = fn.result().carrier() == double.class ? double.class : long.class;
+                var adapterType =
+                        fn.descriptor().appendParameterTypes(long[].class).changeReturnType(retType);
+                var adapter = MethodHandles.insertArguments(varAdapter, 0, mh, fixed)
+                                      .asCollector(Object[].class, fixed + 1)
+                                      .asType(adapterType);
+                registerExport(s, new KernelExports.Target(fn, adapter.asCollector(long[].class, 0)), true,
+                        fn.kernelDefaults());
+                s.variadicTargets.put(fn.name(), adapter);
+                if (audit)
+                    System.err.println("hcrt-kernel " + name);
+                continue;
+            }
+            if (!rawType.equals(fn.descriptor()))
+                continue;
+            registerExport(s, KernelExports.target(name, mh), true, fn.kernelDefaults());
+            if (audit)
+                System.err.println("hcrt-kernel " + name);
+            var handle = s.platformFunctions.get(name).handle();
+            var sig = handle.type().descriptorString().replace("(", "").replace(')', ':');
+            exports.put("hcrt." + name, new ProgramLinker.Code(handle, sig));
         }
     }
 
@@ -3532,13 +3396,14 @@ public final class PromptHost {
             registerDesktop(s, i64, f64);
             registerScheduler(s);
             linkImage(s);
+            openTaskHash(s);
             registerHostGlobals(s);
             for (var global : s.platformGlobals.values())
                 global.declare(s.globalReads);
         }
         bindRecords(s);
-        for (long entry : s.defines.values())
-            attachDefine(s, entry);
+        if (!s.defines.isEmpty())
+            KernelTypes.bindLiterals(s.guest, s.heap, KernelTypes.defineTable(s.heap, s.cc), s.defines);
         var bind = method(s.guest, "PromptBindSymbol", void.class, 5);
         long slot = 1;
         for (var definition : s.functions) {
@@ -3707,14 +3572,12 @@ public final class PromptHost {
     // LOAD still calls its reader. No propagation through pointer arithmetic,
     // memory, or virtual registers, even if an address appears loop-invariant.
     static void linkGlobalReads(DataHeap.GlobalReads reads, Set<AirWordClass.Value> relocations,
-            List<AirWordClass.Function> input, List<Integer> imports, List<MethodHandle> handles)
-            throws ReflectiveOperationException {
+            List<AirWordClass.Function> input, List<DataHeap.GlobalReads.Reader> readers) {
         if (relocations.isEmpty())
             return;
         record Site(long address, int mode, boolean floating) {}
         var bound = new LinkedHashMap<Site, Integer>();
         var fn = input.getFirst();
-        var calls = new ArrayList<>(fn.calls());
         var blocks = new ArrayList<>(fn.blocks());
         for (int i = 0; i < blocks.size(); i++) {
             var block = blocks.get(i);
@@ -3731,32 +3594,19 @@ public final class PromptHost {
                 var site = new Site(source.imm(), Math.toIntExact(op.imm()), floating);
                 var slot = bound.get(site);
                 if (slot == null) {
-                    if (input.size() >= CirLoopLowering.MODULE_SLOTS)
+                    if (readers.size() >= CirLoopLowering.MODULE_SLOTS)
                         continue;
                     var reader = reads.bind(site.address(), site.mode());
                     if (reader == null)
                         continue;
-                    var handle = MethodHandles.lookup()
-                                         .findVirtual(java.util.function.LongSupplier.class, "getAsLong",
-                                                 MethodType.methodType(long.class))
-                                         .bindTo(reader);
-                    if (floating)
-                        handle = MethodHandles.filterReturnValue(handle,
-                                MethodHandles.lookup().findStatic(Double.class, "longBitsToDouble",
-                                        MethodType.methodType(double.class, long.class)));
-                    slot = input.size();
+                    slot = readers.size();
                     bound.put(site, slot);
-                    String alias = "$Read" + slot;
-                    input.add(new AirWordClass.Function(alias.equals(fn.name()) ? alias + "$" : alias, 0, 0,
-                            List.of(), List.of(), floating ? AirWordClass.Type.F64 : AirWordClass.Type.I64,
-                            List.of(), List.of()));
-                    imports.add(slot);
-                    handles.add(handle);
+                    readers.add(reader);
                 }
                 if (code == null)
                     code = new ArrayList<>(block.code());
-                code.set(j, new AirWordClass.Value(AirWordClass.Op.CALL, 0, 0, calls.size()));
-                calls.add(new AirWordClass.Call(slot, List.of()));
+                var linked = floating ? AirWordClass.Op.LINKED_FREAD : AirWordClass.Op.LINKED_READ;
+                code.set(j, new AirWordClass.Value(linked, 0, 0, slot));
             }
             if (code != null)
                 blocks.set(i,
@@ -3765,7 +3615,7 @@ public final class PromptHost {
         }
         if (!bound.isEmpty())
             input.set(0,
-                    new AirWordClass.Function(fn.name(), fn.argc(), fn.variables(), blocks, calls,
+                    new AirWordClass.Function(fn.name(), fn.argc(), fn.variables(), blocks, fn.calls(),
                             fn.result(), fn.arguments(), fn.locals(), fn.exceptions()));
     }
 
@@ -3791,10 +3641,12 @@ public final class PromptHost {
             input.add(jvmName(definition.prototype(), alias.equals(body.name()) ? alias + "$" : alias));
             handles.add(definition.handle());
         }
-        linkGlobalReads(s.globalReads, operands.relocations, input, imports, handles);
+        var readers = new ArrayList<DataHeap.GlobalReads.Reader>();
+        linkGlobalReads(s.globalReads, operands.relocations, input, readers);
         // Keep even import-free commands hidden; a new class loader per
         // scalar expression would defeat the small-body fast path.
-        var generated = LoopHost.emit("LivePrompt" + NEXT.getAndIncrement(), input, imports, handles, true);
+        var generated = LoopHost.emit("LivePrompt" + NEXT.getAndIncrement(), input, imports, handles,
+                readers, true);
         if (!originalName.startsWith("$")) {
             s.compiledClassBytes.put(originalName, generated.bytes());
             s.compiledMethodNames.put(originalName, body.name());
@@ -4126,6 +3978,51 @@ public final class PromptHost {
         s.release();
     }
 
+    private static AutoCloseable promptDisk(Session s, GuestEnvironment environment) throws Throwable {
+        long curDrive = s.task + KernelTypes.memberOffset("CTask", "cur_dv");
+        if (s.heap.load(curDrive, 8) != 0) {
+            // TaskInit duplicates the parent's directory before the child
+            // enters its own host I/O scope. Adopt that exact allocation.
+            long inherited = s.heap.load(s.task + KernelTypes.memberOffset("CTask", "cur_dir"), 8);
+            if (inherited != 0)
+                environment.io().rememberBootDirectory(inherited);
+            return null;
+        }
+        var layout = method(Class.forName("HcrtDiskLayout"), "DiskLayout", long.class, 1);
+        long address = DataHeap.calloc(KernelTypes.recordBytes("CBlkDevGlbls"), s.durableHeap);
+        long heapField = s.task + KernelTypes.memberOffset("CTask", "data_heap");
+        long oldHeap = s.heap.load(heapField, 8);
+        var binding = s.heap.bindTask(s.task, s.durableHeap);
+        s.heap.store(heapField, s.durableHeap, 8);
+        var disk = HcrtDisk.enter(environment, s.heap.allocation(address), n -> {
+            try {
+                return (long) layout.invokeExact(n);
+            } catch (Throwable failure) {
+                throw new IllegalStateException("Guest disk layout unavailable", failure);
+            }
+        }, environment.io().activeDrive());
+        try {
+            HcrtDisk.blkDevsInitAll();
+            HcrtDisk.homeSet(0);
+            var cd = environment.io().bindBootCd(disk::promptCd);
+            s.hostStorage.put("blkdev", address);
+            return () -> {
+                try (binding; disk; cd) {
+                    // Reverse close order: detach the callback before the disk.
+                } finally {
+                    s.heap.store(curDrive, 0, 8);
+                    s.heap.store(s.task + KernelTypes.memberOffset("CTask", "cur_dir"), 0, 8);
+                    s.heap.store(heapField, oldHeap, 8);
+                }
+            };
+        } catch (Throwable failure) {
+            disk.close();
+            binding.close();
+            s.heap.store(heapField, oldHeap, 8);
+            throw failure;
+        }
+    }
+
     /** Requires a live Fs allocation and entered Java platform I/O scope. */
     public static Result runPrompt(GuestEnvironment environment) throws Throwable {
         return run(environment, false, null).last();
@@ -4182,7 +4079,8 @@ public final class PromptHost {
                         terminal, environment.registry());
                 if (ACTIVE.get() != null)
                     throw new IllegalStateException("Prompt context is already active");
-                try (var reads = session.globalReads; var domain = session.ownedBlocks.enter(task)) {
+                try (var reads = session.globalReads;
+                        var disk = promptDisk(session, environment)) {
                     ACTIVE.set(session);
                     LIVE.put(session.heap, session);
                     try {
@@ -4215,6 +4113,8 @@ public final class PromptHost {
                         session.release();
                         if (session.compilerScope != null)
                             retireCompiler(session);
+                        if (disk == null && session.stockVfsUsed)
+                            GuestHostIO.restoreTaskDirectory();
                         retireApplications(session);
                         if (session.queue != null)
                             session.queue.close();

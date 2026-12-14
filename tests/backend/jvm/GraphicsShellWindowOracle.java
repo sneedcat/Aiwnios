@@ -587,6 +587,7 @@ public final class GraphicsShellWindowOracle {
     private static void playGrPrint(JFrame frame, AtomicReference<Throwable> failure, Robot keyboard)
             throws Exception {
         keyboard.setAutoDelay(30);
+        type(keyboard, "Print(\"binary %b then %*.*f\",5,7,3,7.25);");
         type(keyboard, "CDC *gpd=DCNew(96,32); DCFill(gpd,0); gpd->color=15;");
         type(keyboard, "GrPrint(gpd,0,0,\"Game Over\")+42;");
         await(frame, failure,
@@ -851,8 +852,11 @@ public final class GraphicsShellWindowOracle {
                         "Stock game did not cleanly return to its original shell: " + transcript);
         } else if (grPrint) {
             if (!transcript.contains("=51\n") || !transcript.contains("=72\n") || !transcript.contains("=1\n")
-                    || transcript.lines().filter(line -> line.startsWith("Compiler:")).count() != 1
-                    || !transcript.contains("Compiler: Missing GrPrint argument or conversion"))
+                    || !transcript.contains("binary 101 then   7.250") || transcript.contains("Compiler:")
+                    || transcript.lines()
+                                    .filter(line -> line.equals("HolyC throw (0x746e697250727453)"))
+                                    .count()
+                            != 1)
                 throw new AssertionError("Unexpected GrPrint transcript: " + transcript);
         } else if (audio) {
             if (transcript.lines().filter(line -> line.startsWith("Compiler:")).count() != 1

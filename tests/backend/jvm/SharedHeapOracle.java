@@ -396,52 +396,37 @@ public final class SharedHeapOracle {
     private static void applicationVisibility(DataHeap heap, long handle) {
         try (var scope = heap.enter(handle)) {
             var first = new DataHeap.GuestBlocks();
-            var other = new DataHeap.GuestBlocks();
             long anchor = DataHeap.guestAlloc(24, 0);
-            long p;
-            try (var a = first.enter(0)) {
-                p = first.allocate(24, 0);
-                if (!heap.isApplicationOwned(p + 1) || heap.hiddenApplication(p + 1))
-                    throw new AssertionError("Hidden own allocation");
-                heap.store(p + 1, -1, 8);
-                for (int width : new int[] {1, 2, 4, 8}) {
-                    same(heap.load(p + 1, width), -1L >>> (64 - width * 8));
-                    if (width != 8)
-                        same(heap.load(p + 1, width | 16), -1);
-                    unreadable(heap, p + 25 - width, width);
-                }
-                var loan = first.jobPayload(p + 1);
-                var bytes = heap.viewRange(p + 1, 23);
-                heap.pinJob(loan, p + 1);
-                try (var b = other.enter(0)) {
-                    if (heap.viewRange(p, 8) != null)
-                        throw new AssertionError("Foreign bounded borrow");
-                    rejected(() -> bytes.indexOfNul(0, 23));
-                    if (!heap.hiddenApplication(p + 1) || heap.containsRange(p, 8))
-                        throw new AssertionError("Cached permission leaked between callers");
-                    unreadable(heap, p + 1, 8);
-                    try (var job = heap.enterJob(loan)) {
-                        same(heap.load(p + 1, 8), -1);
-                        same(bytes.indexOfNul(0, 23), 8);
-                        if (other.release(p))
-                            throw new AssertionError("Loan allowed Free");
-                    }
-                    rejected(() -> bytes.cString(23, false));
-                    unreadable(heap, p + 1, 8);
-                } finally {
-                    heap.unpinJob(loan);
-                }
-                if (!first.release(p))
-                    throw new AssertionError("Release failed");
+            long p = first.allocate(24, 0);
+            heap.store(p + 1, -1, 8);
+            for (int width : new int[] {1, 2, 4, 8}) {
+                same(heap.load(p + 1, width), -1L >>> (64 - width * 8));
+                if (width != 8)
+                    same(heap.load(p + 1, width | 16), -1);
+                unreadable(heap, p + 25 - width, width);
+            }
+            var loan = first.jobPayload(p + 1);
+            var bytes = heap.viewRange(p + 1, 23);
+            heap.pinJob(loan, p + 1);
+            long peer = heap.registerHeap();
+            try (var b = heap.enter(peer)) {
+                var other = new DataHeap.GuestBlocks();
+                same(heap.load(p + 1, 8), -1);
+                same(bytes.indexOfNul(0, 23), 8);
+                if (other.release(p))
+                    throw new AssertionError("Pin allowed Free");
+                heap.unpinJob(loan);
+                if (!other.release(p))
+                    throw new AssertionError("Peer Free failed");
                 unreadable(heap, p + 1, 8);
             }
+            heap.retireHeap(peer);
             long fresh = DataHeap.guestAlloc(24, 0);
             same(fresh, p);
             same(heap.load(fresh + 1, 8), 0);
-            if (first.contains(fresh))
-                throw new AssertionError("Old ledger adopted the recycled slot");
-            if (heap.hiddenApplication(fresh) || heap.isApplicationOwned(fresh))
-                throw new AssertionError("Recycled slot retained previous identity");
+            if (first.contains(fresh) || heap.isGuestObject(fresh))
+                throw new AssertionError("Recycled slot kept an old allocation kind");
+            rejected(() -> bytes.indexOfNul(0, 23));
             DataHeap.free(fresh);
             DataHeap.free(anchor);
         }

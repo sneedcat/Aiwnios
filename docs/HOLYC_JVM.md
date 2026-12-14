@@ -198,13 +198,19 @@ python3 tests/backend/jvm/test_talons_session.py AiwniosGraphics.jar --jdk /path
 
 ## Formatted desktop text
 
-Live HolyC can call `GrPrint(dc,x,y,fmt,...)`. The JVM preserves the typed
-variadic arguments, formats bounded scalar fields, and draws through the
-original HolyC `GrPutS` renderer. The supported conversions are
-`%d`, `%x`, `%X`, `%o`, `%f`, `%e`, `%E`, `%g`, `%G`, `%c`, `%s`
-and `%%`, with numeric field width and precision where applicable. This is
-not the full `StrPrintJoin` format language. Other conversions produce a
-guest diagnostic instead of silently ignoring the format.
+Live `Print`, `StrPrint` and `GrPrint` execute their projected HolyC bodies.
+The JVM passes the argument count and a temporary array of 64-bit slots
+to the guest, including raw floating-point bits. The stock `StrPrintJoin`
+handles formatting (including `%b`, `%h300c` and `%*.*f`). The desktop
+routes `PutS` to the active terminal; `GrPrint` draws through `GrPutS`.
+The host registry also uses guest `StrPrint` for `RegWrite`.
+
+`StrPrint(NULL,...)` returns a guest allocation the caller must free.
+For a non-null destination the JVM renders into a temporary allocation,
+checks the available space including the NUL, then copies the complete
+string or rejects the call without modifying the destination. The guest
+formatter grows its own buffer using `MSize`; this does not relax bounds
+on application allocations.
 
 The `--grprint` case in `GraphicsShellWindowOracle.java` enters literal
 and mixed string/float/integer calls through the desktop, then compares

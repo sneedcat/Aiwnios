@@ -95,11 +95,13 @@ final class DesktopLinks {
                 continue;
             if (call.opcode() != java.lang.classfile.Opcode.INVOKESTATIC)
                 return Set.of("unsupported");
+            if (BoundedLinks.frameShadowRuntimeName(call) != null)
+                continue;
             var klass = call.owner().asInternalName();
             var name = call.name().stringValue();
             if (klass.equals("air/runtime/NativeMemory")
                     && Set.of("allocateFrame", "freeFrame", "load64", "loadU16", "loadU32", "loadI32",
-                                  "loadF64", "store32", "store64", "bitOp")
+                                  "loadF64", "store32", "store64", "bitOp", "loadAligned64", "storeAligned64")
                             .contains(name))
                 continue;
             if (klass.equals("java/lang/Double")

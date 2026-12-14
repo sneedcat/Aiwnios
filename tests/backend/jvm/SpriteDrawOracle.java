@@ -1,6 +1,7 @@
 package aiwnios.runtime;
 
 import air.runtime.NativeCalls;
+import air.runtime.NativeMemory;
 import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -122,13 +123,152 @@ public final class SpriteDrawOracle {
         throw new AssertionError("Expected " + kind.getSimpleName());
     }
 
+    private static void matrixBindings() throws Throwable {
+        // Only immutable class metadata is cached. Every invocation must
+        // still validate its operands in the caller's current heap.
+        var set = HcrtMatrix.checked("DCMat4x4Set",
+                MethodHandles.empty(MethodType.methodType(void.class, long.class, long.class)));
+        try (var heap = DataHeap.shared(1 << 20); var task = heap.enter(heap.registerHeap())) {
+            long dc = DataHeap.calloc(layout(0), 0);
+            long src = DataHeap.calloc(128, 0), dst = DataHeap.calloc(128, 0);
+            for (int i = 0; i < 16; i += 5)
+                heap.store(src + i * 8, 1L << 32, 8);
+            set.invokeExact(dc, src);
+            require(HcrtMatrix.product(dst, src, src) == dst);
+            require(heap.allocation(dst).mismatch(heap.allocation(src)) == -1);
+            try {
+                set.invokeExact(dc + 1, src);
+                throw new AssertionError("Truncated CDC");
+            } catch (IndexOutOfBoundsException expected) {
+            }
+            try {
+                HcrtMatrix.product(dst, src, src + 1);
+                throw new AssertionError("Truncated matrix");
+            } catch (IndexOutOfBoundsException expected) {
+            }
+            try (var peer = new DataHeap(8192); var peerTask = peer.enter(peer.registerHeap())) {
+                try {
+                    HcrtMatrix.product(dst, src, src);
+                    throw new AssertionError("Foreign matrix");
+                } catch (IndexOutOfBoundsException expected) {
+                }
+            }
+            require(HcrtMatrix.product(dst, src, src) == dst);
+        }
+    }
+
+    private static long coordinateProbe(long dc, long x, long y, long z) {
+        var heap = DataHeap.currentOwner();
+        require((dc == 0) == (x == y) && x != z);
+        heap.store(x, 17, 8);
+        if (dc == 0) {
+            require(heap.load(y, 8) == 17);
+            return 0;
+        }
+        // A nested borrow spills the outer frame. Throw after restoring it.
+        var inner = DataHeap.enterScratch(24);
+        require(inner.address() != x && inner.get(0) == 0);
+        DataHeap.leaveFrame(inner.address());
+        require(heap.load(x, 8) == 17);
+        throw new Expected();
+    }
+
+    private static void scratchBorrow() throws Throwable {
+        try (var heap = DataHeap.shared(8192)) {
+            long task = heap.registerHeap();
+            try (var scope = heap.enter(task)) {
+                var old = DataHeap.enterScratch(24);
+                long ptr = old.address();
+                old.put(8, 41);
+                var view = heap.viewTail(ptr + 8);
+                DataHeap.leaveFrame(ptr);
+                require(!heap.containsRange(ptr, 1));
+                var next = DataHeap.enterScratch(24);
+                require(next.address() == ptr && next.get(8) == 0);
+                reject(() -> old.get(8), IllegalStateException.class);
+                reject(() -> view.get(JAVA_LONG, 0), IllegalStateException.class);
+                reject(view::independentBuffer, IllegalStateException.class);
+                reject(() -> next.get(24), IndexOutOfBoundsException.class);
+                try (var peer = heap.enter(heap.registerHeap())) {
+                    reject(() -> next.put(0, 7), IllegalStateException.class);
+                }
+                var error = new AtomicReference<Throwable>();
+                Thread.ofVirtual()
+                        .start(() -> {
+                            try (var foreign = heap.enter(task)) {
+                                require(!heap.containsRange(ptr, 1));
+                                reject(() -> next.get(0), IllegalStateException.class);
+                            } catch (Throwable ex) {
+                                error.set(ex);
+                            }
+                        })
+                        .join();
+                if (error.get() != null)
+                    throw error.get();
+                // Raw segment aliases require real revocation, not a recycled slot.
+                var tail = heap.allocationTail(ptr + 8);
+                DataHeap.leaveFrame(ptr);
+                require(!tail.scope().isAlive());
+                var lease = DataHeap.enterScratch(24);
+                var raw = heap.allocation(lease.address());
+                DataHeap.leaveFrame(lease.address());
+                require(!raw.scope().isAlive());
+                var channel = DataHeap.enterScratch(24);
+                var buffer = heap.viewBase(channel.address()).independentBuffer();
+                DataHeap.leaveFrame(channel.address());
+                reject(() -> buffer.get(0), IllegalStateException.class);
+
+                var fn = MethodHandles.lookup().findStatic(SpriteDrawOracle.class, "coordinateProbe",
+                        MethodType.methodType(long.class, long.class, long.class, long.class, long.class));
+                try (var callback = NativeCalls.registerManaged(fn, "JJJJ:J")) {
+                    long frame = NativeMemory.allocateFrame(24, 0);
+                    long p = (frame + 15) & ~15L;
+                    try {
+                        for (int i = 0; i < 3; i++)
+                            NativeMemory.store(p + 8 * i, i + 1, 8);
+                        reject(()
+                                        -> HcrtRaster.borrowTransform(callback.handle(), 1, p, p + 8, p + 16),
+                                Expected.class);
+                        require(NativeMemory.load(p, 8) == 1 && heap.control(task).get(JAVA_LONG, 32) == 0);
+                        HcrtRaster.borrowTransform(callback.handle(), 0, p, p, p + 16);
+                        require(NativeMemory.load(p, 8) == 17 && NativeMemory.load(p + 16, 8) == 3);
+                    } finally {
+                        NativeMemory.freeFrame(frame);
+                    }
+                }
+            }
+            heap.retireHeap(task);
+        }
+        // The idle slot must not turn a previously valid allocation into OOM.
+        int limit = 1096 + 136; // One heap control plus one aligned size class.
+        for (boolean shared : new boolean[] {false, true}) {
+            try (var heap = shared ? DataHeap.shared(limit) : new DataHeap(limit)) {
+                long task = heap.registerHeap();
+                try (var scope = heap.enter(task)) {
+                    var only = DataHeap.enterScratch(24);
+                    require(DataHeap.enterScratch(24) == null);
+                    DataHeap.leaveFrame(only.address());
+                    long p = DataHeap.malloc(24, 0);
+                    require(p != 0);
+                    DataHeap.free(p);
+                    DataHeap.leaveFrame(DataHeap.enterScratch(24).address());
+                }
+                // Scope close must drop its idle slot even without pressure.
+                try (var scope = heap.enter(task)) {
+                    long p = DataHeap.malloc(24, 0);
+                    require(p != 0);
+                    DataHeap.free(p);
+                }
+            }
+        }
+    }
+
     private static void meshValidationBatches() {
         int count = 129;
         long pointWidth = layout(20), faceWidth = layout(21), member = layout(22);
         try (var heap = DataHeap.shared(1 << 20); var task = heap.enter(heap.registerHeap())) {
             var app = new DataHeap.GuestBlocks();
-            var other = new DataHeap.GuestBlocks();
-            try (var domain = app.enter(0)) {
+            {
                 long p = app.allocate(count * pointWidth, 0), f = app.allocate(count * faceWidth, 0);
                 var points = heap.viewBase(p);
                 var faces = heap.viewBase(f);
@@ -153,9 +293,9 @@ public final class SpriteDrawOracle {
                 reject(()
                                 -> HcrtRaster.vertices(count, points.asSlice(0, (count - 1) * pointWidth)),
                         IndexOutOfBoundsException.class);
-                try (var foreign = other.enter(0)) {
-                    reject(() -> HcrtRaster.vertices(count, points), IllegalStateException.class);
-                    reject(() -> HcrtRaster.indices(count, count, faces), IllegalStateException.class);
+                try (var peer = heap.enter(heap.registerHeap())) {
+                    HcrtRaster.vertices(count, points);
+                    HcrtRaster.indices(count, count, faces);
                 }
                 require(app.release(p) && app.release(f));
                 reject(() -> HcrtRaster.vertices(count, points), IllegalStateException.class);
@@ -236,16 +376,11 @@ public final class SpriteDrawOracle {
             require(HcrtSprite.typeMask(big) == 1L << 27);
 
             var app = new DataHeap.GuestBlocks();
-            long privatePtr;
-            try (var scope = app.enter(0)) {
-                privatePtr = app.allocate(16, 0);
-                HcrtSprite.copy(privatePtr + 1, p + 1, 15);
-            }
-            reject(() -> HcrtSprite.copy(q, privatePtr, 8), IllegalArgumentException.class);
-            reject(() -> HcrtSprite.copy(privatePtr, p, 8), IllegalArgumentException.class);
-            try (var scope = app.enter(0)) {
-                require(app.release(privatePtr));
-            }
+            long peer = app.allocate(16, heap.registerHeap());
+            HcrtSprite.copy(peer + 1, p + 1, 15);
+            HcrtSprite.copy(q, peer, 8);
+            HcrtSprite.copy(peer, p, 8);
+            require(app.release(peer));
         }
     }
 
@@ -282,6 +417,8 @@ public final class SpriteDrawOracle {
     }
 
     public static void main(String[] args) throws Throwable {
+        matrixBindings();
+        scratchBorrow();
         meshValidationBatches();
         packedOperands();
         retiredSubrange();

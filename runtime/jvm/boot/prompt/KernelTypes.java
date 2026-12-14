@@ -552,21 +552,37 @@ final class KernelTypes {
             if (owner != null && base != null)
                 setBase.invokeExact((long) owner, (long) base);
         }
+        bindLiterals(guest, heap, defineTable(heap, cc), literals());
+        if (Boolean.getBoolean("hcrt.verifyKernelTypes"))
+            verify(typesUnit, heap, ids);
+        return ids;
+    }
+
+    static long defineTable(DataHeap heap, long cc) {
+        return heap.load(cc + memberOffset("CCmpCtrl", "htc")
+                        + memberOffset("CLexHashTableContext", "define_hash_table"),
+                8);
+    }
+
+    static Map<String, String> literals() {
+        return Image.GRAPH.literals();
+    }
+
+    static void bindLiterals(Class<?> guest, DataHeap heap, long table, Map<String, String> literals)
+            throws Throwable {
+        Class<?> typesUnit = Class.forName("HolyCKernelTypes", true, guest.getClassLoader());
         var literal = method(typesUnit, "JvmKernelBindLiteral", void.class, 3);
-        for (var item : Image.GRAPH.literals().entrySet()) {
+        for (var item : literals.entrySet()) {
             long name = str(heap, item.getKey()), value = 0;
             try {
                 value = str(heap, item.getValue());
-                literal.invokeExact(cc, name, value);
+                literal.invokeExact(table, name, value);
             } finally {
                 DataHeap.free(name);
                 if (value != 0)
                     DataHeap.free(value);
             }
         }
-        if (Boolean.getBoolean("hcrt.verifyKernelTypes"))
-            verify(typesUnit, heap, ids);
-        return ids;
     }
 
     private static void verify(Class<?> unit, DataHeap heap, Map<String, Long> ids) throws Throwable {

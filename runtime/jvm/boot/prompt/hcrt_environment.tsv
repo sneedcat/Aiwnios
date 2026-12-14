@@ -22,7 +22,7 @@ MemSetU16	host-provided	LiveDataMemory: native C runtime operation confined to b
 MemSetU32	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
 MemSetU64	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
 MsUpdate	host-provided	GuestWindow/GuestDisplay: pixel/input boundary and terminal dimensions; boot imports
-Now	host-required	GuestHostIO: wall clock transport; preserve native CDate representation
+Now	host-required	Compiled KDate bridge: stock Now and Unix2CDate; UnixNow is the host wall clock
 OutU16	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
 OutU32	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
 OutU8	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM

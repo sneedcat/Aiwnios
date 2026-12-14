@@ -1,5 +1,6 @@
 package aiwnios.runtime;
 
+import air.runtime.NativeMemory;
 import java.lang.foreign.ValueLayout;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -118,7 +119,7 @@ public final class LiveDataMemory {
 
         /** Only populated for graph: contracts. A link needs an aligned
          * *field offset* (the record itself can be packed), the exact I64
-         * load, no preceding guest write to the slot, and a live same-heap
+         * load, no preceding guest write to the slot, and a live same-guest
          * target. Keep the first view for the call, never renew on reuse. */
         private static final class Graph {
             final TreeMap<Long, Span> links = new TreeMap<>(Long::compareUnsigned);
@@ -369,7 +370,10 @@ public final class LiveDataMemory {
                         // parameters are valid). Dereferencing it still fails.
                         if (address == 0)
                             continue;
-                        var bytes = range(address, widths[i]);
+                        var bytes = owner.inputTail(address);
+                        if (widths[i] < 0 || bytes == null || bytes.byteSize() < widths[i])
+                            throw new IndexOutOfBoundsException(
+                                    "Live HolyC access is outside a guest allocation");
                         Shape type = types == null ? null : types[i];
                         if ((widths[i] > 65536 && (type == null || type.segments == null))
                                 || (type != null && type.width != widths[i]))
@@ -848,65 +852,19 @@ public final class LiveDataMemory {
         }
     }
 
-    // STK_MemCpy is memmove. Resolve *both* complete spans before mutating
-    // either; MemorySegment.copy preserves the original overlapping bytes.
     public static long MemCpy(long dst, long src, long count) {
-        if (count == 0)
-            return dst;
-        var owner = DataHeap.currentOwner();
-        var source = owner.guestTail(src);
-        if (source == null || source.byteSize() < count) {
-            // HCRT string and data literals are read-only projections, not
-            // writable allocations. Copy them through the bounded reader.
-            var target = range(dst, count);
-            boolean terminated = false;
-            for (long i = 0; i < count; i++) {
-                byte value = 0;
-                if (!terminated) {
-                    try {
-                        value = (byte) owner.readStatic(src + i, 1);
-                    } catch (IndexOutOfBoundsException pastLiteral) {
-                        // A fixed-size copy of a C string may legitimately run
-                        // past the literal's NUL. Continue with zero padding.
-                        if (i == 0 || target.get(ValueLayout.JAVA_BYTE, i - 1) != 0)
-                            throw pastLiteral;
-                        terminated = true;
-                    }
-                }
-                target.set(ValueLayout.JAVA_BYTE, i, value);
-            }
-            return dst;
-        }
-        DataHeap.View.copy(source, 0, range(dst, count), 0, count);
+        NativeMemory.copyFast(dst, src, count);
         return dst;
     }
 
     public static long MemCmp(long a, long b, long count) {
-        if (count == 0)
-            return 0;
-        var left = range(a, count).asSlice(0, count);
-        var right = range(b, count).asSlice(0, count);
-        long i = left.mismatch(right);
-        if (i < 0)
-            return 0;
-        // x64 HCRT returns the signed difference of unsigned bytes.
-        return Byte.toUnsignedInt(left.get(ValueLayout.JAVA_BYTE, i))
-                - Byte.toUnsignedInt(right.get(ValueLayout.JAVA_BYTE, i));
-    }
-
-    public static long MemSet(long dst, long value, long count) {
-        if (count != 0)
-            range(dst, count).asSlice(0, count).fill((byte) value);
-        return dst;
-    }
-
-    private static long fillWords(long dst, long value, long count, int stride) {
-        // Unlike MemSet, the HCRT word-fill loops take a signed element count.
-        if (count <= 0)
-            return dst;
-        long bytes = Math.multiplyExact(count, stride);
-        fillBlock(range(dst, bytes).asSlice(0, bytes), value, stride);
-        return dst;
+        for (long i = 0; i < count; i++) {
+            int ca = (int) NativeMemory.loadU8(a + i);
+            int cb = (int) NativeMemory.loadU8(b + i);
+            if (ca != cb)
+                return ca - cb;
+        }
+        return 0;
     }
 
     private static void fillBlock(DataHeap.View block, long value, int stride) {
@@ -923,161 +881,121 @@ public final class LiveDataMemory {
             }
     }
 
+    public static long MemSet(long dst, long value, long count) {
+        NativeMemory.setFast(dst, value, count);
+        return dst;
+    }
+
     public static long MemSetU16(long dst, long value, long count) {
-        return fillWords(dst, value, count, 2);
+        NativeMemory.fillU16(dst, value, count);
+        return dst;
     }
 
     public static long MemSetU32(long dst, long value, long count) {
-        return fillWords(dst, value, count, 4);
+        NativeMemory.fillU32(dst, value, count);
+        return dst;
     }
 
     public static long MemSetU64(long dst, long value, long count) {
-        return fillWords(dst, value, count, 8);
-    }
-
-    // A bit index is signed relative to a byte pointer, not masked to
-    // a machine word. Both ends must belong to the same live allocation.
-    // The heap monitor serializes the byte update with free and other
-    // bit operations even when two guest activities share an owner.
-    private enum BitOperation { TEST, SET, RESET, COMPLEMENT }
-
-    private static long bit(long base, long index, BitOperation operation) {
-        synchronized (DataHeap.currentOwner()) {
-            long delta = index >> 3;
-            var bytes = range(base, 1);
-            if (delta < 0) {
-                var earlier = range(Math.addExact(base, delta), 1);
-                if (earlier.byteSize() + delta != bytes.byteSize())
-                    throw new IndexOutOfBoundsException("Bit index outside guest allocation");
-                bytes = earlier;
-                delta = 0;
-            }
-            int mask = 1 << ((int) index & 7);
-            int old = Byte.toUnsignedInt(bytes.get(ValueLayout.JAVA_BYTE, delta));
-            int next = switch (operation) {
-                case TEST -> old;
-                case SET -> old | mask;
-                case RESET -> old & ~mask;
-                case COMPLEMENT -> old ^ mask;
-            };
-            if (next != old)
-                bytes.set(ValueLayout.JAVA_BYTE, delta, (byte) next);
-            return (old & mask) == 0 ? 0 : 1;
-        }
+        NativeMemory.fillU64(dst, value, count);
+        return dst;
     }
 
     public static long Bt(long base, long index) {
-        return bit(base, index, BitOperation.TEST);
+        return NativeMemory.bitOp(base, index, 0);
     }
 
     public static long Bts(long base, long index) {
-        return bit(base, index, BitOperation.SET);
+        return NativeMemory.bitOp(base, index, 2);
     }
 
     public static long Btr(long base, long index) {
-        return bit(base, index, BitOperation.RESET);
+        return NativeMemory.bitOp(base, index, 4);
     }
 
     public static long Btc(long base, long index) {
-        return bit(base, index, BitOperation.COMPLEMENT);
+        return NativeMemory.bitOp(base, index, 6);
     }
 
     public static long LBEqu(long base, long index, long value) {
-        return bit(base, index, value == 0 ? BitOperation.RESET : BitOperation.SET);
-    }
-
-    // CQue stores { next, last }. Never pass unchecked, mutable embedded
-    // links to a native-memory method. Resolve every affected node before
-    // the first write, then operate on those same checked segments.
-    private static final ValueLayout.OfLong LINK = ValueLayout.JAVA_LONG_UNALIGNED;
-
-    private static DataHeap.View queue(long address) {
-        return range(address, 2 * Long.BYTES).asSlice(0, 2 * Long.BYTES);
-    }
-
-    public static void QueInit(long head) {
-        var node = queue(head);
-        node.set(LINK, 0, head);
-        node.set(LINK, Long.BYTES, head);
-    }
-
-    public static void QueIns(long entry, long predecessor) {
-        var node = queue(entry);
-        var before = queue(predecessor);
-        long successor = before.get(LINK, 0);
-        var after = queue(successor);
-        node.set(LINK, Long.BYTES, predecessor);
-        node.set(LINK, 0, successor);
-        before.set(LINK, 0, entry);
-        after.set(LINK, Long.BYTES, entry);
-    }
-
-    public static void QueInsRev(long entry, long successor) {
-        QueIns(entry, queue(successor).get(LINK, Long.BYTES));
-    }
-
-    public static void QueRem(long entry) {
-        var node = queue(entry);
-        long successor = node.get(LINK, 0), predecessor = node.get(LINK, Long.BYTES);
-        var before = queue(predecessor);
-        var after = queue(successor);
-        before.set(LINK, 0, successor);
-        after.set(LINK, Long.BYTES, predecessor);
-    }
-
-    private static long measureQueue(long head, boolean bytes) {
-        var sentinel = queue(head);
-        long previous = head, total = 0;
-        for (long address = sentinel.get(LINK, 0); address != head;) {
-            var node = queue(address);
-            // A cycle not containing the sentinel must repeat a node with a
-            // different predecessor. Reject it instead of looping forever.
-            if (node.get(LINK, Long.BYTES) != previous)
-                throw new IllegalArgumentException("Invalid HolyC queue links");
-            total += bytes ? DataHeap.msize(address) : 1;
-            previous = address;
-            address = node.get(LINK, 0);
-        }
-        if (sentinel.get(LINK, Long.BYTES) != previous)
-            throw new IllegalArgumentException("Invalid HolyC queue tail");
-        return total;
-    }
-
-    public static long QueCnt(long head) {
-        return measureQueue(head, false);
-    }
-
-    public static long QueSize(long head) {
-        return measureQueue(head, true);
+        return NativeMemory.bitOp(base, index, value == 0 ? 5 : 3);
     }
 
     public static long enterFrame(int bytes) {
-        if (bytes < 1 || bytes > 65536)
-            throw new IllegalArgumentException("Invalid live guest frame extent");
-        long address = DataHeap.enterFrame(bytes);
-        if (address == 0)
-            throw new OutOfMemoryError("HolyC local frame");
-        return address;
+        return NativeMemory.allocateZeroedFrame(bytes);
     }
 
     public static void leaveFrame(long address) {
-        DataHeap.leaveFrame(address);
+        NativeMemory.freeFrame(address);
     }
 
     public static double loadF64(long addr) {
-        return Double.longBitsToDouble(load(addr, 8));
+        return NativeMemory.loadF64(addr);
     }
 
     public static void storeF64(long addr, double value) {
-        store(addr, Double.doubleToRawLongBits(value), 8);
+        NativeMemory.storeF64(addr, value);
+    }
+
+    public static long loadU8(long addr) {
+        return NativeMemory.loadU8(addr);
+    }
+
+    public static long loadU16(long addr) {
+        return NativeMemory.loadU16(addr);
+    }
+
+    public static long loadU32(long addr) {
+        return NativeMemory.loadU32(addr);
+    }
+
+    public static long loadI8(long addr) {
+        return NativeMemory.loadI8(addr);
+    }
+
+    public static long loadI16(long addr) {
+        return NativeMemory.loadI16(addr);
+    }
+
+    public static long loadI32(long addr) {
+        return NativeMemory.loadI32(addr);
+    }
+
+    public static long load64(long addr) {
+        if (addr == DataHeap.jiffiesAddress)
+            return DataHeap.jiffiesClock.getAsLong();
+        return NativeMemory.load64(addr);
+    }
+
+    public static void store8(long addr, long bits) {
+        NativeMemory.store8(addr, bits);
+    }
+
+    public static void store16(long addr, long bits) {
+        NativeMemory.store16(addr, bits);
+    }
+
+    public static void store32(long addr, long bits) {
+        NativeMemory.store32(addr, bits);
+    }
+
+    public static void store64(long addr, long bits) {
+        NativeMemory.store64(addr, bits);
     }
 
     public static long load(long addr, int mode) {
-        return DataHeap.currentOwner().load(addr, mode);
+        long j = DataHeap.jiffiesAddress;
+        if (j != 0 && Long.compareUnsigned(addr - j, Long.BYTES) < 0) {
+            long now = DataHeap.jiffiesClock.getAsLong();
+            if (addr == j && (mode & 15) == Long.BYTES)
+                return now;
+            NativeMemory.store64(j, now);
+        }
+        return NativeMemory.load(addr, mode);
     }
 
     public static void store(long addr, long bits, int width) {
-        DataHeap.currentOwner().store(addr, bits, width);
+        NativeMemory.store(addr, bits, width);
     }
 
     public static long atomicRmw(long addr, long mode, long opCode, long rhs) {

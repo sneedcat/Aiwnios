@@ -32,38 +32,64 @@ public final class BoundedLinks {
             MethodTypeDesc.ofDescriptor(
                     "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;"));
 
+    static String frameShadowRuntimeName(InvokeInstruction edge) {
+        if (edge.opcode() != Opcode.INVOKESTATIC
+                || !edge.owner().asInternalName().equals("air/runtime/NativeMemory"))
+            return null;
+        return switch (edge.name().stringValue() + ":" + edge.type().stringValue()) {
+            case "frameWordRaw:(J)J" -> "loadAligned64";
+            case "storeFrameWordRaw:(JJ)V" -> "storeAligned64";
+            case "frameWordExtract:(JII)J" -> "frameWordExtract";
+            case "frameWordMerge:(JJII)J" -> "frameWordMerge";
+            default -> null;
+        };
+    }
+
+    public static long frameWordExtract(long word, int byteOffset, int mode) {
+        return air.runtime.NativeMemory.frameWordExtract(word, byteOffset, mode);
+    }
+
+    public static long frameWordMerge(long word, long value, int byteOffset, int width) {
+        return air.runtime.NativeMemory.frameWordMerge(word, value, byteOffset, width);
+    }
+
     private static byte[] projectKernel(ClassModel klass) {
-        var original = klass.thisClass().asInternalName();
-        var edit = ClassTransform
-                           .ofStateful(() -> (builder, element) -> {
-                               if (element instanceof ClassFileVersion)
-                                   builder.withVersion(ClassFile.JAVA_24_VERSION, 0);
-                               else
-                                   builder.with(element);
-                           })
-                           .andThen(ClassTransform.transformingMethodBodies((code, item) -> {
-                               if (!(item instanceof InvokeInstruction edge)) {
-                                   code.with(item);
-                                   return;
-                               }
-                               if (edge.opcode() != Opcode.INVOKESTATIC) {
-                                   code.with(item);
-                                   return;
-                               }
-                               var owner = edge.owner().asInternalName();
-                               var name = edge.name().stringValue();
-                               var type = edge.typeSymbol();
-                               if (owner.equals("air/runtime/NativeMemory")
-                                       || owner.equals("air/runtime/TaskContext")
-                                       || owner.equals("air/runtime/ModuleBlobs")) {
-                                   code.invokestatic(RUNTIME, name, type);
-                               } else if (owner.equals("aiwnios/runtime/KernelHost")) {
-                                   code.invokedynamic(java.lang.constant.DynamicCallSiteDesc.of(
-                                           KERNEL_BOOTSTRAP, name, type));
-                               } else {
-                                   code.with(item);
-                               }
-                           }));
+        ClassTransform edit = (builder, element) -> {
+            if (element instanceof ClassFileVersion) {
+                builder.withVersion(ClassFile.JAVA_24_VERSION, 0);
+            } else if (element instanceof MethodModel self) {
+                builder.transformMethod(self, MethodTransform.transformingCode((code, item) -> {
+                    if (!(item instanceof InvokeInstruction edge) || edge.opcode() != Opcode.INVOKESTATIC) {
+                        code.with(item);
+                        return;
+                    }
+                    var owner = edge.owner().asInternalName();
+                    var name = edge.name().stringValue();
+                    var type = edge.typeSymbol();
+                    var shadow = frameShadowRuntimeName(edge);
+                    if (shadow != null) {
+                        code.invokestatic(RUNTIME, shadow, type);
+                    } else if (owner.equals("air/runtime/NativeMemory") || owner.equals("air/runtime/TaskContext")
+                            || owner.equals("air/runtime/ModuleBlobs")) {
+                        code.invokestatic(RUNTIME, name, type);
+                    } else if (owner.equals("aiwnios/runtime/KernelHost")) {
+                        // Cmp can emit a recursive call as an unresolved import.
+                        // Keep the exact self-edge inside this projected method:
+                        // re-entering the public ABI can revalidate an internal
+                        // callback as if it came from an external caller.
+                        if (self.methodName().equalsString(name) && self.methodTypeSymbol().equals(type))
+                            code.invokestatic(klass.thisClass().asSymbol(), name, type);
+                        else
+                            code.invokedynamic(
+                                    java.lang.constant.DynamicCallSiteDesc.of(KERNEL_BOOTSTRAP, name, type));
+                    } else {
+                        code.with(item);
+                    }
+                }));
+            } else {
+                builder.with(element);
+            }
+        };
         return ClassFile.of(ClassFile.ConstantPoolSharingOption.NEW_POOL).transformClass(klass, edit);
     }
 
@@ -85,6 +111,8 @@ public final class BoundedLinks {
         }
         if (owner.equals(edge.owner().asInternalName()))
             return Route.SELF;
+        if (frameShadowRuntimeName(edge) != null)
+            return Route.RUNTIME;
         return switch (key(edge)) {
             case ALLOC, FREE, "aiwnios/runtime/HcrtDolDoc.copy:(JJJ)J",
                     "aiwnios/runtime/HcrtDolDoc.allocSize:(J)J",
@@ -94,6 +122,7 @@ public final class BoundedLinks {
                     "air/runtime/ModuleBlobs.address:(Ljava/lang/Class;ILjava/lang/String;I)J",
                     "HcrtCompiledGraphics.DCDel:(J)V", "air/runtime/TaskContext.load:(IJ)J",
                     "air/runtime/NativeMemory.allocateFrame:(JJ)J", "air/runtime/NativeMemory.freeFrame:(J)V",
+                    "air/runtime/NativeMemory.loadAligned64:(J)J", "air/runtime/NativeMemory.storeAligned64:(JJ)V",
                     "air/runtime/NativeMemory.load64:(J)J", "air/runtime/NativeMemory.loadI32:(J)J",
                     "air/runtime/NativeMemory.loadU32:(J)J", "air/runtime/NativeMemory.loadI16:(J)J",
                     "air/runtime/NativeMemory.loadU16:(J)J", "air/runtime/NativeMemory.loadI8:(J)J",
@@ -138,7 +167,10 @@ public final class BoundedLinks {
                             var type = edge.typeSymbol();
                             switch (route(original, edge)) {
                                 case SELF -> code.invokestatic(next, name, type);
-                                case RUNTIME -> code.invokestatic(RUNTIME, name, type);
+                                case RUNTIME -> {
+                                    var shadow = frameShadowRuntimeName(edge);
+                                    code.invokestatic(RUNTIME, shadow == null ? name : shadow, type);
+                                }
                                 case VALUE -> code.with(item);
                                 case UNAVAILABLE -> {
                                     // A UI, device, file or callback edge in an untaken branch
@@ -669,8 +701,18 @@ public final class BoundedLinks {
         DataHeap.currentOwner().store(p, v, width);
     }
 
+    // Projection always uses checked guest accesses, even for static AIR frame slots.
+    public static long loadAligned64(long p) {
+        return load64(p);
+    }
+
+    public static void storeAligned64(long p, long v) {
+        store64(p, v);
+    }
+
     public static long load64(long p) {
-        return checkedLoad(p, 8);
+        long taskHash = PromptHost.kernelTaskHash(p);
+        return taskHash != 0 ? taskHash : checkedLoad(p, 8);
     }
 
     public static long loadI32(long p) {

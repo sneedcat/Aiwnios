@@ -1702,6 +1702,10 @@ public final class PromptHost {
                         .invokeExact();
         if (graphicsActive) {
             var loader = s.guest.getClassLoader();
+            var saver = Class.forName("HcrtScreenSaver", false, loader);
+            var timeout = KernelExports.signature("SetScreenSaverTimeout");
+            registerExport(s, KernelExports.target(timeout.name(),
+                    lookup.findStatic(saver, timeout.name(), timeout.descriptor())));
             var mouse = Class.forName("HcrtCompiledMouse", false, loader);
             var keyboard = Class.forName("aiwnios.runtime.HcrtKeyboard", false, loader);
             registerExport(s,

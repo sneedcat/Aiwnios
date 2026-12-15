@@ -5350,6 +5350,15 @@ class CGrGlbls
   //When zoomed, this keeps the mouse centered.
   Bool	continuous_scroll,
 	hide_row,hide_col;
+
+  // Optional screen saver. Appended to keep existing graphics offsets.
+  CDC *ss;
+  U0 (*fp_draw_ss)(CDC *dc,I64 frame);
+  CTask *scrn_saver_task;
+  I64 scrn_saver_timeout,scrn_saver_cnts,ss_wait_ticks;
+  CBGR48 ss_saved_palette[COLORS_NUM];
+  Bool scrn_saver;
+
 };
 extern CGrGlbls gr;
 
@@ -5766,6 +5775,7 @@ extern U0 GrUpdateTextFG();
 extern U0 DCBlotColor8(CDC *dc,CDC *img);
 extern U0 GrUpdateTextModeText();
 extern Bool GrUpdateScrn();
+extern U0 SetScreenSaverTimeout(I64 new_timeout);
 extern U0 Sprite3(CDC *dc=0,I64 x,I64 y,I64 z,U8 *elems,	Bool just_one_elem=FALSE);
 extern U0 Sprite3B(CDC *dc=0,I64 x,I64 y,I64 z,U8 *elems);
 extern U0 Sprite3Mat4x4B(CDC *dc=0,I64 x,I64 y,I64 z,U8 *elems,I64 *m);

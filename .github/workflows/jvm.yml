@@ -25,6 +25,7 @@ jobs:
         run: |
           bash -n scripts/test-jvm.sh
           bash -n tools/jvm/bazel_jvm.sh
+          python3 tests/workload/test_collision_oracle.py
           expected=$(git rev-parse HEAD:vendor/air)
           actual=$(git -C vendor/air rev-parse --verify HEAD)
           test "$actual" = "$expected"

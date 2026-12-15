@@ -7,3 +7,7 @@
 #include "SndWave.HC";
 #include "Arrays.HC";
 #include "CpuReport.HC";
+#include "Clock.HC";
+#include "Platform.HC";
+#include "Png.HC";
+#include "FancyText.HC";

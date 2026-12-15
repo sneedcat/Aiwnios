@@ -78,8 +78,47 @@ Bool TinkCompatArrays() {
   return okay && !stack_data[0] && !stack_data[2];
 }
 
+Bool TinkCompatClock() {
+  I64 before=GetTSC, begin_jiffies=cnts.jiffies, hi, elapsed, jiffies;
+  I64 saved_mouse=ms_hard.timestamp, saved_key=kbd.timestamp, wake;
+  Sleep(30);
+  hi=GetTSC;
+  elapsed=hi-before;
+  jiffies=cnts.jiffies-begin_jiffies;
+  // Check microseconds against the existing millisecond clock without
+  // depending on sub-millisecond offsets or a precise host wake time.
+  if (jiffies<=0 || elapsed<jiffies*900 || elapsed>jiffies*1100)
+    return FALSE;
+  ms_hard.timestamp=hi;
+  kbd.timestamp=hi;
+  wake=KbdMsEvtTime;
+  Bool okay=wake<=cnts.jiffies && wake>=begin_jiffies &&
+      ms_hard.timestamp==wake && kbd.timestamp==wake;
+  ms_hard.timestamp=saved_mouse;
+  kbd.timestamp=saved_key;
+  return okay && !sys_heap_init_flag;
+}
+
+Bool TinkCompatImages() {
+  CDC *dc=DCNew(640,480),*txt=DCNew(128,96);
+  CBGR48 old=GrPaletteColorGet(RED);
+  Bool okay;
+  GrPaletteColorSet(RED,0xF5F536360E0E);
+  DCFill(dc,0xAB);
+  dc->body[0]=0xF4;
+  dc->body[640*480-1]=0x10;
+  okay=DC2Png(dc,"T:/Wide.PNG");
+  GrFancyPutS(txt,12,12,"A",RED,LTGREEN,BLUE,2.0);
+  okay=DC2Png(txt,"T:/Fancy.PNG") && okay;
+  DCDel(dc);
+  DCDel(txt);
+  GrPaletteColorSet(RED,old);
+  return okay;
+}
+
 CPURep(TRUE);
-if (TinkCompatSmoke && TinkCompatDoc && TinkCompatWave && TinkCompatArrays)
+if (TinkCompatSmoke && TinkCompatDoc && TinkCompatWave && TinkCompatArrays &&
+    TinkCompatClock && TinkCompatImages)
   "TINK_DESKTOP_COMPAT_PASS\n";
 else
   "TINK_DESKTOP_COMPAT_FAIL\n";

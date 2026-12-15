@@ -29,10 +29,8 @@ python3 tests/compat/tinkwanios/desktop/run.py \
 For the exact desktop driver, pass an existing clean checkout of the
 pinned Tinkwanios revision with `--upstream /path/to/Tinkwanios`. The
 runner copies assets and boot files onto a fresh test drive, loads the
-compatibility layer, then includes the **unmodified** upstream suite.
-It requires a completion marker and also treats HolyC compiler errors
-as failures even if the native shell exits zero. It does not record a
-full desktop pass today.
+compatibility layer, then includes the **unmodified** upstream suite. See below for the
+real desktop command and verification limits.
 
 ```sh
 python3 tests/compat/tinkwanios/desktop/catalog.py \
@@ -40,44 +38,57 @@ python3 tests/compat/tinkwanios/desktop/catalog.py \
   --upstream /path/to/Tinkwanios
 ```
 
-## Ordered blockers and next steps
+## Run the unmodified desktop tour
 
-The exact native suite originally entered a missing MakeUtils fallback
-(line 3), then stopped at `IsFileZorNotZ` (line 167). Loading the task
-and disk helpers removed both; loading `RandRange` removed the next
-failure at line 246. With the full overlay the first compiler error is
-still **`SetScreenSaverTimeout` at line 391**.
+With `--upstream`, the runner builds the pinned AppMenu in a fresh
+drive, then starts the real desktop and synchronously loads this HolyC
+overlay before launching the suite task. Using `--video x11` under a
+private Xvfb also preserves a screenshot on timeout. For example:
 
-1. **Screensaver and palette:** implement real screensaver activation,
-   cancellation on input, frame routing and palette restoration. The
-   original driver also directly reads `gr.scrn_saver_timeout` at line
-   2803; upstream `Kernel/KernelA.HH` adds screensaver storage and a draw
-   callback to `CGrGlbls`, and `Adam/Gr/GrScrn.HC` uses that state in
-   `GrScreenSaverUpdate` during rendering. Adding a setter alone cannot
-   work. Paint and the optional palette demos also need the real extended
-   palette and paint resources; see `Adam/Gr/GrPaint.HC` and
-   `Adam/Gr/PalGen.HC`.
-2. **Boot assets and modules:** keep Tinkwanios's apps, audio and game data
-   on the staged guest drive. `CubeGame` and `JukeBox` are loaded in their
-   own child tasks by the suite, not missing built-ins. `MakeHome.HC`
-   generates the personal menu required by the first interactive test.
-   MD5 and PNG use the upstream Adam modules on demand. WAV, MP3 and TTS
-   probe optional loaded modules; skipping those is not a successful
-   audio result.
-3. **Reports and host capability:** `HeapLog` and `HeapLogSizeRep` need an
-   allocator snapshot that matches the actual allocator's metadata. Do
-   not use the upstream caller fields on a layout that lacks them.
-   `MemRep` can report task heap accounting with the matching ABI.
-   Firmware, physical memory maps and ATA/PCI reports are genuinely
-   unsupported in the hosted desktop; upstream's hosted implementation
-   also reports that limitation. Raw disk checks require a guest block
-   device, not the host-directory test drive.
-4. **Backends and timing:** rerun the unchanged suite on a graphical
-   native target once it compiles and can drive the first task. Check
-   saved results instead of interpreting successful task creation as
-   success. The prior JVM headless run fails before the tour at the
-   `adam_task->hash_table` lookup, a separate desktop bootstrap issue.
-   The compiler/VFS fixture tests in the parent directory are independent.
+```sh
+xvfb-run -a -s '-screen 0 640x480x24 -noreset -extension GLX' \
+  python3 tests/compat/tinkwanios/desktop/run.py \
+  --binary /path/to/aiwnios --boot /path/to/native-build \
+  --upstream /path/to/Tinkwanios --video x11
+```
+
+The runner reports the last observed suite progress and saves its DolDoc
+output and exception on failure. Reaching a numbered stage does not
+prove its demo passed: the suite can skip optional modules, and a child
+task's error need not abort the suite. A completion file must come from
+the unchanged upstream suite returning. `--compile-probe` reproduces
+the earlier command-line path, with no window manager; it is not a way
+to run the interactive tour.
+
+### Validated separately
+
+- `GetTSC` reads the existing host microsecond clock; the input API
+  continues to use jiffies and clamps out-of-range event times as
+  upstream does. `sys_heap_init_flag` is false because this hosted
+  runtime lacks TempleOS's optional debug pattern fill.
+- The pinned `MD5.HC` runs unchanged and returns the published digests
+  for `abc` and the empty input. The pinned waveform probe returns 504
+  nonzero bytes out of 512; the independent smoke also checks sign and
+  period.
+- The PNG port encodes Aiwnios's actual 16-color palette and strips the
+  same high bits as the desktop renderer. The host checks CRC, deflate
+  payload, known pixels, custom palette, and the three colors of a
+  glyph drawn by the upstream bordered-font helper, on AIR and Cranelift.
+- [Screen saver](screensaver/README.md) has its own real tests and is
+  independent of the desktop tour's other apps.
+
+### Remaining compatibility
+
+The exact tour compiles and runs, but has not passed end to end.
+Several of its desktop apps still expect Tinkwanios's extended palette
+and paint/stamp assets. Optional WAV, MP3, TTS and PCM mixing are
+separate from the tested sine and MD5/PNG paths; a skip is not a pass.
+The disk and firmware reports require actual block devices or supported
+host facilities. The upstream hosted port itself cannot report physical
+ATA, PCI, E820 or page tables. Heap reporting must use Aiwnios's arena
+locks and metadata; the reserved caller fields are not populated by the
+native allocator.
+JVM and Wasm screen saver tests are not runs of the full tour.
 
 The static inventory deliberately includes conditional dependencies
 and references in executable strings. Computed names and compressed

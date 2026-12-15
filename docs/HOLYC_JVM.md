@@ -1,7 +1,9 @@
 # Export a HolyC function to Java
 
-Use a native AIR-capable Aiwnios binary (the default C/MIR build, with its AIR
-path enabled) and its matching boot directory containing `Src/`, `Doc/`,
+For the desktop JAR and interactive compiler use [the JVM walkthrough](JVM_PORT.md).
+This guide starts with exporting a method for a Java caller.
+
+Use the default native AIR build and its matching boot directory containing `Src/`, `Doc/`,
 `God/`, and `HCRT2.BIN` / `HCRT2.DBG.Z`. If needed, create the HCRT files
 in a boot directory populated with those source directories:
 
@@ -105,12 +107,12 @@ one isolated `-db` build and require a byte-identical `HCRT2.BIN`.
 
 `runtime/jvm/boot/prompt/hcrt_environment.tsv` excludes environment
 services and hardware operations. A host-provided service still requires an
-explicit compatible Java import. Scalar routines may spill into bounded
-private frames. A compatible fixed-layout data pointer uses the scoped
-`LiveDataMemory.Checked` path for every access, with the same discipline
-throughout its closure. Unresolved data, indirect calls, pointer lifetimes,
-callback and variadic ABIs remain outside this automatic pass. The runtime
-does not load native addresses or need a native compiler or Wasm.
+[explicit compatible Java import](JVM_ENVIRONMENT.md#bind-a-host-service). A closure may need private frames,
+shared globals, callbacks or a variadic argument vector. Each requires
+a supported binding and a matching ABI. A scoped checked projection
+has a narrower contract than a live method. See [the runtime
+boundary](JVM_PORT.md#4-cross-the-host-boundary) and the [current
+audit](TASKS.md#jvm-verification-snapshot) before relying on an export.
 
 To exercise the initial compile with and without the side output, including
 a macro call and an inactive branch in a temporary HCRT source tree:

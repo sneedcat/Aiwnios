@@ -86,7 +86,7 @@ Bool ClassRep2(CDoc *doc,U8 *_d,U8 *class_name=lastclass,
     DocPrint(doc,"Class Not Found.\n");
     return FALSE;
   }
-  if (!IsValidPtr(_d) || !IsValidPtr(_d(U8 *)+tmpc->size)) {
+  if (!IsValidPtr(_d) || (tmpc->size && !IsValidPtr(_d(U8 *)+tmpc->size-1))) {
     DocPrint(doc,"Bad Ptr:%016X\n",_d);
     return FALSE;
   }

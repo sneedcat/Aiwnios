@@ -37,10 +37,13 @@ OUT=$(mktemp -d "$OUT_BASE/gui-workloads-JVM.XXXXXX")
 if [[ "$PROMPT" == true ]]; then
   if [[ "$JAR" != /* ]]; then JAR="$PWD/$JAR"; fi
   python3 "$ROOT/tests/jvm_prompt.py" prepare --jar "$JAR" --work "$OUT/prompt"
-  cp "$ROOT"/tests/compat/tinkwanios/{FirstSize,Bitfield,CompilerFix}.HC "$OUT/prompt/"
+  cp "$ROOT"/tests/compat/tinkwanios/{FirstSize,Bitfield,CompilerFix,RmParens,RmParTest,RmParTestCases,RmParExpected}.HC \
+    "$OUT/prompt/"
   run_prompt() {
-    python3 "$ROOT/tests/jvm_prompt.py" run --work "$OUT/prompt" --drive "$OUT/prompt" \
-      "$ROOT/tests/compat/$1.HC" | tee "$OUT/$1.log"
+    local fixture=$1
+    shift
+    python3 "$ROOT/tests/jvm_prompt.py" run "$@" --work "$OUT/prompt" --drive "$OUT/prompt" \
+      "$ROOT/tests/compat/$fixture.HC" | tee "$OUT/$fixture.log"
     printf '\n'
   }
   run_prompt TinkPrompt
@@ -57,11 +60,24 @@ if [[ "$PROMPT" == true ]]; then
   grep -Fxq 'BF RESULT pass 65 fail 0' "$log"
   grep -Fxq 'Test passed!' "$log"
   grep -Fxq 'TINKWANIOS_PROMPT_PASS' "$log"
+  # Both the upstream ClassRep and a new prompt must print the same layout.
+  # The second render crosses the retirement of the original compiler heap.
+  [[ $(grep -Fxc 'Class:"BfPacked"' "$log") == 2 ]]
+  [[ $(grep -Ec 'lo +:0x3 \[bit 0, width 4\]$' "$log") == 2 ]]
+  [[ $(grep -Ec 'hi +:0xA \[bit 4, width 4\]$' "$log") == 2 ]]
+  [[ $(grep -Ec 'thirteen +:0x1ABC \[bit 3, width 13\]$' "$log") == 2 ]]
 
   run_prompt FrameAlias
   [[ $(grep -c '^Compiler:' "$OUT/FrameAlias.log") == 3 ]]
   [[ $(grep -Fxc 'Compiler: A local address cannot escape its frame' "$OUT/FrameAlias.log") == 3 ]]
   grep -Fxq 'FRAME_ALIAS_PASS' "$OUT/FrameAlias.log"
+  run_prompt FileRewrite --writable
+  if grep -Fq 'Compiler:' "$OUT/FileRewrite.log"; then exit 1; fi
+  grep -Fxq 'FILE_REWRITE_PASS' "$OUT/FileRewrite.log"
+  run_prompt TinkRmPar --writable
+  if grep -Fq 'Compiler:' "$OUT/TinkRmPar.log"; then exit 1; fi
+  grep -Fxq 'RmParTest: PASS -- 2255 bytes match RmParExpected.HC' "$OUT/TinkRmPar.log"
+  cmp "$OUT/prompt/RmParExpected.HC" "$OUT/prompt/Tmp/RmParTestCases.HC"
   if (( $# && ! ${#CASES[@]} )); then exit 0; fi
 fi
 printf 'JVM GUI results: %s\n' "$OUT"

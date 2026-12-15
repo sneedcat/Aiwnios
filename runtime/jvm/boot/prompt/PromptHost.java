@@ -85,7 +85,7 @@ public final class PromptHost {
         final ProgramLinker.Publication platform;
         final long bitmap, durableHeap;
         final MethodHandle prompt, active, node, opcode, control, detail, count, valid, answer, typeInfo,
-                typeResolve, recordNew, recordMember;
+                typeResolve, recordNew, recordMember, reflectType;
         final Map<String, MethodHandle> variadicTargets = new LinkedHashMap<>();
         final LinkedHashMap<String, Definition> platformFunctions = new LinkedHashMap<>();
         final LinkedHashMap<String, Definition> definitions = new LinkedHashMap<>();
@@ -107,6 +107,7 @@ public final class PromptHost {
         final LinkedHashMap<String, Long> hostStorage = new LinkedHashMap<>();
         boolean stockVfsUsed;
         final LinkedHashMap<String, RecordType> records = new LinkedHashMap<>();
+        final Set<Long> scanners = new HashSet<>();
         final Map<Long, Map<Integer, Attachment>> sourceAttachments = new LinkedHashMap<>();
         Set<String> externalRecordNames = Set.of();
         Global pendingGlobal;
@@ -156,6 +157,7 @@ public final class PromptHost {
             typeResolve = method(lexer, "PromptTypeResolve", long.class, 4);
             recordNew = method(lexer, "PromptRecordNew", long.class, 4);
             recordMember = method(lexer, "PromptRecordMember", void.class, 8);
+            reflectType = method(lexer, "PromptReflectType", long.class, 2);
             try {
                 long i64 = (long) typeInfo.invokeExact(0L, 19L), f64 = (long) typeInfo.invokeExact(0L, 18L);
                 registerPlatform(this, "SqrI64", method(lexer, "SqrI64", long.class, 1),
@@ -1347,6 +1349,13 @@ public final class PromptHost {
                                      chars.descriptor().insertParameterTypes(0, Session.class))
                              .bindTo(s);
         registerExport(s, KernelExports.target(chars.name(), packed));
+        for (var entry : Map.of("CmpCtrlNew", "newScanner", "CmpCtrlDel", "closeScanner",
+                     "Lex", "scanToken", "PrsKeyWord", "scanKeyword").entrySet()) {
+            var fn = KernelExports.signature(entry.getKey());
+            registerExport(s, KernelExports.target(fn.name(),
+                    lookup.findStatic(PromptHost.class, entry.getValue(), fn.descriptor())), true,
+                    fn.kernelDefaults());
+        }
         KernelTypes.verifyQueueLayout();
         // Queue and filename logic is linked from the checked HCRT manifest.
         // Keep only the host memory/atomic primitives here.
@@ -3114,6 +3123,48 @@ public final class PromptHost {
         return dst;
     }
 
+    private static long newScanner(long input, long flags, long filename) throws Throwable {
+        Session s = current();
+        if (s.cc == 0 || s.scanners.size() >= 32)
+            throw new SourceFailure("Secondary HolyC lexer requires an active compiler");
+        if (input == 0)
+            input = DataHeap.calloc(1, 0);
+        cString(s, input); // retain and validate the actual caller's NUL-terminated buffer
+        if (filename != 0)
+            cString(s, filename);
+        long name = filename == 0 ? allocateString(s, "<lexer>", StandardCharsets.US_ASCII) : filename;
+        try {
+            var create = method(s.lexer, "PromptScanNew", long.class, 4);
+            long scanner = (long) create.invokeExact(s.cc, input, flags, name);
+            s.scanners.add(scanner);
+            return scanner;
+        } finally {
+            if (filename == 0)
+                DataHeap.free(name);
+        }
+    }
+
+    private static void closeScanner(long cc) throws Throwable {
+        var s = current();
+        if (!s.scanners.remove(cc))
+            throw new SourceFailure("Unknown secondary HolyC lexer");
+        method(s.lexer, "PromptScanDel", void.class, 1).invokeExact(cc);
+    }
+
+    private static long scanToken(long cc) throws Throwable {
+        var s = current();
+        if (s.cc != cc && !s.scanners.contains(cc))
+            throw new SourceFailure("Unknown secondary HolyC lexer");
+        return LoopHost.Lex(cc);
+    }
+
+    private static long scanKeyword(long cc) throws Throwable {
+        var s = current();
+        if (s.cc != cc && !s.scanners.contains(cc))
+            throw new SourceFailure("Unknown secondary HolyC lexer");
+        return (long) method(s.guest, "PrsKeyWord", long.class, 1).invokeExact(cc);
+    }
+
     public static void parserError(long cc, long message) {
         Session s = ACTIVE.get();
         if (s == null) {
@@ -3122,7 +3173,7 @@ public final class PromptHost {
             LoopHost.LexExcept(cc, message);
             return;
         }
-        if (cc != s.cc)
+        if (cc != s.cc && !s.scanners.contains(cc))
             throw new IllegalStateException("Compiler diagnostic from another task");
         throw new SourceFailure(message == 0 ? "HolyC parser rejected source" : text(s, message).strip());
     }
@@ -3239,6 +3290,20 @@ public final class PromptHost {
         }
     }
 
+    // Publish layouts only from successful declarations. These copies and all
+    // of their references survive compiler retirement, not terminal exit.
+    private static void publishRecords(Session s, Map<String, RecordType> records) throws Throwable {
+        if (records.isEmpty() || s.taskHashTable == 0)
+            return;
+        try (var scope = s.heap.enter(s.durableHeap)) {
+            for (var type : records.values()) {
+                long address = resolveType(s, new Parameter(0, type.name(), 0));
+                if ((long) s.reflectType.invokeExact(s.taskHashTable, address) == 0)
+                    throw new IllegalStateException("Could not publish HolyC class layout");
+            }
+        }
+    }
+
     private static void bindRecords(Session s) throws Throwable {
         var allocated = new LinkedHashMap<RecordType, Long>();
         var remaining = new LinkedHashMap<>(s.records);
@@ -3286,7 +3351,7 @@ public final class PromptHost {
             "QueInit", "QueIns", "QueInsRev", "QueRem", "QueCnt", "QueSize", "QueDel",
             "ExpandBuf", "ArcCtrlNew", "ArcCtrlDel", "ArcEntryGet", "ArcExpandBuf",
             // DocEntryNewBase allocates a CDocEntryBase prefix, not a full CDocEntry.
-            "IsEditableText", "DocEntryDel");
+            "IsEditableText", "DocEntryDel", "DocInit");
 
     private static void linkImage(Session s) throws ReflectiveOperationException {
         var image = new GuestSymbols(s.heap, s.durableHeap, s.hostStorage);
@@ -3408,7 +3473,7 @@ public final class PromptHost {
             }
             MethodType rawType = MethodType.fromMethodDescriptorString(desc, loader);
             var mh = lookup.findStatic(Class.forName(owner, false, loader), name, rawType);
-            if (name.equals("FileRead") || name.equals("FileFind") || name.equals("FilesFind")) {
+            if (Set.of("FileRead", "FileWrite", "FileFind", "FilesFind").contains(name)) {
                 var bridge = MethodHandles.lookup().findStatic(PromptHost.class, "useStockFileIO",
                         MethodType.methodType(Object.class, MethodHandle.class, boolean.class, Object[].class));
                 mh = MethodHandles.insertArguments(bridge, 0, mh, name.equals("FilesFind"))
@@ -3470,9 +3535,19 @@ public final class PromptHost {
             registerKernelContext(s);
             registerDesktop(s, i64, f64);
             registerScheduler(s);
+            try (var scope = s.heap.enter(s.durableHeap)) {
+                s.hostStorage.put("cmp", HolyCLexHost.publishOperatorTables(s.lexer));
+            }
             linkImage(s);
             openTaskHash(s);
             registerHostGlobals(s);
+            // The projected DolDoc has its own persistent flags and hash
+            // table. Initialize them using the original HolyC startup.
+            try (var scope = s.heap.enter(s.durableHeap)) {
+                var init = s.platformFunctions.get("DocInit");
+                if (init != null)
+                    init.handle().asType(MethodType.methodType(void.class)).invokeExact();
+            }
             for (var global : s.platformGlobals.values())
                 global.declare(s.globalReads);
         }
@@ -3622,11 +3697,12 @@ public final class PromptHost {
                              : (long) initializer.invokeExact();
     }
 
-    public static void installGlobal(long cc) {
+    public static void installGlobal(long cc) throws Throwable {
         Session s = current();
         if (s.cc != cc || s.pendingGlobal == null)
             throw new IllegalStateException("Missing prompt global initializer");
         var global = s.pendingGlobal;
+        publishRecords(s, global.records());
         s.records.putAll(global.records());
         s.globals.put(global.name(), global);
         global.declare(s.globalReads);
@@ -3881,6 +3957,7 @@ public final class PromptHost {
                 s.forwards.remove(name);
             }
         }
+        publishRecords(s, newRecords);
         s.records.putAll(newRecords);
         var binding = new Definition(
                 prototype, handle, returnType, List.copyOf(parameters), Map.copyOf(defaults), token);
@@ -3934,6 +4011,7 @@ public final class PromptHost {
             DataHeap.free(address);
         s.pendingStatics.clear();
         s.sourceAttachments.clear();
+        s.scanners.clear();
         LoopHost.clearCompiler();
         try {
             if (s.compilerScope != null)

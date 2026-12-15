@@ -93,3 +93,65 @@ U0 PromptBorrowHash(CCmpCtrl *child,CCmpCtrl *parent)
   child->htc.define_hash_table=parent->htc.define_hash_table;
   child->htc.hash_mask=parent->htc.hash_mask;
 }
+
+// ClassRep reads Fs->hash_table, not the current compiler tables. Publish
+// only its class layout graph. The selected heap belongs to the prompt;
+// never copy source links, lexer state, callback addresses, or member trees.
+CHashClass *PromptReflectType(CHashTable *table,CHashClass *source)
+{
+  CHashClass *copy,*field;
+  CMemberLst *m,*member;
+  I64 stars;
+  if (!source) return NULL;
+  stars=source->ptr_stars_cnt;
+  source-=stars;
+  copy=HashSingleTableFind(source->str,table,source->type & (HTT_CLASS|HTT_INTERNAL_TYPE));
+  if (copy) return copy+stars;
+
+  copy=PrsClassNew;
+  copy->str=StrNew(source->str);
+  copy->type=source->type & (HTT_CLASS|HTT_INTERNAL_TYPE);
+  copy->size=source->size;
+  copy->raw_type=source->raw_type;
+  // Register before visiting fields, so recursive records share one copy.
+  HashAdd(copy,table);
+  copy->base_class=PromptReflectType(table,source->base_class);
+  copy->fwd_class=PromptReflectType(table,source->fwd_class);
+  for (m=source->member_lst_and_root;m;m=m->next) {
+    field=PromptReflectType(table,m->member_class);
+    member=MemberLstNew(REG_UNDEF);
+    member->str=StrNew(m->str);
+    member->member_class=field;
+    member->offset=m->offset;
+    member->size=m->size;
+    member->dim.total_cnt=m->dim.total_cnt;
+    member->flags=m->flags & MLF_BITFIELD;
+    if (member->flags) member->dft_val=m->dft_val;
+    *copy->last_in_member_lst=member;
+    copy->last_in_member_lst=&member->next;
+    copy->member_cnt++;
+  }
+  return copy+stars;
+}
+
+// A secondary lexer has no native code-generator state. Keep its input
+// address and the stock compiler's buffer ownership contract.
+CCmpCtrl *PromptScanNew(CCmpCtrl *parent,U8 *input,I64 flags,U8 *filename)
+{
+  CCmpCtrl *cc=CAlloc(sizeof(CCmpCtrl));
+  CLexFile *file=LexFilePush(cc);
+  LexPrepare(cc,file,input,flags);
+  file->full_name=StrNew(filename);
+  QueInit(&cc->next_stream_blk);
+  PromptBorrowHash(cc,parent);
+  return cc;
+}
+
+U0 PromptScanDel(CCmpCtrl *cc)
+{
+  while (LexFilePop(cc));
+  Free(cc->cur_str);
+  Free(cc->cur_help_idx);
+  Free(cc->dollar_buf);
+  Free(cc);
+}

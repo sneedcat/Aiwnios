@@ -35,17 +35,21 @@ in one guest. It requires all 65 bitfield checks plus the copied and
 zeroed records before the guest can write its pass marker.
 
 The JVM harness [loads](../TinkPrompt.HC) the original `FirstSize.HC`,
-`Bitfield.HC` and `CompilerFix.HC` in the headless prompt. It checks the
-record output, all 65 bitfield assertions and the compiler result, then
-reads the packed fields again in a fresh compiler context. A separate
+`Bitfield.HC` and `CompilerFix.HC` in the headless prompt. It checks all
+65 assertions and the copied records. It also checks the packed members
+in two stock `ClassRep` dumps: first in the upstream demo, then after
+the original compiler context was freed. Reflective layouts are owned
+by the terminal; they do not retain pointers to compiler allocations.
+
+A writable test drive runs the unchanged `RmParTest.HC`. The JVM uses
+stock HolyC `VirtFilesDel` to replace files and the managed HolyC lexer
+with operator tables initialized by `CmpFillTables`. CI compares all
+2,255 resulting bytes to `RmParExpected.HC`. A separate
 [alias check](../FrameAlias.HC) rejects an escaping local pointer but
 accepts one used in the same frame.
 
-On the JVM, `ClassRep` completes without printing
-the member rows in the headless prompt, and `RmParTest.HC` needs the
-unlinked `VirtFilesDel` path in `FileWrite`. Native CI checks the member
-rows and the edited file. The JVM prompt spells the internal signed
-word type `I64`; the native `FirstSizeEdge.HC` probe expects `I64i`.
+The JVM prompt spells the internal signed word type `I64`; the native
+`FirstSizeEdge.HC` probe expects `I64i`.
 
 ### Language scope
 
@@ -58,8 +62,21 @@ and locked accesses are unsupported.
 
 ### Desktop suite
 
-`Misc/OSTestSuite.HC` is the interactive driver for the full Tinkwanios
-desktop. It requires its own asset tree (including `Adam/Opt/Utils` and
-the TinkerOS graphics demos), posts input, and writes the guest registry
-and files. The file here is for reference. CI runs the compiler cases
-above, not the interactive demo tour.
+`Misc/OSTestSuite.HC` is a scripted, interactive desktop tour that
+spawns tasks, posts keyboard and mouse events, plays audio, and writes
+the guest registry and files. Upstream runs it with
+`#include "/Misc/OSTestSuite";` from the desktop of the
+[pinned Tinkwanios release](https://github.com/tinkeros/Tinkwanios/tree/bbdf1b8c97066ffe209e8e0a47f75a27dbf5f9a1),
+using that release's boot image and matching `Adam/`, `Apps/`, `Demo/`
+and other guest files on a disposable writable drive.
+
+Copying the assets alone into Aiwnios's drive does not suffice.
+The exact suite stops before its first demo on native Aiwnios:
+`FindTaskByTitle` is missing, its fallback
+`/Adam/Opt/Utils/MakeUtils.HC` is absent from the pinned tree, and line
+167 fails to compile at `IsFileZorNotZ`. These APIs come from
+Tinkwanios's Adam and kernel layers. The Aiwnios JVM headless prompt
+also fails before the tour begins: it cannot use the suite's first
+`adam_task->hash_table` lookup without the expected desktop state.
+The vendored desktop driver is reference only. CI checks the compiler
+fixtures above, not the full desktop tour on any backend.

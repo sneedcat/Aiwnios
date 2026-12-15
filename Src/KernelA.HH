@@ -780,6 +780,7 @@ public class CHashImport:CHashSrcSym
 #define MLF_DOT_DOT_DOT		16
 #define MLF_NO_UNUSED_WARN	32
 #define MLF_STATIC		64
+#define MLF_FIRSTSIZE		128
 
 public class CArrayDim
 {
@@ -5411,7 +5412,7 @@ extern U0 PrsSizeOf(CCmpCtrl *cc);
 extern U0 RPNAdd(CCmpCtrl *cc,CIRNode *rpn,Bool add_to_prs_stk=TRUE) ;
 extern CIRNode *RPNAddNew(CCmpCtrl *cc,I64 type,I64 data=0,CHashClass *cls=NULL,Bool add_to_prs_stk=TRUE) ;
 extern U0 PushOpers(CCmpCtrl *cc,I64 cur_prec,Bool fin=FALSE) ;
-extern I64 ImplicitFunCall(CCmpCtrl *cc,CHashFun *fun,I64 start_idx=0) ;
+extern I64 ImplicitFunCall(CCmpCtrl *cc,CHashFun *fun,I64 start_idx=0,CHashClass *first_c=NULL);
 extern CCodeMisc *CodeMiscHashNew(CCmpCtrl *cc,CHash* h) ;
 extern U0 DbgPrint(U8 *fmt,...) ;
 extern CIRNode *DumpRPN(CCmpCtrl *cc,CIRNode *rpn,I64 indent=0) ;
@@ -6410,6 +6411,8 @@ extern U0 G2(U8 *ip=INVALID_PTR,CTask *task=NULL);
 extern U0 BList(CTask *task=NULL) ;
 extern I64 *TaskRegAddr(CTask *t,I64 r,I64 raw_type=RT_U64) ;
 extern Bool ClassRep2(CDoc *doc,U8 *_d,U8 *class_name=lastclass,	I64 depth,I64 max_depth,Bool dynamic,I64 types=HTT_CLASS,I64 offset=0);
+extern U0 ZeroClass(U8 *ptr,I64 s_elem=firstsize);
+extern U0 ClassCpy(U8 *dst,U8 *src,I64 n_elem=1,I64 s_elem=firstsize);
 extern U0 ClassRep(U8 *_d,U8 *class_name=lastclass,	I64 max_depth=2,Bool fun=FALSE,I64 offset=0);
 extern U0 ClassRepD(U8 *_d,U8 *class_name=lastclass,	I64 max_depth=2,Bool fun=FALSE,I64 offset=0);
 extern U0 UpdateRegVarImg(CHashFun *tmpf,U8 *_b,CTask *task);
@@ -7270,6 +7273,7 @@ extern I8 SSE_ShuffleByte(I64 a,I64 b,I64 c,I64 d);
 #define KW_HASERRCODE	45
 #define KW_ARGPOP	46
 #define KW_NOARGPOP	47
+#define KW_FIRSTSIZE	52
 
 #define AKW_ALIGN	64
 #define AKW_ORG		65

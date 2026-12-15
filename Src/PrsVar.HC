@@ -730,6 +730,9 @@ pvl_restart3:
 	    if (PrsKeyWord(cc)==KW_LASTCLASS) {
 	      tmpm->flags|=MLF_LASTCLASS;
 	      Lex(cc);
+	    } else if (PrsKeyWord(cc)==KW_FIRSTSIZE) {
+	      tmpm->flags|=MLF_FIRSTSIZE;
+	      Lex(cc);
 	    } else {
 	      old_flags2=cc->flags;
 	      cc->flags&=~CCF_HAS_MISC_DATA;

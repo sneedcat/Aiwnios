@@ -213,3 +213,12 @@ U0 ProgressBarsRst(U8 *path=NULL)
   MemSet(sys_progresses,0,4*sizeof(CProgress));
 }
 
+public U0 ZeroClass(U8 *ptr,I64 s_elem=firstsize)
+{
+  MemSet(ptr,0,s_elem);
+}
+
+public U0 ClassCpy(U8 *dst,U8 *src,I64 n_elem=1,I64 s_elem=firstsize)
+{
+  MemCpy(dst,src,n_elem*s_elem);
+}

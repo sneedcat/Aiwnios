@@ -969,10 +969,27 @@ next:;
   }
 }
 
-//start_idx is the first argument
-I64 ImplicitFunCall(CCmpCtrl *cc,CHashFun *fun,I64 start_idx=0) {
+// firstsize folds the first actual argument's base class size, with
+// pointer layers removed. It does not evaluate that argument again.
+CHashClass *PushFirstSize(CCmpCtrl *cc,CHashClass *first_c,CHashClass *param) {
+  I64 n;
+  F64 value;
+  if(!first_c) LexExcept(cc,"firstsize requires a preceding first argument at ");
+  while(first_c->ptr_stars_cnt)
+    first_c=DerefType(first_c);
+  n=OptClassFwd(first_c)->size;
+  if(param->raw_type==RT_F64) {
+    value=n;
+    RPNAddNew(cc,IC_IMM_F64,value(I64),cmp.internal_types[RT_F64-RT_I0]);
+    return cmp.internal_types[RT_F64-RT_I0];
+  }
+  RPNAddNew(cc,IC_IMM_I64,n,cmp.internal_types[RT_I64-RT_I0]);
+  return cmp.internal_types[RT_I64-RT_I0];
+}
+
+//start_idx is the first argument not emitted yet.
+I64 ImplicitFunCall(CCmpCtrl *cc,CHashFun *fun,I64 start_idx=0,CHashClass *first_c=NULL) {
   I64 idx;
-  CIRNode *rpn;
   CMemberLst *lst=fun->member_lst_and_root;
   CHashClass *last_c=cc->ir->node[cc->coc.coc_ir_head->next]->ic_class;
   CCodeMisc *cm;
@@ -981,7 +998,9 @@ I64 ImplicitFunCall(CCmpCtrl *cc,CHashFun *fun,I64 start_idx=0) {
       goto next;
     while(last_c->ptr_stars_cnt)
       last_c=DerefType(last_c);
-    if(lst->flags&MLF_LASTCLASS&&last_c) {
+    if(lst->flags&MLF_FIRSTSIZE) {
+      last_c=PushFirstSize(cc,first_c,lst->member_class);
+    } else if(lst->flags&MLF_LASTCLASS&&last_c) {
       cm=COCMiscNew(cc,CMT_STR_CONST);
       cc->flags|=CCF_HAS_MISC_DATA;
       cm->str=StrNew(last_c->str);
@@ -1015,6 +1034,7 @@ I64 ImplicitFunCall(CCmpCtrl *cc,CHashFun *fun,I64 start_idx=0) {
       LexExcept(cc,"Missing dft value for argument at: ");
     }
 next:
+    if(!idx && !start_idx) first_c=last_c;
     lst=lst->next;
   }
   return idx;
@@ -1227,6 +1247,7 @@ Bool PrsExpression(CCmpCtrl *cc,U8 **ul=NULL,I64 flags=0,CPrsStk *_ps=NULL) { //
   }
   I64 last_consumes_right=1;
   CHashFun *ic_fun=NULL,*last_c=NULL;
+  CHashClass *first_c=NULL;
   CHashExport *tmpex;
   CHashClass *tmpc;
   CMemberLst *mlst;
@@ -1475,10 +1496,14 @@ typecast:
 	  }
 	  mlst=ic_fun->member_lst_and_root;
 	  arity=0;
+	  first_c=NULL;
 	  for(idx=0;idx!=ic_fun->arg_cnt;idx++) {
 	    if(mlst->flags&MLF_DOT_DOT_DOT) goto vargs;
 	    if(cc->token==',') {
-	      if(mlst->flags&MLF_LASTCLASS) {
+	      if(mlst->flags&MLF_FIRSTSIZE) {
+	        last_c=PushFirstSize(cc,first_c,mlst->member_class);
+	        arity++;
+	      } else if(mlst->flags&MLF_LASTCLASS) {
 	        while(last_c->ptr_stars_cnt)
 		  last_c=DerefType(last_c);
 	        misc=COCMiscNew(cc,CMT_STR_CONST);
@@ -1513,6 +1538,7 @@ typecast:
 	        }
 	      } else
 	        LexExcept(cc,"Missing dft argument at:");
+	      if(!idx) first_c=last_c;
 	      Lex(cc);
 	    } else if(cc->token!=')') {
 	      if(!PrsExpression(cc,,PEF_NO_COMMA))
@@ -1521,6 +1547,7 @@ typecast:
 	      arity++;
 	      rpn=cc->ir->node[cc->coc.coc_ir_head->next];
 	      last_c=rpn->ic_class;
+	      if(!idx) first_c=last_c;
 	      if(rpn->ic_class->raw_type==RT_F64&&mlst->member_class->raw_type!=RT_F64) {
 #ifdef TARGET_X86
 //const fold
@@ -1545,7 +1572,7 @@ end_call:
 	    }
 	    mlst=mlst->next;
 	  }
-	  arity=ImplicitFunCall(cc,ic_fun,arity);
+	  arity=ImplicitFunCall(cc,ic_fun,arity,first_c);
 vargs:
 	  if(Bt(&ic_fun->flags,Ff_DOT_DOT_DOT)) {
 	    arity+=2;

@@ -8,6 +8,8 @@ on:
       - 'img/**'
       - '*.md'
       - '*.MD'
+  pull_request:
+    branches: [main, master, feature/jvm-aot-guest]
   workflow_dispatch:
     inputs:
       suite:
@@ -62,7 +64,9 @@ jobs:
       - name: Classify changed files
         id: filter
         env:
+          CI_EVENT: ${{ github.event_name }}
           CI_SUITE: ${{ github.event_name == 'workflow_dispatch' && inputs.suite || 'auto' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
           emit() {
@@ -82,8 +86,10 @@ jobs:
             *) echo "Unsupported CI suite: $CI_SUITE" >&2; exit 1 ;;
           esac
 
-          # Compute changed files for push (fallback to full matrix on shallow/initial push).
-          before="${{ github.event.before }}"
+          # Compare the PR merge result against its base, or a push against
+          # its previous head. Preserve automatic JVM checks on pull requests.
+          if [ "$CI_EVENT" = "pull_request" ]; then jvm=true; fi
+          before="$BASE_SHA"
           if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$before^{commit}" 2>/dev/null; then
             files=$(git diff-tree --no-commit-id --name-only -r HEAD || true)
           else

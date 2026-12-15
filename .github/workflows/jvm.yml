@@ -70,10 +70,3 @@ jobs:
         with:
           name: aiwnios-jvm-workloads
           path: ${{ runner.temp }}/jvm-workloads
-
-      - name: Upload the tested desktop JAR
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: AiwniosGraphics
-          path: bazel-bin/runtime/jvm/AiwniosGraphics.jar
-          if-no-files-found: error

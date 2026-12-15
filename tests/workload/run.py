@@ -455,6 +455,10 @@ def desktop(proc, name, keys, folder, seconds, completion=False, popups=False, t
         send(":ProbeVfs;")
         await_shell(proc, seconds, "=139", stock=stock)
         result["vfs_probe"] = 139
+        send(':#include "T:/JvmSound.HC";')
+        send(":ProbeSound;")
+        await_shell(proc, seconds, "=143", stock=stock)
+        result["sound_probe"] = 143
     send(":95-10;")
     save_ppm(folder/"boot.ppm", await_shell(proc, seconds, "=85", stock=stock))
     if name != "shell":
@@ -507,6 +511,7 @@ def run(args, folder, name):
             shutil.copyfile(args.assets / path, drive / path)
         if args.jar:
             if name == "shell":
+                shutil.copyfile(HERE/"JvmSound.HC", drive/"JvmSound.HC")
                 (drive/"VfsProbe.TXT").write_bytes(b"JVM")
                 (drive/"VfsProbe.HC").write_text(
                     'I64 ProbeVfs(){I64 n;U8 *p=FileRead("T:/VfsProbe.TXT",&n);'

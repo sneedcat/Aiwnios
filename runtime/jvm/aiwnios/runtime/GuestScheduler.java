@@ -52,7 +52,7 @@ public final class GuestScheduler {
         }
     }
 
-    private static final class TaskCancelled extends RuntimeException {
+    static final class TaskCancelled extends RuntimeException {
         TaskCancelled() {
             super("Guest task was stopped", null, false, false);
         }
@@ -254,6 +254,21 @@ public final class GuestScheduler {
                     scheduler.dispatch();
             }
             return prior;
+        } finally {
+            scheduler.lock.unlock();
+        }
+    }
+
+    static GuestJobs.Job currentJob() {
+        var worker = ACTIVE.get();
+        return worker == null ? null : worker.job;
+    }
+
+    static boolean taskAlive(long task) {
+        var scheduler = active().scheduler;
+        scheduler.lock.lock();
+        try {
+            return scheduler.live.containsKey(task);
         } finally {
             scheduler.lock.unlock();
         }

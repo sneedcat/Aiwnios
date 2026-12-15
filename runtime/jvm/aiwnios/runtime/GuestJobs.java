@@ -57,6 +57,14 @@ final class GuestJobs implements AutoCloseable {
         return job;
     }
 
+    /** A nested projected call is still acting for this session only while
+     * its scheduler-assigned job is actually running. */
+    synchronized boolean ownsWorker() {
+        var job = GuestScheduler.currentJob();
+        return job != null && owner == DataHeap.currentOwner() && job.running == Thread.currentThread()
+                && live.contains(job);
+    }
+
     final class Job implements AutoCloseable {
         private final long token, argument;
         private LongUnaryOperator target;

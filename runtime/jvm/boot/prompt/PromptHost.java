@@ -13,6 +13,8 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -81,14 +83,14 @@ public final class PromptHost {
         // of the compact import table of each live body.
         final ArrayList<Definition> functions = new ArrayList<>();
         final ArrayList<ProgramLinker.Publication> code = new ArrayList<>();
-        final ArrayList<Long> applicationTasks = new ArrayList<>();
+        Map<Long, Definition> projectedTasks = Map.of();
         final DataHeap.GuestBlocks ownedBlocks = new DataHeap.GuestBlocks();
         final long task = currentTask();
         boolean reportedExports;
         final GuestJobs jobs;
         JobQueue queue;
         GuestMultiCore multiCore;
-        MethodHandle appSpawn, appKill, appDraw;
+        MethodHandle appSpawn, appRetire, appDraw;
         long voidType;
         final LinkedHashMap<String, Global> globals = new LinkedHashMap<>();
         final LinkedHashMap<String, Global> platformGlobals = new LinkedHashMap<>();
@@ -1172,6 +1174,16 @@ public final class PromptHost {
             sleepMillis(ms);
     }
 
+    private static void mpSleepUntil(long wakeJiffy) {
+        mpSleep(wakeJiffy - GuestHostIO.ticksMillis());
+    }
+
+    private static void mpExit() {
+        if (GuestScheduler.scheduled())
+            GuestScheduler.stopTask(currentTask(), false);
+        throw new SourceFailure("Exit requires a scheduled guest task");
+    }
+
     private static void hostNoop0() {
     }
 
@@ -1625,7 +1637,7 @@ public final class PromptHost {
     private static void registerScheduler(Session s) throws Throwable {
         var local = MethodHandles.lookup();
         s.voidType = (long) s.typeInfo.invokeExact(0L, 17L);
-        for (String name : List.of("Sleep", "Yield")) {
+        for (String name : List.of("Sleep", "SleepUntil", "Yield", "Exit")) {
             if (s.platformFunctions.containsKey(name))
                 continue;
             var descriptor = KernelExports.signature(name).descriptor();
@@ -1853,8 +1865,8 @@ public final class PromptHost {
                 MethodType.methodType(AutoCloseable.class, long.class, long.class));
         s.appSpawn = lookup.findStatic(
                 graphics, "applicationSpawn", longs.insertParameterTypes(1, GuestJobs.Job.class));
-        s.appKill = lookup.findStatic(graphics, "settingsKill",
-                MethodType.methodType(long.class, long.class, long.class, long.class));
+        s.appRetire = lookup.findStatic(graphics, "retireApplications",
+                MethodType.methodType(void.class, long.class, boolean.class));
         Class<?> doc;
         try {
             doc = Class.forName("HcrtCompiledDolDoc", false, s.guest.getClassLoader());
@@ -2165,6 +2177,16 @@ public final class PromptHost {
         return s.jobs.reserve(token, arg, payload, cell);
     }
 
+    private static int scalarPayloadWidth(Parameter parameter) {
+        return switch ((int) parameter.raw()) {
+            case 1, 2 -> 1;
+            case 3, 4 -> 2;
+            case 5, 6 -> 4;
+            case 7, 8, 10 -> 8;
+            default -> throw new SourceFailure("Unsupported guest task payload");
+        };
+    }
+
     private static DataHeap.View taskPayload(Session s, Parameter parameter, long argument) {
         if (parameter.depth() == 0 || argument == 0)
             return null;
@@ -2187,14 +2209,8 @@ public final class PromptHost {
         }
         try {
             var view = s.ownedBlocks.jobPayload(argument);
-            long width=parameter.name()==null ? switch((int)parameter.raw()) {
-                case 1,2 -> 1;
-                case 3,4 -> 2;
-                case 5,6 -> 4;
-                case 7,8,10 -> 8;
-                default -> throw new SourceFailure("Unsupported guest task payload");
-            } : s.records.containsKey(parameter.name()) ? s.records.get(parameter.name()).size()
-                    : KernelTypes.recordBytes(parameter.name());
+            long width = parameter.name() == null ? scalarPayloadWidth(parameter)
+                    : s.records.get(parameter.name()).size();
             if (view.byteSize() < width)
                 throw new SourceFailure("Truncated task payload");
             return view;
@@ -2203,19 +2219,50 @@ public final class PromptHost {
         }
     }
 
+    private static DataHeap.View projectedTaskPayload(Session s, Parameter parameter, long argument) {
+        if (argument == s.task && "CTask".equals(parameter.name())) {
+            s.heap.jobTask(argument);
+            return s.heap.viewBase(argument);
+        }
+        try {
+            var view = s.ownedBlocks.jobPayload(argument);
+            long width = parameter.name() == null ? scalarPayloadWidth(parameter)
+                    : KernelTypes.recordBytes(parameter.name());
+            if (view == null || view.byteSize() < width)
+                throw new SourceFailure("Truncated projected task payload");
+            return view;
+        } catch (IllegalArgumentException ex) {
+            throw new SourceFailure("Projected task payload must be a live guest allocation");
+        }
+    }
+
+    static void completeApplicationTask() throws Throwable {
+        var s = current();
+        long slot = currentTask() + KernelTypes.memberOffset("CTask", "task_end_cb");
+        long token = s.heap.load(slot, Long.BYTES);
+        if (token == 0)
+            return;
+        s.heap.store(slot, 0, Long.BYTES);
+        try {
+            s.program.invoke(token, new ProgramLinker.CallType(":J"));
+        } catch (GuestScheduler.TaskCancelled expected) {
+            // The HolyC end callback may itself issue Exit.
+        }
+    }
+
     private static long spawn(Session s, long target, long argument, long name, long cpu, long parent,
             long stack, long flags) throws Throwable {
-        if (current() != s || currentTask() != s.task)
+        var callback = s.projectedTasks.get(target);
+        boolean projected = callback != null;
+        if (current() != s || (currentTask() != s.task && !(projected && s.jobs.ownsWorker())))
             throw new SourceFailure("Foreign application task");
-        var callback =
-                s.definitions.values().stream().filter(fn -> fn.token() == target).findFirst().orElse(null);
+        if (callback == null)
+            callback = s.definitions.values().stream().filter(fn -> fn.token() == target).findFirst().orElse(null);
         if (callback == null || callback.returnType().raw() != s.voidType
                 || callback.returnType().depth() != 0 || s.forwards.containsKey(callback.prototype().name())
                 || s.variadicTargets.containsKey(callback.prototype().name())
                 || !callback.handle().type().equals(MethodType.methodType(long.class, long.class)))
             throw new SourceFailure("Spawn requires a live HolyC U0 single-word task entry");
-        if (s.applicationTasks.size() >= 256)
-            throw new SourceFailure("Too many application tasks in this JVM session");
         if (!GuestScheduler.scheduled()) {
             long taskSigOff = KernelTypes.memberOffset("CTask", "task_signature");
             return ensureMultiCore(s).spawnTask((int) cpu,
@@ -2224,7 +2271,11 @@ public final class PromptHost {
                     KernelTypes.memberOffset("CTask", "addr"), taskSigOff,
                     s.heap.load(s.task + taskSigOff, 4));
         }
-        var payload = taskPayload(s, callback.parameters().getFirst(), argument);
+        var parameter = callback.parameters().getFirst();
+        var payload = projected && parameter.depth() == 1 && argument != 0
+                ? projectedTaskPayload(s, parameter, argument)
+                : taskPayload(s, parameter, argument);
+        s.appRetire.invokeExact(currentTask(), true);
         var job = s.jobs.reserve(target, argument, payload, null);
         long task = 0;
         try (var names = Arena.ofConfined()) {
@@ -2238,8 +2289,6 @@ public final class PromptHost {
                 safeName = bytes.address();
             }
             task = (long) s.appSpawn.invokeExact(target, job, argument, safeName, cpu, parent, stack, flags);
-            if (task != 0)
-                s.applicationTasks.add(task);
             return task;
         } finally {
             if (task == 0)
@@ -2250,10 +2299,8 @@ public final class PromptHost {
     private static void retireApplications(Session s) throws Throwable {
         // Child stacks can hold function capabilities and literal addresses.
         // Revoke neither until the children have unwound or already exited.
-        if (s.appKill != null)
-            for (long task : s.applicationTasks.reversed()) {
-                long ignored = (long) s.appKill.invokeExact(task, 1L, 0L);
-            }
+        if (s.appRetire != null && GuestScheduler.scheduled())
+            s.appRetire.invokeExact(s.task, false);
     }
 
     private static void registerVariadic(Session s, KernelExports.Prototype fn, MethodHandle adapter)
@@ -3256,7 +3303,8 @@ public final class PromptHost {
         }
         var first = s.functions.size();
         var kernels = kernelRows(s.guest.getClassLoader());
-        linkKernelModules(s, exports, audit, kernels, true);
+        var projectedFunctions = new HashSet<String>();
+        linkKernelModules(s, exports, audit, kernels, true, projectedFunctions);
         for (var target :
                 KernelExports.automatic(s.guest.getClassLoader(), s.platformFunctions.keySet(), image)) {
             var fn = target.signature();
@@ -3273,11 +3321,12 @@ public final class PromptHost {
             var sig = handle.type().descriptorString().replace("(", "").replace(')', ':');
             exports.put("hcrt." + fn.name(), new ProgramLinker.Code(handle, sig));
         }
-        linkKernelModules(s, exports, audit, kernels, false);
+        linkKernelModules(s, exports, audit, kernels, false, projectedFunctions);
         if (exports.isEmpty())
             return;
         var module = s.program.publish(new ProgramLinker.Definition("prompt.hcrt", exports, Map.of()));
         s.code.add(module);
+        var projectedTasks = new HashMap<Long, Definition>();
         for (int i = first; i < s.functions.size(); i++) {
             var fn = s.functions.get(i);
             String name = fn.prototype().name();
@@ -3287,7 +3336,12 @@ public final class PromptHost {
                     fn.defaults(), module.exportToken("hcrt." + name));
             s.platformFunctions.put(name, linked);
             s.functions.set(i, linked);
+            if (projectedFunctions.contains(name) && fn.returnType().raw() == s.voidType
+                    && fn.returnType().depth() == 0
+                    && fn.handle().type().equals(MethodType.methodType(long.class, long.class)))
+                projectedTasks.put(linked.token(), linked);
         }
+        s.projectedTasks = Map.copyOf(projectedTasks);
     }
 
     private record KernelRow(String name, String owner, String descriptor) {}
@@ -3312,7 +3366,8 @@ public final class PromptHost {
     }
 
     private static void linkKernelModules(Session s, Map<String, ProgramLinker.Export> exports, boolean audit,
-            List<KernelRow> rows, boolean queues) throws ReflectiveOperationException {
+            List<KernelRow> rows, boolean queues, Set<String> projectedFunctions)
+            throws ReflectiveOperationException {
         var loader = s.guest.getClassLoader();
         var lookup = MethodHandles.publicLookup();
         var varAdapter = MethodHandles.lookup().findStatic(PromptHost.class, "variadicKernelInvoke",
@@ -3386,6 +3441,7 @@ public final class PromptHost {
             if (!rawType.equals(fn.descriptor()))
                 continue;
             registerExport(s, KernelExports.target(name, mh), true, fn.kernelDefaults());
+            projectedFunctions.add(name);
             if (audit)
                 System.err.println("hcrt-kernel " + name);
             var handle = s.platformFunctions.get(name).handle();

@@ -38,7 +38,7 @@ public final class HcrtDynamicSpawn {
     private final long adam, cpu, taskBytes, addToQueue;
     private long[] cpus, seth;
     private final Map<Long, MethodHandle> entries = new HashMap<>();
-    private final ArrayList<Child> children = new ArrayList<>();
+    private final List<Child> children = java.util.Collections.synchronizedList(new ArrayList<>());
 
     private static final class Child {
         final long task, parent, launcher;
@@ -180,18 +180,34 @@ public final class HcrtDynamicSpawn {
                 continue;
             if (!service && child.parent != caller && child.launcher != caller && caller != host.adam)
                 throw new IllegalArgumentException("Application Kill requires its parent task or Adam");
-            for (var descendant : host.children)
-                if (descendant.parent == task)
-                    throw new UnsupportedOperationException("Application Kill must reap its children first");
-            GuestScheduler.stopTask(task, wait);
-            if (wait) {
-                if (!host.children.remove(child))
-                    throw new IllegalStateException("Application child was already reaped");
-                host.reap(child);
-            }
+            host.stopTree(child, wait);
             return true;
         }
         return false;
+    }
+
+    static void retireApplications(long launcher, boolean completedOnly) throws Throwable {
+        var host = ACTIVE.get();
+        if (host == null || TaskContext.load(0, FS) != launcher)
+            throw new IllegalStateException("Expected the current scheduled task");
+        for (var child : List.copyOf(host.children).reversed()) {
+            if (child.application && !child.service && child.launcher == launcher
+                    && (!completedOnly || !GuestScheduler.taskAlive(child.task)))
+                host.stopTree(child, true);
+        }
+    }
+
+    private void stopTree(Child child, boolean wait) throws Throwable {
+        // Stop the creator before walking its descendants, so a suspended or
+        // remote worker cannot enqueue another child while we retire its heap.
+        GuestScheduler.stopTask(child.task, wait);
+        if (!wait)
+            return;
+        for (var descendant : List.copyOf(children).reversed())
+            if (descendant.application && (descendant.parent == child.task || descendant.launcher == child.task))
+                stopTree(descendant, true);
+        if (children.remove(child))
+            reap(child);
     }
 
     private long spawnTask(long target, MethodHandle entry, long argument, long name, long requestedCpu,
@@ -246,7 +262,7 @@ public final class HcrtDynamicSpawn {
             return task;
         } catch (Throwable t) {
             if (tracked)
-                children.removeLast();
+                children.remove(child);
             try {
                 reap(child);
             } catch (Throwable cleanup) {

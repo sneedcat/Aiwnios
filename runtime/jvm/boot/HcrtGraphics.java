@@ -1046,6 +1046,23 @@ public final class HcrtGraphics implements AutoCloseable {
         return HcrtDynamicSpawn.stopApplication(task, wait != 0) ? 1 : 0;
     }
 
+    public static void retireApplications(long launcher, boolean completedOnly) throws Throwable {
+        HcrtDynamicSpawn.retireApplications(launcher, completedOnly);
+    }
+
+    private static final class ApplicationEnd {
+        static final MethodHandle RUN;
+        static {
+            try {
+                RUN = MethodHandles.lookup()
+                              .findStatic(Class.forName("aiwnios.runtime.PromptHost"), "completeApplicationTask",
+                                      MethodType.methodType(void.class));
+            } catch (ReflectiveOperationException e) {
+                throw new ExceptionInInitializerError(e);
+            }
+        }
+    }
+
     public static long applicationSpawn(long token, GuestJobs.Job job, long argument, long name, long cpu,
             long parent, long stack, long flags) throws Throwable {
         var g = active();
@@ -1068,11 +1085,25 @@ public final class HcrtGraphics implements AutoCloseable {
         try (var platform = context.environment.enter(io); var core = context.kernel.enterWorker();
                 var keys = context.keyboard.enterWorker(self); var pointer = context.mouse.enterWorker()) {
             ACTIVE.set(this);
+            Throwable failure = null;
             try {
                 job.invoke(self, token, arg);
+            } catch (GuestScheduler.TaskCancelled expected) {
+                // Leave the managed body, but still call its HolyC end hook.
+            } catch (Throwable t) {
+                failure = t;
+                throw t;
             } finally {
-                speaker.release(self);
-                ACTIVE.remove();
+                try {
+                    ApplicationEnd.RUN.invokeExact();
+                } catch (Throwable cleanup) {
+                    if (failure == null)
+                        throw cleanup;
+                    failure.addSuppressed(cleanup);
+                } finally {
+                    speaker.release(self);
+                    ACTIVE.remove();
+                }
             }
         }
     }

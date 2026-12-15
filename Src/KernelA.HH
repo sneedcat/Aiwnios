@@ -781,6 +781,7 @@ public class CHashImport:CHashSrcSym
 #define MLF_NO_UNUSED_WARN	32
 #define MLF_STATIC		64
 #define MLF_FIRSTSIZE		128
+#define MLF_BITFIELD		256
 
 public class CArrayDim
 {
@@ -5921,6 +5922,9 @@ extern U64 RandU64();
 extern F64 Rand();
 extern I64 Seed(I64 seed=0,CTask *task=NULL);
 extern I64 AbsI64(I64 i) ;
+extern U64 BitFieldGet(U8 *p,I64 bit_offset,I64 width);
+extern U0 BitFieldSet(U8 *p,I64 bit_offset,I64 width,U64 value);
+extern I64 AiwnBitMember(U8 *p,I64 layout,I64 store,I64 value);
 extern Bool LBEqu(U8 *ptr,I64 bit,Bool b) ;
 extern U16 EndianU16(U16 d);
 extern U32 EndianU32(U32 d);

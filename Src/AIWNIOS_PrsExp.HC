@@ -1117,6 +1117,52 @@ CIRNode *DumpRPN(CCmpCtrl *cc,CIRNode *rpn,I64 indent=0) {
   return next;
 }
 
+U0 PrsBitMember(CCmpCtrl *cc,CMemberLst *m) {
+  CIRNode *addr=cc->ir->node[PrsPop3(cc->ps)],*callee,*after=ICNext(cc,addr);
+  CHashFun *fn=HashFind("AiwnBitMember",cc->htc.hash_table_lst,HTT_FUN);
+  CHashClass *word=cmp.internal_types[RT_I64-RT_I0];
+  I64 raw=OptClassFwd(m->member_class)->raw_type;
+  I64 layout=m->dft_val|((raw&1)<<16)|(m->size<<24);
+  Bool store=cc->token=='=';
+  if (!fn)
+    LexExcept(cc,"Bitfield runtime is not loaded at ");
+  switch (cc->token) {
+    case TK_ADD_EQU: case TK_SUB_EQU: case TK_MUL_EQU: case TK_DIV_EQU:
+    case TK_MOD_EQU: case TK_OR_EQU: case TK_XOR_EQU: case TK_AND_EQU:
+    case TK_SHL_EQU: case TK_SHR_EQU: case TK_PLUS_PLUS: case TK_MINUS_MINUS:
+      LexExcept(cc,"Use plain assignment to update bitfields at ");
+  }
+  if (cc->lock_cnt)
+    LexExcept(cc,"Locked bitfield access is not supported at ");
+  if (cc->ps->ptr)
+    switch (cc->ps->stk[cc->ps->ptr].u32[0]) {
+      case IC_ADDR: case IC_PP_: case IC_MM_:
+        LexExcept(cc,"Bitfields are not addressable at ");
+    }
+  if (cc->flags&CCF_AOT_COMPILE || Bt(&fn->flags,Cf_EXTERN))
+    callee=RPNAddNew(cc,IC_ADDR_IMPORT,CodeMiscHashNew(cc,fn),fn,TRUE);
+  else {
+    callee=RPNAddNew(cc,IC_IMM_I64,fn->exe_addr,fn,TRUE);
+    callee->length=0x4B43414C;
+  }
+  CirRem(cc,callee);
+  CirInsBefore(cc,after,callee);
+  PrsPush3(cc->ps,addr->idx);
+  RPNAddNew(cc,IC_IMM_I64,layout,word,TRUE);
+  RPNAddNew(cc,IC_IMM_I64,store,word,TRUE);
+  if (store) {
+    Lex(cc);
+    if (!PrsExpression(cc,NULL,PEF_NO_COMMA))
+      LexExcept(cc,"Expected a bitfield value at ");
+    CIRNode *rhs=cc->ir->node[cc->coc.coc_ir_head->next];
+    PrsPush3(cc->ps,rhs->idx);
+    if (rhs->ic_class->raw_type==RT_F64)
+      RPNAddNew(cc,IC_TO_I64,0,word,TRUE);
+  } else
+    RPNAddNew(cc,IC_IMM_I64,0,word,TRUE);
+  RPNAddNew(cc,IC_CALL_INDIRECT,5,cmp.internal_types[RT_U64-(raw&1)-RT_I0],TRUE);
+}
+
 U0 PrsMembers(CCmpCtrl *cc) {
   CIRNode *head=cc->ir->node[cc->coc.coc_ir_head->next],*added,*new;
   if(!head)
@@ -1195,6 +1241,10 @@ U0 PrsMembers(CCmpCtrl *cc) {
     RPNAddNew(cc,IC_IMM_I64,off,,TRUE);
     added=RPNAddNew(cc,IC_ADD,off,,TRUE);
     added->length=CIR_ADDR_FIELD;
+  }
+  if(mlst->flags&MLF_BITFIELD) {
+    PrsBitMember(cc,mlst);
+    return;
   }
   if(mlst->flags&MLF_FUN) {
     //TempleOS stores Function class in ->fun_ptr for some reason(when MLF_FUN is set) 

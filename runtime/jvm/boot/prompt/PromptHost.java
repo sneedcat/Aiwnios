@@ -912,6 +912,11 @@ public final class PromptHost {
         return s != null && address == s.taskHashSlot && s.task == currentTask() ? s.taskHashTable : 0;
     }
 
+    static boolean ownsLiveFrame(DataHeap owner, long address, int width) {
+        // AIR only reports the current thread's frames until their matching return.
+        return air.runtime.NativeMemory.frameBytesRemaining(address) >= width && current().heap == owner;
+    }
+
     // Only copy expansion text to the separate, short-lived compiler heap.
     // The projected HCRT owns the actual record, lookup, list and formatting.
     private static void publishDefine(Session s, String key, long data, long bytes) throws Throwable {

@@ -1,5 +1,6 @@
 package aiwnios.runtime;
 
+import air.runtime.NativeMemory;
 import java.io.IOException;
 import java.lang.classfile.*;
 import java.lang.classfile.instruction.*;
@@ -683,7 +684,13 @@ public final class BoundedLinks {
                 throw new IndexOutOfBoundsException("Address outside guest region");
             }
         }
-        return DataHeap.currentOwner().load(p, mode);
+        // A live caller can pass a local by address to projected HCRT. Its frame
+        // belongs to AIR, not DataHeap. Transactional calls above stay heap-only.
+        var owner = DataHeap.currentOwner();
+        int width = mode & 15;
+        if (PromptHost.ownsLiveFrame(owner, p, width))
+            return DataHeap.loadSegment(MemorySegment.ofArray(NativeMemory.readFrame(p, width)), 0, mode);
+        return owner.load(p, mode);
     }
 
     private static void checkedStore(long p, long v, int width) {
@@ -698,7 +705,14 @@ public final class BoundedLinks {
             }
             return;
         }
-        DataHeap.currentOwner().store(p, v, width);
+        var owner = DataHeap.currentOwner();
+        if (PromptHost.ownsLiveFrame(owner, p, width)) {
+            byte[] data = new byte[width];
+            DataHeap.storeSegment(MemorySegment.ofArray(data), 0, v, width);
+            NativeMemory.writeFrame(p, data, width);
+            return;
+        }
+        owner.store(p, v, width);
     }
 
     // Projection always uses checked guest accesses, even for static AIR frame slots.

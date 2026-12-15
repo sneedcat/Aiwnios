@@ -1,11 +1,10 @@
 name: JVM integration checks
 
 on:
-  push:
-    branches: [main, master, feature/jvm-aot-guest]
+  # CI calls this job for full runs and relevant pushes.
+  workflow_call:
   pull_request:
     branches: [main, master, feature/jvm-aot-guest]
-  workflow_dispatch:
 
 permissions:
   contents: read

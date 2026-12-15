@@ -34,11 +34,18 @@ The Wasm harness mounts the original `Bitfield.HC` and `FirstSize.HC`
 in one guest. It requires all 65 bitfield checks plus the copied and
 zeroed records before the guest can write its pass marker.
 
-The JVM harness runs [TinkPrompt.HC](../TinkPrompt.HC) in the live
-compiler. It checks inferred sizes, packed fields and explicit bit
-accesses. This is a focused probe, not the original demos: in the
-headless JVM prompt, `ClassRep` fails in `DocNew` and the full
-`FirstSize.HC` reports unknown symbols.
+The JVM harness [loads](../TinkPrompt.HC) the original `FirstSize.HC`,
+`Bitfield.HC` and `CompilerFix.HC` in the headless prompt. It checks the
+record output, all 65 bitfield assertions and the compiler result, then
+reads the packed fields again in a fresh compiler context. A separate
+[alias check](../FrameAlias.HC) rejects an escaping local pointer but
+accepts one used in the same frame.
+
+On the JVM, `ClassRep` completes without printing
+the member rows in the headless prompt, and `RmParTest.HC` needs the
+unlinked `VirtFilesDel` path in `FileWrite`. Native CI checks the member
+rows and the edited file. The JVM prompt spells the internal signed
+word type `I64`; the native `FirstSizeEdge.HC` probe expects `I64i`.
 
 ### Language scope
 

@@ -36,9 +36,19 @@ public final class PromptHost {
 
     public record SessionResult(int commands, int errors, Result last, int definitions) {}
 
-    private record Parameter(long raw, String name, long depth) {}
+    // Keep compiler-dependent defaults as flags, not the zero stored in dft_val.
+    // PromptBindSymbol masks these with the guest's own MLF_* definitions.
+    private record Parameter(long raw, String name, long depth, long flags) {
+        Parameter(long raw, String name, long depth) {
+            this(raw, name, depth, 0);
+        }
 
-    private record Field(String name, Parameter type, long offset, long size, long count) {}
+        Parameter withFlags(long value) {
+            return new Parameter(raw, name, depth, value);
+        }
+    }
+
+    private record Field(String name, Parameter type, long offset, long size, long count, long bitLayout) {}
 
     private record RecordType(String name, long size, Parameter parent, List<Field> fields) {}
 
@@ -145,7 +155,7 @@ public final class PromptHost {
             typeInfo = method(lexer, "PromptTypeInfo", long.class, 2);
             typeResolve = method(lexer, "PromptTypeResolve", long.class, 4);
             recordNew = method(lexer, "PromptRecordNew", long.class, 4);
-            recordMember = method(lexer, "PromptRecordMember", void.class, 7);
+            recordMember = method(lexer, "PromptRecordMember", void.class, 8);
             try {
                 long i64 = (long) typeInfo.invokeExact(0L, 19L), f64 = (long) typeInfo.invokeExact(0L, 18L);
                 registerPlatform(this, "SqrI64", method(lexer, "SqrI64", long.class, 1),
@@ -782,7 +792,7 @@ public final class PromptHost {
     }
 
     private static Parameter parameter(KernelExports.Type type) {
-        return new Parameter(type.raw(), type.raw() == 9 ? type.name() : null, type.depth());
+        return new Parameter(type.raw(), type.raw() == 9 ? type.name() : null, type.depth(), type.flags());
     }
 
     private static AirWordClass.Type carrier(KernelExports.Type type) {
@@ -1330,6 +1340,13 @@ public final class PromptHost {
         var lookup = MethodHandles.lookup();
         for (var target : KernelExports.scalars())
             registerExport(s, target);
+        // A prompt has an output stream even without graphics or a KeyDev list.
+        var chars = KernelExports.signature("PutChars");
+        var packed = lookup
+                            .findStatic(PromptHost.class, "putChars",
+                                     chars.descriptor().insertParameterTypes(0, Session.class))
+                             .bindTo(s);
+        registerExport(s, KernelExports.target(chars.name(), packed));
         KernelTypes.verifyQueueLayout();
         // Queue and filename logic is linked from the checked HCRT manifest.
         // Keep only the host memory/atomic primitives here.
@@ -1832,12 +1849,6 @@ public final class PromptHost {
                                     .bindTo(s)),
                     true);
         }
-        var chars = KernelExports.signature("PutChars");
-        var packed = localLookup
-                             .findStatic(PromptHost.class, "putChars",
-                                     chars.descriptor().insertParameterTypes(0, Session.class))
-                             .bindTo(s);
-        registerExport(s, KernelExports.target(chars.name(), packed));
         var regWrite = KernelExports.signature("RegWrite", true);
         var rewrite = localLookup
                               .findStatic(PromptHost.class, "registryWrite",
@@ -3208,7 +3219,8 @@ public final class PromptHost {
                     : 0;
             if (offset < 0 || bytes < 0 || offset > size - bytes || count < 0 || count > 65536)
                 throw new SourceFailure("Invalid persistent record member layout");
-            fields.add(new Field(identifier(s, name), decoded, offset, bytes, count));
+            long bitLayout = (long) s.typeInfo.invokeExact(field, 25L);
+            fields.add(new Field(identifier(s, name), decoded, offset, bytes, count, bitLayout));
         }
         captured.put(type.name(), new RecordType(type.name(), size, parent, List.copyOf(fields)));
     }
@@ -3256,7 +3268,7 @@ public final class PromptHost {
                      name = allocateString(s, field.name(), StandardCharsets.ISO_8859_1);
                 try {
                     s.recordMember.invokeExact(s.cc, owner, name, resolveType(s, field.type()),
-                            field.offset(), field.size(), field.count());
+                            field.offset(), field.size(), field.count(), field.bitLayout());
                 } finally {
                     DataHeap.free(name);
                 }
@@ -3272,7 +3284,9 @@ public final class PromptHost {
     // than revalidating each private edge as a new checked external call.
     private static final Set<String> PROJECTED_FIRST = Set.of(
             "QueInit", "QueIns", "QueInsRev", "QueRem", "QueCnt", "QueSize", "QueDel",
-            "ExpandBuf", "ArcCtrlNew", "ArcCtrlDel", "ArcEntryGet", "ArcExpandBuf");
+            "ExpandBuf", "ArcCtrlNew", "ArcCtrlDel", "ArcEntryGet", "ArcExpandBuf",
+            // DocEntryNewBase allocates a CDocEntryBase prefix, not a full CDocEntry.
+            "IsEditableText", "DocEntryDel");
 
     private static void linkImage(Session s) throws ReflectiveOperationException {
         var image = new GuestSymbols(s.heap, s.durableHeap, s.hostStorage);
@@ -3480,7 +3494,7 @@ public final class PromptHost {
                     layout.setAtIndex(LONG, 3L * i + 1, resolveType(s, params.get(i)));
                     Long defaultBits = definition.defaults().get(i);
                     if (defaultBits != null) {
-                        layout.setAtIndex(LONG, 3L * i + 2, 1L);
+                        layout.setAtIndex(LONG, 3L * i + 2, 1L | params.get(i).flags());
                         layout.setAtIndex(LONG, 3L * i + 3, defaultBits);
                     }
                 }
@@ -3793,8 +3807,9 @@ public final class PromptHost {
             var param = parameter(s, cls);
             if (param.depth() != 0)
                 recordType(s, param, cls, newRecords);
-            parameters.add(param);
-            if ((long) signature.invokeExact(cc, 32L + i) != 0)
+            long flags = (long) signature.invokeExact(cc, 32L + i);
+            parameters.add(param.withFlags(flags));
+            if (flags != 0)
                 defaults.put(i, (long) signature.invokeExact(cc, 48L + i));
         }
         if (returnType.depth() != 0)
@@ -3802,9 +3817,17 @@ public final class PromptHost {
         var prior = s.forwards.get(name);
         if (prior != null) {
             var declaration = s.functions.get(prior.slot());
-            if (forward != 0 || !declaration.parameters().equals(parameters)
+            if (forward != 0 || declaration.parameters().size() != parameters.size()
                     || !declaration.returnType().equals(returnType))
                 throw new SourceFailure("Mismatched or duplicate HolyC extern " + name);
+            for (int i = 0; i < parameters.size(); i++) {
+                var old = declaration.parameters().get(i);
+                var arg = parameters.get(i);
+                if (!arg.withFlags(old.flags()).equals(old))
+                    throw new SourceFailure("Mismatched HolyC extern parameter " + name);
+                if (!defaults.containsKey(i))
+                    parameters.set(i, old);
+            }
             declaration.defaults().forEach(defaults::putIfAbsent);
         }
         MethodHandle handle;
@@ -4066,6 +4089,11 @@ public final class PromptHost {
             HcrtDisk.blkDevsInitAll();
             HcrtDisk.homeSet(0);
             var cd = environment.io().bindBootCd(disk::promptCd);
+            // The headless prompt enters after SysGlblsInit on the desktop.
+            // DocNew(NULL) needs the same guest-owned default filename.
+            long tmpName = address + KernelTypes.memberOffset("CBlkDevGlbls", "tmp_filename");
+            if (s.heap.load(tmpName, 8) == 0)
+                s.heap.store(tmpName, durableBytes(s, "~/Tmp.DD.Z\0".getBytes(StandardCharsets.US_ASCII)), 8);
             s.hostStorage.put("blkdev", address);
             return () -> {
                 try (binding; disk; cd) {

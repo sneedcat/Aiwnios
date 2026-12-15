@@ -122,7 +122,7 @@ bazel test //tests:asm_sf_arg_warn_test //tests:native_bounds_check_test \
 [The main CI workflow](../.github/workflows/ci.yml) calls the
 [reusable JVM job](../.github/workflows/jvm.yml). It checks the AIR
 checkout and the launcher, builds the desktop JAR from source, then runs
-the [Tinkwanios prompt probe](../tests/compat/tinkwanios/README.md)
+the [Tinkwanios prompt fixtures](../tests/compat/tinkwanios/README.md)
 and the shell, Collision, Talons and Varoom in Xvfb. It uploads logs and
 screenshots, not the JAR. Use `suite=jvm` for a focused run in that
 workflow or `suite=all` for the whole matrix. The full JVM Bazel suite

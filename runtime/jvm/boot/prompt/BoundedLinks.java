@@ -73,6 +73,12 @@ public final class BoundedLinks {
                     } else if (owner.equals("air/runtime/NativeMemory") || owner.equals("air/runtime/TaskContext")
                             || owner.equals("air/runtime/ModuleBlobs")) {
                         code.invokestatic(RUNTIME, name, type);
+                    } else if (owner.startsWith("HcrtKernel_") && name.equals("PutChars")
+                            && type.descriptorString().equals("(J)V")) {
+                        // Even a direct HCRT call uses this session's output sink.
+                        // The headless shell has no keyboard-device echo chain.
+                        code.invokedynamic(
+                                java.lang.constant.DynamicCallSiteDesc.of(KERNEL_BOOTSTRAP, name, type));
                     } else if (owner.equals("aiwnios/runtime/KernelHost")) {
                         // Cmp can emit a recursive call as an unresolved import.
                         // Keep the exact self-edge inside this projected method:

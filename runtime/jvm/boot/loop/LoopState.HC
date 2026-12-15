@@ -126,6 +126,7 @@ U0 LoopBind(CCmpCtrl *cc) {
 #endif
   CmpAddKw(h,"sizeof",KW_SIZEOF);
   CmpAddKw(h,"offset",KW_OFFSET);
+  CmpAddKw(h,"lastclass",KW_LASTCLASS);
   CmpAddKw(h,"firstsize",KW_FIRSTSIZE);
   CmpAddKw(h,"extern",KW_EXTERN);
   CmpAddKw(h,"class",KW_CLASS);
@@ -239,12 +240,12 @@ U8 *LoopFunction(CCmpCtrl *cc,I64 function_index,I64 *is_import) {
 I64 LoopSignature(CCmpCtrl *cc,I64 field) {
   CMemberLst *m;
   if(field>=16) {
-    // 16..31: parameter type, 32..47: default present, 48..63: raw default.
+    // 16..31: parameter type, 32..47: default flags, 48..63: raw default.
     I64 n=field&15;
     m=cc->htc.fun->member_lst_and_root;
     for(;n && m;n--) m=m->next;
     if(m && field>=48) return m->dft_val;
-    if(m && field>=32) return m->flags&MLF_DFT_AVAILABLE;
+    if(m && field>=32) return m->flags&(MLF_DFT_AVAILABLE|MLF_FIRSTSIZE|MLF_LASTCLASS);
     if(m) return m->member_class;
     return 0;
   }

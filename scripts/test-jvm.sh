@@ -35,14 +35,33 @@ OUT_BASE=${AIWN_TEST_OUT:-${TMPDIR:-/tmp}}
 mkdir -p "$OUT_BASE"
 OUT=$(mktemp -d "$OUT_BASE/gui-workloads-JVM.XXXXXX")
 if [[ "$PROMPT" == true ]]; then
-  # The headless prompt supports the language features without the desktop
-  # DocNew context required by the original ClassRep demo.
   if [[ "$JAR" != /* ]]; then JAR="$PWD/$JAR"; fi
   python3 "$ROOT/tests/jvm_prompt.py" prepare --jar "$JAR" --work "$OUT/prompt"
-  python3 "$ROOT/tests/jvm_prompt.py" run --work "$OUT/prompt" --drive "$OUT/prompt" \
-    "$ROOT/tests/compat/TinkPrompt.HC" | tee "$OUT/prompt.log"
-  printf '\n'
-  [[ $(< "$OUT/prompt.log") == TINKWANIOS_PROMPT_PASS ]]
+  cp "$ROOT"/tests/compat/tinkwanios/{FirstSize,Bitfield,CompilerFix}.HC "$OUT/prompt/"
+  run_prompt() {
+    python3 "$ROOT/tests/jvm_prompt.py" run --work "$OUT/prompt" --drive "$OUT/prompt" \
+      "$ROOT/tests/compat/$1.HC" | tee "$OUT/$1.log"
+    printf '\n'
+  }
+  run_prompt TinkPrompt
+  log="$OUT/TinkPrompt.log"
+  if grep -Eq 'Compiler:|BF FAIL ' "$log"; then exit 1; fi
+  grep -Fq '48 byte sized "Student" object.' "$log"
+  grep -Fq '40 byte sized "School" object.' "$log"
+  grep -Fxq 'b is "Grace Hopper", age 85.' "$log"
+  grep -Fxq 'After ZeroClass(&b): "", age 0.' "$log"
+  for i in 0 1 2; do
+    grep -Fxq "backup[$i] is \"Grace Hopper\", age $i." "$log"
+  done
+  [[ $(grep -c 'BF PASS ' "$log") == 65 ]]
+  grep -Fxq 'BF RESULT pass 65 fail 0' "$log"
+  grep -Fxq 'Test passed!' "$log"
+  grep -Fxq 'TINKWANIOS_PROMPT_PASS' "$log"
+
+  run_prompt FrameAlias
+  [[ $(grep -c '^Compiler:' "$OUT/FrameAlias.log") == 3 ]]
+  [[ $(grep -Fxc 'Compiler: A local address cannot escape its frame' "$OUT/FrameAlias.log") == 3 ]]
+  grep -Fxq 'FRAME_ALIAS_PASS' "$OUT/FrameAlias.log"
   if (( $# && ! ${#CASES[@]} )); then exit 0; fi
 fi
 printf 'JVM GUI results: %s\n' "$OUT"
